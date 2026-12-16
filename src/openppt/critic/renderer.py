@@ -2,16 +2,152 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+from typing import Sequence
+
+from PIL import Image, ImageDraw, ImageFont
 
 from ..errors import OpenPPTError
 from ..vault.fonts import ensure_windows_user_fonts_registered
 
 _PS_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "export_pptx_com.ps1"
+_SLIDE_NUM_RE = re.compile(r"slide_(\d+)\.png$", re.IGNORECASE)
+
+
+def _load_badge_font(size: int = 18) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for candidate in ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(candidate, size=size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _parse_slide_index(path: Path, fallback_idx: int) -> int:
+    m = _SLIDE_NUM_RE.search(path.name)
+    return int(m.group(1)) if m else fallback_idx
+
+
+def build_contact_sheet(
+    png_paths: Sequence[str | Path],
+    out_path: str | Path,
+    *,
+    cols: int = 3,
+    thumb_width: int = 560,
+) -> str:
+    """Arrange rendered slide PNGs into a dark-slate contact-sheet grid with S01..SNN badges."""
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    paths = [Path(p) for p in png_paths if Path(p).is_file()]
+    cols = max(1, int(cols))
+    tw = max(64, int(thumb_width))
+
+    bg_rgb = (30, 41, 59)       # #1E293B dark-slate canvas
+    border_rgb = (100, 116, 139)  # #64748B 2px border
+    pill_bg = (15, 23, 42)      # #0F172A badge fill
+    pill_outline = (148, 163, 184)  # #94A3B8 subtle outline
+    pill_fg = (248, 250, 252)   # #F8FAFC text
+
+    if not paths:
+        th = round(tw * 9 / 16)
+        Image.new("RGB", (tw + 48, th + 48), bg_rgb).save(out_p, format="PNG")
+        return str(out_p)
+
+    with Image.open(paths[0]) as first_im:
+        fw, fh = first_im.size
+    th = max(36, round(tw * fh / max(1, fw)))
+
+    pad = 24
+    border = 2
+    cell_w = tw + border * 2
+    cell_h = th + border * 2
+    grid_cols = min(cols, len(paths)) if len(paths) < cols else cols
+    rows = max(1, math.ceil(len(paths) / grid_cols))
+
+    canvas_w = pad + grid_cols * (cell_w + pad)
+    canvas_h = pad + rows * (cell_h + pad)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
+    draw = ImageDraw.Draw(canvas)
+    font = _load_badge_font(max(14, round(tw * 0.032)))
+
+    for idx, png_p in enumerate(paths, start=1):
+        r_idx = (idx - 1) // grid_cols
+        c_idx = (idx - 1) % grid_cols
+        cx = pad + c_idx * (cell_w + pad)
+        cy = pad + r_idx * (cell_h + pad)
+
+        draw.rectangle((cx, cy, cx + cell_w - 1, cy + cell_h - 1), fill=border_rgb)
+        with Image.open(png_p) as im:
+            rgb = im.convert("RGB")
+            if rgb.size != (tw, th):
+                rgb = rgb.resize((tw, th), Image.Resampling.LANCZOS)
+            canvas.paste(rgb, (cx + border, cy + border))
+
+        s_num = _parse_slide_index(png_p, idx)
+        label = f"S{s_num:02d}"
+        bbox = draw.textbbox((0, 0), label, font=font)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+        px0 = cx + border + 10
+        py0 = cy + border + 10
+        pad_x, pad_y = 10, 5
+        px1 = px0 + text_w + pad_x * 2
+        py1 = py0 + text_h + pad_y * 2
+        draw.rounded_rectangle(
+            (px0, py0, px1, py1),
+            radius=8,
+            fill=pill_bg,
+            outline=pill_outline,
+            width=1,
+        )
+        draw.text((px0 + pad_x - bbox[0], py0 + pad_y - bbox[1]), label, fill=pill_fg, font=font)
+
+    canvas.save(out_p, format="PNG")
+    return str(out_p)
+
+
+def _finalize_render_result(
+    backend: str,
+    total_slides: int,
+    exported_pngs: list[str],
+    dst: Path,
+    write_overview: bool,
+    risk_slides: Sequence[int] | None,
+) -> dict:
+    slide_pngs: dict[str, str] = {}
+    for idx, p_str in enumerate(exported_pngs, start=1):
+        s_num = _parse_slide_index(Path(p_str), idx)
+        slide_pngs[str(s_num)] = p_str
+
+    overview_png: str | None = None
+    if write_overview and exported_pngs:
+        overview_png = build_contact_sheet(exported_pngs, dst / "overview_grid.png")
+
+    risk_slide_pngs: dict[str, str] = {}
+    if risk_slides:
+        for s_idx in risk_slides:
+            key = str(int(s_idx))
+            if key in slide_pngs:
+                risk_slide_pngs[key] = slide_pngs[key]
+
+    return {
+        "backend": backend,
+        "status": "ok",
+        "total_slides": total_slides,
+        "pngs": exported_pngs,
+        "slide_pngs": slide_pngs,
+        "overview_png": overview_png,
+        "risk_slide_pngs": risk_slide_pngs,
+    }
 
 
 def render_pptx_to_pngs(
@@ -20,8 +156,10 @@ def render_pptx_to_pngs(
     *,
     pages: list[int] | None = None,
     prefer_powerpoint: bool = True,
+    write_overview: bool = True,
+    risk_slides: Sequence[int] | None = None,
 ) -> dict:
-    """Render ``pptx_path`` into 1920x1080 PNG images in ``out_dir``."""
+    """Render ``pptx_path`` into 1920x1080 PNG images in ``out_dir``, plus optional contact-sheet overview."""
     src = Path(pptx_path).resolve()
     dst = Path(out_dir).resolve()
     if not src.is_file():
@@ -29,6 +167,7 @@ def render_pptx_to_pngs(
     dst.mkdir(parents=True, exist_ok=True)
     for old_png in dst.glob("slide_*.png"):
         old_png.unlink()
+    (dst / "overview_grid.png").unlink(missing_ok=True)
 
     if prefer_powerpoint and os.name == "nt" and _PS_SCRIPT.is_file():
         try:
@@ -79,12 +218,14 @@ def render_pptx_to_pngs(
                                 out_png = dst / png.name
                                 shutil.copy2(png, out_png)
                                 copied.append(str(out_png))
-                            return {
-                                "backend": "powerpoint_com",
-                                "status": "ok",
-                                "total_slides": item.get("total_slides", 0),
-                                "pngs": copied,
-                            }
+                            return _finalize_render_result(
+                                "powerpoint_com",
+                                int(item.get("total_slides", 0) or len(copied)),
+                                copied,
+                                dst,
+                                write_overview,
+                                risk_slides,
+                            )
                         raise OpenPPTError("RENDER_COM_FAILED", str(item.get("error") or "COM export failed"))
             except subprocess.TimeoutExpired as exc:
                 raise OpenPPTError("RENDER_TIMEOUT", "PowerPoint COM export timed out") from exc
@@ -121,11 +262,13 @@ def render_pptx_to_pngs(
                 out_png = dst / f"slide_{p_idx:03d}.png"
                 pix.save(str(out_png))
                 exported.append(str(out_png))
-            return {
-                "backend": "libreoffice_pymupdf",
-                "status": "ok",
-                "total_slides": len(doc),
-                "pngs": exported,
-            }
+            return _finalize_render_result(
+                "libreoffice_pymupdf",
+                len(doc),
+                exported,
+                dst,
+                write_overview,
+                risk_slides,
+            )
 
     raise OpenPPTError("RENDERER_UNAVAILABLE", "Neither PowerPoint COM nor LibreOffice is available")

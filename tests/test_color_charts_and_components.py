@@ -1,5 +1,5 @@
-"""Offline tests for the 15-palette system, anti-monochrome recolor, dual 3D/2D charts,
-world-adaptive visual cards, and 100% editable native OOXML diagrams.
+"""Offline tests for the multi-world palette system, anti-monochrome recolor, dual 3D/2D charts,
+world-adaptive visual cards, and template-distilled OOXML Craft Motifs.
 """
 
 from __future__ import annotations
@@ -27,10 +27,9 @@ from openppt.assembler.full_stack_recolor import (
     transform_hex_color,
     transform_rgb_array,
 )
-from openppt.components.native_diagrams import (
-    NATIVE_DIAGRAM_TYPES,
-    build_native_diagram_xml,
-    inject_native_diagram_into_slide,
+from openppt.components.registry import (
+    get_component_schema,
+    instantiate_motif_component,
 )
 from openppt.components.visual_cards import (
     render_arch_blueprint,
@@ -517,12 +516,19 @@ def test_resolve_design_world_and_render_all_worlds():
 
 
 # ---------------------------------------------------------------------------
-# 5. Native 100% editable OOXML diagrams
+# 5. Template-distilled OOXML Craft Motifs
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", NATIVE_DIAGRAM_TYPES)
-def test_native_diagrams_editable_ooxml_unique_ids_and_no_middle_dots(kind: str):
+@pytest.mark.parametrize(
+    "motif_id",
+    (
+        "flagship_3d_bento_cards_01_bb4f5e5470",
+        "flagship_3d_process_flow_20_4b4db20643",
+        "scientific_bento_cards_06_2ad87cc158",
+    ),
+)
+def test_craft_motifs_editable_ooxml_unique_ids_and_no_middle_dots(motif_id: str):
     pal = resolve_palette("cobalt_light")
     pkg = create_base_package(pal, 1)
     slide_path = "ppt/slides/slide1.xml"
@@ -534,37 +540,23 @@ def test_native_diagrams_editable_ooxml_unique_ids_and_no_middle_dots(kind: str)
     sp_tree.append(make_shape_sp(5000, "Existing5000", 0.2, 0.2, 1.0, 0.4, solid_hex="FFFFFF"))
     sp_tree.append(make_shape_sp(5001, "Existing5001", 0.2, 0.8, 1.0, 0.4, solid_hex="FFFFFF"))
 
-    spec = {
-        "title": "Cloud\u00b7Native\u30fbVector",
-        "subtitle": "Editable OOXML\u00b7Pipeline",
-        "layers": [
-            {"title": "Control\u00b7Plane", "items": ["Policy", "Router", "Metrics"]},
-            {"title": "Data\u30fbPlane", "items": ["Vector\u00b7Shapes", "Connectors"]},
+    meta = get_component_schema(motif_id)
+    assert meta["category"] == "craft_motif"
+    res = instantiate_motif_component(
+        motif_id,
+        [
+            {"badge": "01", "title": "Cloud\u00b7Control", "body": "Policy\u30fbRouter & Metrics"},
+            {"badge": "02", "title": "Vector\u30fbData", "body": "Native OOXML\u00b7Motif"},
+            {"badge": "03", "title": "Audit\u00b7Gate", "body": "OKLab\u30fbVerified Contrast"},
         ],
-        "steps": [
-            {"title": "Parse\u00b7IR", "desc": "Clean\u30fbschema", "kpi": "S1"},
-            {"title": "Solve\u00b7Colors", "desc": "OKLab\u00b7gate", "kpi": "S2"},
-            {"title": "Emit\u00b7XML", "desc": "Editable\u00b7runs", "kpi": "S3"},
-        ],
-        "cards": [
-            {"label": "Contrast\u00b7Gate", "value": "100%", "delta": "+12pp"},
-            {"label": "Shapes\u30fbEditable", "value": "Native", "delta": "0 PNG"},
-            {"label": "Latency", "value": "14 ms", "delta": "-35%"},
-        ],
-        "left": {"title": "Legacy\u00b7Raster", "items": ["Static\u00b7PNG", "Blurry zoom"]},
-        "right": {"title": "Native\u30fbOOXML", "items": ["Editable\u00b7text", "Crisp vector"]},
-    }
-
-    added = inject_native_diagram_into_slide(
-        sld_root,
-        kind,
-        spec,
-        box_pt=(48.0, 96.0, 864.0, 380.0),
+        box_in=(0.65, 1.35, 12.0, 5.2),
+        style="cobalt_light",
+        mode=meta["mode"],
         palette=pal,
-        design_world="clean_saas",
-        next_id_start=5000,
+        start_id=5002,
     )
-    assert added >= 6
+    grp_el = ET.fromstring(res["group_xml"].encode("utf-8"))
+    sp_tree.append(grp_el)
 
     all_ids: list[int] = []
     tags: set[str] = set()
@@ -578,17 +570,12 @@ def test_native_diagrams_editable_ooxml_unique_ids_and_no_middle_dots(kind: str)
             text_chunks.append(el.text)
 
     assert len(all_ids) == len(set(all_ids)), "Duplicate cNvPr/@id found!"
-    assert "sp" in tags
-    assert "pic" not in tags, "Native diagrams must not embed raster <p:pic> elements"
+    assert "grpSp" in tags and "sp" in tags
+    assert "pic" not in tags, "Craft motifs must remain pure vector without raster <p:pic>"
     assert "txBody" in tags and len(text_chunks) >= 3
-    if kind in {"native_arch_layers", "native_process_flow", "native_versus_matrix"}:
-        assert "cxnSp" in tags
 
     joined_text = "\n".join(text_chunks)
     assert "\u00b7" not in joined_text and "\u30fb" not in joined_text
-
-    direct = build_native_diagram_xml(kind, spec, (48.0, 96.0, 864.0, 380.0), "warm_consumer", "warm_consumer")
-    assert len(direct) == added
 
     updated_bytes = pkg.write({slide_path: xml_bytes(sld_root)})
     assert Package(updated_bytes).validate() == []

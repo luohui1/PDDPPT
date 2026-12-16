@@ -24,6 +24,7 @@ from .critic.auditor import (
     _shape_fill_hex,
     _slide_bg_hex,
     audit_and_repair_package,
+    resolve_deck_audit_palette,
 )
 from .critic.renderer import render_pptx_to_pngs
 from .distiller import run_distillation
@@ -268,6 +269,11 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     scenes = _csv(args.scenes)
     chapters = _csv(args.chapters)
     cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    scene_reqs = None
+    raw_sreqs = getattr(args, "scene_requirements", None)
+    if raw_sreqs:
+        sr_p = Path(str(raw_sreqs))
+        scene_reqs = json.loads(sr_p.read_text(encoding="utf-8")) if sr_p.is_file() else json.loads(str(raw_sreqs))
 
     if not getattr(args, "skip_fonts", False):
         try:
@@ -280,6 +286,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             args.topic,
             style=args.style,
             scenes=scenes,
+            scene_requirements=scene_reqs,
             anchor_query=args.anchor_query,
             cache_dir=cache_dir,
         )
@@ -290,6 +297,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             args.topic,
             palette=pal,
             scenes=scenes,
+            scene_requirements=scene_reqs,
             anchor_query=args.anchor_query,
             cache_dir=cache_dir,
         )
@@ -303,8 +311,13 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
 
     hue_stats = None
-    if args.mode == "flagship_3d":
-        hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
+    if any(item.get("source_role") == "donor" for item in recipe.get("sequence", [])):
+        hue_stats = align_donor_slides_to_anchor_hue(
+            out_p,
+            out_p,
+            recipe["sequence"],
+            min_hue_diff_deg=14.0 if args.mode == "flagship_3d" else 35.0,
+        )
 
     resolved_style = plan.get("resolved_style") or args.style
     anchor_fam = recipe.get("anchor_color_family") or ""
@@ -340,13 +353,18 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             "target_scene": s["target_scene"],
             "deck_name": s.get("deck_name") or s.get("deck_title", ""),
             "orig_p": int(s["orig_p"]),
+            "rel": s.get("rel", ""),
+            "src_path": str(recipe["sequence"][idx].get("src", "")) if idx < len(recipe.get("sequence", [])) else "",
         }
-        for s in plan["slides"]
+        for idx, s in enumerate(plan["slides"])
     ]
     contract = extract_slot_contract(out_p, slide_scenes=slide_scenes_list)
     contract["topic"] = args.topic
     contract["font_profile"] = plan.get("font_profile")
     contract["anchor_deck"] = plan.get("anchor_deck")
+    contract["anchor_domain"] = plan.get("anchor_domain")
+    contract["anchor_fit_score"] = plan.get("anchor_fit_score")
+    contract["anchor_fit_note"] = plan.get("anchor_fit_note")
     contract["resolved_style"] = resolved_style
     contract["design_world"] = plan.get("design_world")
     contract["project_archetype"] = plan.get("project_archetype")
@@ -413,6 +431,9 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "out_pptx": str(out_p.resolve()),
         "contract": str(c_path.resolve()),
         "anchor_deck": plan["anchor_deck"]["name"],
+        "anchor_domain": plan.get("anchor_domain"),
+        "anchor_fit_score": plan.get("anchor_fit_score"),
+        "anchor_fit_note": plan.get("anchor_fit_note"),
         "resolved_style": resolved_style,
         "slide_count": contract["slide_count"],
         "sync_group_count": len(contract["sync_groups"]),
@@ -433,12 +454,15 @@ def _cmd_rewrite(args: argparse.Namespace) -> int:
     spec_input: str | Path | dict[str, Any] = args.spec
     contract_arg = getattr(args, "contract", None)
     skip_vv = getattr(args, "skip_visual_verify", False)
-    if contract_arg or skip_vv:
+    trace_dir = getattr(args, "trace_stages_dir", None)
+    if contract_arg or skip_vv or trace_dir:
         spec_obj = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         if contract_arg:
             spec_obj["contract"] = contract_arg
         if skip_vv:
             spec_obj["allow_visual_warnings"] = True
+        if trace_dir:
+            spec_obj["stage_trace_dir"] = trace_dir
         spec_input = spec_obj
     res = rewrite_deck_in_place(args.pptx, spec_input, args.output)
     if getattr(args, "sync_studio", None) and res["audit"]["hard_issues"] == 0:
@@ -636,14 +660,26 @@ def _resolve_audit_palette(pkg: Package, palette_arg: str | None, mode: str) -> 
 def _cmd_audit(args: argparse.Namespace) -> int:
     p = Path(args.pptx)
     pkg = Package(p.read_bytes())
-    pal = _resolve_audit_palette(pkg, args.palette, mode=args.mode)
-    _, report = audit_and_repair_package(pkg, pal, auto_repair=False)
+    pal = resolve_deck_audit_palette(pkg, args.palette, mode_hint=args.mode)
+    _, report = audit_and_repair_package(
+        pkg,
+        pal,
+        auto_repair=False,
+        rendered_png_dir=getattr(args, "rendered_dir", None),
+    )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["hard_issues"] == 0 else 2
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
-    res = render_pptx_to_pngs(Path(args.pptx), Path(args.output_dir))
+    risk_raw = getattr(args, "risk_slides", None)
+    risk_list = [int(x) for x in _csv(risk_raw) if str(x).strip().isdigit()] if risk_raw else None
+    res = render_pptx_to_pngs(
+        Path(args.pptx),
+        Path(args.output_dir),
+        write_overview=not bool(getattr(args, "no_overview", False)),
+        risk_slides=risk_list,
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
@@ -686,6 +722,7 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("files_failed", 0) == 0 else 2
 
+    eff_strip_fonts: str | bool = "none" if getattr(args, "keep_embedded_fonts", False) else getattr(args, "embedded_fonts", "unused")
     if target.is_dir():
         files = sorted(target.rglob("*.pptx"))
         out_root = Path(args.output) if args.output else None
@@ -693,7 +730,7 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
         total_issues = 0
         for fp in files:
             dest = (out_root / fp.relative_to(target)) if out_root is not None else fp
-            st = sanitize_pptx_file(fp, dest, scrub_slide_pii=args.scrub_slide_pii)
+            st = sanitize_pptx_file(fp, dest, scrub_slide_pii=args.scrub_slide_pii, strip_embedded_fonts=eff_strip_fonts)
             au = audit_pptx_privacy(dest)
             total_issues += int(au.get("privacy_issues", 0))
             results.append({"file": str(dest), "privacy_issues": au["privacy_issues"], "stats": st})
@@ -701,7 +738,7 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
         return 0 if total_issues == 0 else 2
 
     dest = Path(args.output) if args.output else target
-    st = sanitize_pptx_file(target, dest, scrub_slide_pii=args.scrub_slide_pii)
+    st = sanitize_pptx_file(target, dest, scrub_slide_pii=args.scrub_slide_pii, strip_embedded_fonts=eff_strip_fonts)
     au = audit_pptx_privacy(dest)
     print(json.dumps({"file": str(dest), "stats": st, "audit": au}, ensure_ascii=False, indent=2))
     return 0 if int(au.get("privacy_issues", 0)) == 0 else 2
@@ -856,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
     p_assemble.add_argument("--style", "--palette", dest="style", default="auto", help="Preset style or palette (default auto)")
     p_assemble.add_argument("--scenes", default=None, help="Comma-separated scene list")
+    p_assemble.add_argument("--scene-requirements", default=None, help="JSON string or path to per-scene structure constraints")
     p_assemble.add_argument("--chapters", default=None, help="Comma-separated top nav chapter labels")
     p_assemble.add_argument("--anchor-query", default=None, help="Optional substring to prefer an anchor deck")
     p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
@@ -875,6 +913,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rewrite.add_argument("--contract", default=None, help="Optional contract.json path for slot, sync_group, and visual verification")
     p_rewrite.add_argument("--report", default=None, help="Optional rewrite audit report JSON")
     p_rewrite.add_argument("--skip-visual-verify", action="store_true", help="Keep visual audit in report without failing hard_issues")
+    p_rewrite.add_argument("--trace-stages-dir", default=None, help="Save pre-cleanup stage PPTX snapshot for 4-stage visual causality trace")
     p_rewrite.add_argument("--sync-studio", nargs="?", const="active", default=None, help="Push rewritten deck to live Studio session")
     p_rewrite.set_defaults(func=_cmd_rewrite)
 
@@ -925,12 +964,15 @@ def main(argv: list[str] | None = None) -> int:
     p_audit = sub.add_parser("audit", help="Audit an existing .pptx file")
     p_audit.add_argument("pptx", help="Path to .pptx file")
     p_audit.add_argument("--palette", default="auto")
-    p_audit.add_argument("--mode", default="scientific", choices=["scientific", "flagship_3d"])
+    p_audit.add_argument("--mode", default="auto", choices=["auto", "scientific", "flagship_3d"])
+    p_audit.add_argument("--rendered-dir", default=None, help="Directory with rendered slide_NNN.png files for pixel-verified audit")
     p_audit.set_defaults(func=_cmd_audit)
 
-    p_render = sub.add_parser("render", help="Render .pptx slides to 1920x1080 PNGs")
+    p_render = sub.add_parser("render", help="Render .pptx slides to 1920x1080 PNGs + overview_grid.png")
     p_render.add_argument("pptx", help="Path to .pptx file")
-    p_render.add_argument("-o", "--output-dir", required=True, help="Directory for slide_*.png")
+    p_render.add_argument("-o", "--output-dir", required=True, help="Directory for slide_*.png and overview_grid.png")
+    p_render.add_argument("--no-overview", action="store_true", help="Skip generating overview_grid.png contact sheet")
+    p_render.add_argument("--risk-slides", default=None, help="Optional comma-separated 1-based risk slide numbers to highlight in result")
     p_render.set_defaults(func=_cmd_render)
 
     p_distill = sub.add_parser("distill", help="Distill pure-vector Craft Motifs and layout priors")
@@ -953,6 +995,8 @@ def main(argv: list[str] | None = None) -> int:
     p_san.add_argument("-o", "--output", default=None, help="Optional output .pptx file or directory")
     p_san.add_argument("--vault", action="store_true", help="Batch-scrub raw template vault (strips PII across slide text too)")
     p_san.add_argument("--scrub-slide-pii", action=argparse.BooleanOptionalAction, default=True, help="Redact personal text, school names and portrait images (default: on)")
+    p_san.add_argument("--embedded-fonts", default="unused", choices=["unused", "none", "all"], help="Prune unused donor embedded fonts (default), keep all (none), or strip all (all)")
+    p_san.add_argument("--keep-embedded-fonts", action="store_true", help="Preserve all embedded .fntdata fonts untouched")
     p_san.set_defaults(func=_cmd_sanitize)
 
     p_studio = sub.add_parser("studio", help="Start OpenPPT Studio HTTP workbench")

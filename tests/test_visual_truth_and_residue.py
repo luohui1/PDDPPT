@@ -1,4 +1,4 @@
-"""Offline regression tests for donor residue elimination, native diagrams, and visual-truth critic."""
+"""Offline regression tests for donor residue elimination, Craft Motifs, and visual-truth critic."""
 from __future__ import annotations
 
 import io
@@ -713,58 +713,92 @@ def test_faithful_rewriter_exposes_unresolved_spec_errors_in_hard_issues(tmp_pat
     assert res["audit"]["hard_issues"] >= len(spec_errs) > 0
 
 
-def test_faithful_rewriter_native_diagram_injection_replaces_pic_and_validates(tmp_path: Path) -> None:
-    src = _build_synthetic_donor_pptx(tmp_path / "nd_src.pptx")
-    out_nd = tmp_path / "nd_out.pptx"
+def test_spec_validator_rejects_deprecated_native_diagrams_and_overlapping_motifs(tmp_path: Path) -> None:
+    from openppt.rewriter.spec_validator import validate_and_autofix_rewrite_spec
+
+    src = _build_synthetic_donor_pptx(tmp_path / "cm_guard_src.pptx")
+    contract = extract_slot_contract(src)
+
+    # 1. Deprecated synthetic native_diagrams must be rejected explicitly
+    _, dep_rep = validate_and_autofix_rewrite_spec(
+        contract,
+        {
+            "slides": {
+                "1": {"slots": {"s01_t00": "Title", "s01_t01": "Subtitle", "s01_t02": "A", "s01_t03": "B"}},
+                "2": {
+                    "slots": {"s02_t00": "Platform", "s02_t01": "Unified control plane"},
+                    "native_diagrams": [
+                        {"kind": "native_arch_layers", "box_pt": [480, 95, 420, 210], "replace_pic_idxs": [0], "spec": {}}
+                    ],
+                },
+                "3": {"slots": {"s03_t00": "Thank You"}},
+            }
+        },
+        mode="flagship_3d",
+    )
+    assert not dep_rep["valid"]
+    assert any(e.get("type") == "deprecated_synthetic_diagram" for e in dep_rep["errors"])
+
+    # 2. Craft Motif colliding with active text slot (s02_t01 [54, 108, 420, 72]) must fail validation
+    _, ov_rep = validate_and_autofix_rewrite_spec(
+        contract,
+        {
+            "slides": {
+                "1": {"slots": {"s01_t00": "Title", "s01_t01": "Subtitle", "s01_t02": "A", "s01_t03": "B"}},
+                "2": {
+                    "slots": {"s02_t00": "Platform", "s02_t01": "Unified control plane"},
+                    "craft_motifs": [
+                        {
+                            "motif_id": "flagship_3d_bento_cards_01_bb4f5e5470",
+                            "box_pt": [40.0, 95.0, 440.0, 200.0],
+                            "replace_pic_idxs": [0],
+                            "items": [{"badge": "01", "title": "Gateway", "body": "Unified routing"}],
+                        }
+                    ],
+                },
+                "3": {"slots": {"s03_t00": "Thank You"}},
+            }
+        },
+        mode="flagship_3d",
+    )
+    assert not ov_rep["valid"]
+    assert any(e.get("type") == "motif_overlaps_template_slot" for e in ov_rep["errors"])
+
+
+def test_faithful_rewriter_craft_motif_injection_replaces_pic_and_validates(tmp_path: Path) -> None:
+    src = _build_synthetic_donor_pptx(tmp_path / "cm_src.pptx")
+    out_cm = tmp_path / "cm_out.pptx"
 
     res = rewrite_deck_in_place(
         src,
         {
-            "style": "nsfc_navy",
+            "mode": "flagship_3d",
+            "style": "cobalt_light",
+            "design_world": "clean_saas",
             "slides": {
                 "2": {
-                    "slots": {"s02_t00": "Editable Native Architecture"},
-                    "native_diagrams": [
+                    "slots": {"s02_t00": "Template Motif Integration", "s02_t01": "Clean multi-agent pipeline overview"},
+                    "craft_motifs": [
                         {
-                            "kind": "native_arch_layers",
-                            "box_pt": [480, 95, 420, 210],
+                            "motif_id": "flagship_3d_bento_cards_01_bb4f5e5470",
+                            "box_pt": [500.0, 105.0, 410.0, 380.0],
                             "replace_pic_idxs": [0],
-                            "spec": {
-                                "layers": [
-                                    {"title": "Client Layer", "subtitle": "Interactive dashboard and alerts"},
-                                    {"title": "Service Layer", "subtitle": "Streaming query orchestration"},
-                                ]
-                            },
-                        },
-                        {
-                            "kind": "native_process_flow",
-                            "box_pt": [54, 195, 390, 110],
-                            "spec": {"steps": [{"title": "Ingest"}, {"title": "Verify"}, {"title": "Publish"}]},
-                        },
-                        {
-                            "kind": "native_kpi_bento",
-                            "box_pt": [54, 325, 390, 170],
-                            "spec": {"cards": [{"value": "99.9%", "label": "SLA"}, {"value": "14ms", "label": "P99 Latency"}]},
-                        },
-                        {
-                            "kind": "native_versus_matrix",
-                            "box_pt": [480, 325, 420, 170],
-                            "spec": {
-                                "left": {"title": "Legacy", "items": ["Static donor bitmap"]},
-                                "right": {"title": "Native", "items": ["Editable vector nodes"]},
-                            },
-                        },
+                            "items": [
+                                {"badge": "01", "title": "Visual Workflow", "body": "Branching DAG orchestration"},
+                                {"badge": "02", "title": "Hybrid RAG", "body": "Vector plus lexical rerank"},
+                            ],
+                        }
                     ],
                 },
             },
         },
-        out_pptx=out_nd,
+        out_pptx=out_cm,
     )
-    assert res["native_diagrams_inserted"] == 4
+    assert res["craft_motifs_inserted"] == 1
     assert res["audit"]["visual_issues"] == 0
     assert res["audit"]["hard_issues"] == 0
 
-    pkg = Package(out_nd.read_bytes())
+    pkg = Package(out_cm.read_bytes())
     assert pkg.validate() == []
     s2_root = pkg.xml("ppt/slides/slide2.xml")
     names = [
@@ -772,7 +806,10 @@ def test_faithful_rewriter_native_diagram_injection_replaces_pic_and_validates(t
         for cnv in s2_root.findall(f".//{{{P_NS}}}cNvPr")
     ]
     assert not any(n == "DonorMachineCutout" for n in names)
-    assert any(n.startswith(("nd_arch_", "nd_flow_", "nd_kpi_", "nd_vs_")) for n in names)
+    texts = "".join(t.text or "" for t in s2_root.findall(f".//{{{A_NS}}}t"))
+    for expected in ("Visual Workflow", "Hybrid RAG", "Branching DAG orchestration"):
+        assert expected in texts
+    assert len(s2_root.findall(f".//{{{P_NS}}}spTree/{{{P_NS}}}grpSp")) >= 1
 
 
 def test_auditor_repairs_collapsed_chart_series_hue_clash_and_emits_metrics(tmp_path: Path) -> None:
@@ -815,47 +852,81 @@ def test_auditor_repairs_collapsed_chart_series_hue_clash_and_emits_metrics(tmp_
     assert repaired_pkg.validate() == []
 
 
-def test_m2_native_arch_layers_renders_child_nodes_end_to_end(tmp_path: Path) -> None:
-    src = _build_synthetic_donor_pptx(tmp_path / "m2_nd_src.pptx")
-    out_p = tmp_path / "m2_nd_out.pptx"
-    res = rewrite_deck_in_place(
-        src,
-        {
-            "mode": "flagship_3d",
-            "style": "cobalt_light",
-            "design_world": "clean_saas",
-            "slides": {
-                "2": {
-                    "slots": {"s02_t00": "架构演进"},
-                    "native_diagrams": [
-                        {
-                            "kind": "native_arch_layers",
-                            "box_pt": [48.0, 320.0, 864.0, 170.0],
-                            "replace_pic_idxs": [0, 1],
-                            "spec": {
-                                "title": "分层技术栈",
-                                "layers": [
-                                    {"name": "交互层", "nodes": ["可视化画布", "WebApp 网关"]},
-                                    {"name": "编排核", "nodes": ["工作流引擎", "混合检索管"]},
-                                ],
-                            },
-                        }
-                    ],
-                },
-            },
-        },
-        out_pptx=out_p,
-    )
-    assert res["native_diagrams_inserted"] == 1
-    assert res["audit"]["hard_issues"] == 0
-    pkg = Package(out_p.read_bytes())
-    assert pkg.validate() == []
+def test_bleed_footer_wave_classification_and_edge_band_sanitization(tmp_path: Path) -> None:
+    src = _build_synthetic_donor_pptx(tmp_path / "edge_band_src.pptx")
+    pkg = Package(src.read_bytes())
     s2 = pkg.xml("ppt/slides/slide2.xml")
-    texts = "".join(t.text or "" for t in s2.findall(f".//{{{A_NS}}}t"))
-    for expected in ("可视化画布", "WebApp 网关", "工作流引擎", "混合检索管"):
-        assert expected in texts
-    names = [c.get("name", "") for c in s2.findall(f".//{{{P_NS}}}cNvPr")]
-    assert any(n.startswith("nd_arch_") for n in names)
+    sp_tree = s2.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    assert sp_tree is not None
+
+    # Inject a full-width bleeding photographic footer wave (-4.8, 346.7, 968.6, 289.9) and a monochrome transparent wave
+    rels_p = "ppt/slides/_rels/slide2.xml.rels"
+    rels_root = pkg.xml(rels_p)
+    ET.SubElement(rels_root, "Relationship", Id="rId90", Type=IMAGE_REL_TYPE, Target="../media/highway1.png")
+    mono_img = Image.new("RGBA", (240, 100), (0, 0, 0, 0))
+    drw = ImageDraw.Draw(mono_img)
+    drw.polygon([(0, 100), (60, 45), (140, 70), (240, 25), (240, 100)], fill=(37, 99, 235, 255))
+    mono_png = _png_bytes(mono_img)
+    ET.SubElement(rels_root, "Relationship", Id="rId91", Type=IMAGE_REL_TYPE, Target="../media/mono_wave.png")
+    sp_tree.append(_pic_xml(90, "BleedingFooterBand", "rId90", -4.8, 346.7, 968.6, 289.9))
+    sp_tree.append(_pic_xml(91, "MonochromeRibbonWave", "rId91", 0.0, 208.7, 960.0, 332.3))
+
+    edge_pptx = tmp_path / "edge_band_case.pptx"
+    edge_pptx.write_bytes(
+        pkg.write({
+            "ppt/slides/slide2.xml": ET.tostring(s2, xml_declaration=True, encoding="UTF-8", standalone="yes"),
+            rels_p: ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes"),
+            "ppt/media/mono_wave.png": mono_png,
+        })
+    )
+
+    contract = extract_slot_contract(edge_pptx)
+    s2_pics = contract["slides"][1]["replaceable_pics"]
+    band_pic = next(p for p in s2_pics if p["shape_name"] == "BleedingFooterBand")
+    mono_pic = next(p for p in s2_pics if p["shape_name"] == "MonochromeRibbonWave")
+    assert band_pic["role"] == "backdrop_photo"
+    assert band_pic["bg_kind"] == "domain_edge_band_bg"
+    assert band_pic["is_domain_scene_bg"] is True
+    assert mono_pic["role"] == "lighting_overlay"
+
+    out_edge = tmp_path / "edge_band_out.pptx"
+    res = rewrite_deck_in_place(
+        edge_pptx,
+        {
+            "contract": contract,
+            "style": "cobalt_light",
+            "slides": {"2": {"slots": {"s02_t00": "Clean Edge Handling", "s02_t01": "Preserves background and ribbon"}}},
+        },
+        out_pptx=out_edge,
+    )
+    assert res["audit"]["hard_issues"] == 0
+    assert any(
+        ev.get("slide") == 2 and ev.get("kind") == "domain_edge_band_bg" and ev.get("action") == "removed_edge_band_photo"
+        for ev in res["neutralized_donor_media"]
+    )
+    s2_out = Package(out_edge.read_bytes()).xml("ppt/slides/slide2.xml")
+    out_names = [cnv.get("name", "") for cnv in s2_out.findall(f".//{{{P_NS}}}cNvPr")]
+    assert "BleedingFooterBand" not in out_names
+    assert "MonochromeRibbonWave" in out_names
+    bg_solid = s2_out.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg/{{{P_NS}}}bgPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
+    assert bg_solid is not None and bg_solid.get("val") == "0A1628"
+
+
+def test_cool_bank_nav_tab_scene_unlock_and_domain_guard() -> None:
+    from openppt.scene_bank.cool_bank import load_cool_bank, plan_flagship_deck
+
+    bank = load_cool_bank()
+    plan_dify = plan_flagship_deck(
+        "Dify 开源 LLM 应用与 Agent 工作流平台",
+        scenes=["cover", "pain_points", "tech_architecture", "comparison_table", "closing"],
+        prefer_dark=None,
+        bank=bank,
+    )
+    assert plan_dify["anchor_deck"]["name"] == "15-齿轮AI"
+    by_scene = {s["target_scene"]: s for s in plan_dify["slides"]}
+    assert by_scene["pain_points"]["deck_name"] == "15-齿轮AI"
+    assert by_scene["tech_architecture"]["deck_name"] == "15-齿轮AI"
+    assert all("止血明胶" not in s["deck_name"] for s in plan_dify["slides"])
 
 
 def test_resolve_upgrade_chart_type_preserves_explicit_2d_types() -> None:
@@ -961,3 +1032,24 @@ def test_corner_group_crest_strip_and_table_header_cell_fill() -> None:
     assert ok is True
     c0_fill = tbl_frame.find(f".//{{{A_NS}}}tr/{{{A_NS}}}tc[1]//{{{A_NS}}}rPr/{{{A_NS}}}solidFill/{{{A_NS}}}schemeClr")
     assert c0_fill is not None and c0_fill.get("val") == "accent1"
+
+    # 3. Empty (0,0) header cell with lstStyle light fallback inherits sibling <a:gradFill> and bold weight
+    grad_tbl = ET.fromstring(
+        f"""<p:graphicFrame xmlns:p="{P_NS}" xmlns:a="{A_NS}">
+          <p:nvGraphicFramePr><p:cNvPr id="10" name="GradTbl"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+          <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">
+            <a:tbl>
+              <a:tblGrid><a:gridCol w="1800000"/><a:gridCol w="1800000"/></a:tblGrid>
+              <a:tr h="370840">
+                <a:tc><a:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:defRPr sz="1800" b="1"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle><a:p><a:pPr algn="ctr"/><a:endParaRPr sz="2000" dirty="0"/></a:p></a:txBody></a:tc>
+                <a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2000" b="1"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="0099F6"/></a:gs><a:gs pos="100000"><a:srgbClr val="0A48B9"/></a:gs></a:gsLst></a:gradFill></a:rPr><a:t>Score</a:t></a:r></a:p></a:txBody></a:tc>
+              </a:tr>
+            </a:tbl>
+          </a:graphicData></a:graphic>
+        </p:graphicFrame>"""
+    )
+    assert update_table_in_place(grad_tbl, {"cells": [["对比维度", "Dify 企业平台"]]}, {"body_ea": "HarmonyOS Sans SC"}) is True
+    c0_rpr = grad_tbl.find(f".//{{{A_NS}}}tr/{{{A_NS}}}tc[1]//{{{A_NS}}}r/{{{A_NS}}}rPr")
+    assert c0_rpr is not None and c0_rpr.get("b") == "1"
+    c0_grad = c0_rpr.find(f"{{{A_NS}}}gradFill//{{{A_NS}}}srgbClr")
+    assert c0_grad is not None and c0_grad.get("val") == "0099F6"

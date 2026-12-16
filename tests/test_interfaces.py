@@ -53,11 +53,12 @@ def test_mcp_rpc_roundtrip(tmp_path: Path) -> None:
 
     list_resp = handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 21
+    assert len(tool_names) == 22
     assert set(tool_names) == {
         "openppt_schema",
         "openppt_build",
         "openppt_audit",
+        "openppt_render",
         "openppt_assemble",
         "openppt_rewrite",
         "openppt_recolor",

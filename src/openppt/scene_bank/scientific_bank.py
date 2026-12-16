@@ -22,7 +22,14 @@ from ..ooxml.package import EMU, NS
 from ..palettes import hex_to_oklch
 from ..vault.connectors import HFScientificVault
 from ..vault.credentials import get_cache_root
-from .cool_bank import SCENE_LABELS_ZH
+from .cool_bank import (
+    SCENE_ALIASES,
+    SCENE_LABELS_ZH,
+    _donor_hue_compatibility_delta,
+    _narrow_donor_domain_penalty,
+    _normalize_scene_requirements,
+    _structural_requirement_delta,
+)
 
 DEFAULT_SCIENTIFIC_SCENES = [
     "cover",
@@ -746,7 +753,8 @@ def plan_scientific_deck(
     *,
     palette: str = "auto",
     style: str | None = None,
-    scenes: Sequence[str] | None = None,
+    scenes: Sequence[str | dict[str, Any]] | None = None,
+    scene_requirements: Sequence[dict[str, Any]] | None = None,
     anchor_query: str | None = None,
     max_donors: int = 3,
     bank: dict[str, Any] | None = None,
@@ -756,7 +764,16 @@ def plan_scientific_deck(
     """Select cohesive academic Anchor + compatible donor slides across cached HF scientific templates."""
     bank_supplied = bank is not None
     bank = bank or build_or_load_scientific_bank(cache_dir)
-    req_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
+    req_specs = _normalize_scene_requirements(
+        scenes,
+        scene_requirements,
+        topic=topic,
+        brief_text=brief_text,
+        default_scenes=DEFAULT_SCIENTIFIC_SCENES,
+        aliases=SCENE_ALIASES,
+    )
+    req_scenes = [str(r["scene"]) for r in req_specs]
+    req_orig_scenes = [str(r["orig_scene"]) for r in req_specs]
     raw_style_hint = style if style is not None else palette
     project_profile = infer_project_design_profile(
         topic,
@@ -767,10 +784,47 @@ def plan_scientific_deck(
     target_fam = infer_scientific_style(topic, style_hint=raw_style_hint, brief_text=brief_text)
     t_low = (topic or "").lower()
     is_thesis = any(k in t_low for k in ("论文答辩", "毕业", "学位", "硕士", "博士"))
+    wants_data_charts = any(
+        (r.get("needs_chart") is True or r.get("has_real_data") is True)
+        or (
+            r.get("needs_chart") is not False
+            and r.get("has_real_data") is not False
+            and (
+                r["orig_scene"] in ("data_benchmark", "kpi_metrics")
+                or r["scene"] in ("data_benchmark", "kpi_metrics", "market_charts", "experimental_results")
+            )
+        )
+        for r in req_specs
+    )
+
+    def _compute_deck_fit_info(
+        d: dict[str, Any],
+        dna: dict[str, Any],
+        strong: int,
+        avg_pics_per_slide: float,
+        is_mega_kit: bool,
+        vertical_mismatch: float,
+    ) -> tuple[float, str, str]:
+        doms = dna.get("vertical_domains") or []
+        anchor_dom = str(dna.get("vertical_domain") or (doms[0] if doms else "general_academic"))
+        fit_cov = min(1.0, strong / max(1, min(len(req_specs), 7))) * 58.0
+        fit_dom = (1.0 - vertical_mismatch) * 22.0
+        fit_chart = 12.0 if (int(d.get("total_charts", 0)) >= 1 or not wants_data_charts) else 0.0
+        fit_clean = 8.0 if (not is_mega_kit and avg_pics_per_slide < 2.8) else (3.0 if not is_mega_kit else 0.0)
+        if avg_pics_per_slide >= 2.2 and int(d.get("total_charts", 0)) == 0 and wants_data_charts:
+            fit_clean -= 10.0
+        fit_score = round(max(0.0, min(100.0, fit_cov + fit_dom + fit_chart + fit_clean)), 1)
+        fit_note = (
+            f"domain={anchor_dom}; fit={fit_score}/100; "
+            f"cov={strong}/{len(req_specs)}; charts={int(d.get('total_charts', 0))}; "
+            f"avg_pics={avg_pics_per_slide:.1f}; vert_mismatch={vertical_mismatch:.2f}"
+        )
+        return fit_score, anchor_dom, fit_note
 
     def _score_candidates(
         src_bank: dict[str, Any],
         allowed_fams: Sequence[str] | None = None,
+        recolor_pen: float = 0.0,
     ) -> list[tuple[float, int, dict[str, Any], dict[str, Any]]]:
         out: list[tuple[float, int, dict[str, Any], dict[str, Any]]] = []
         for d in src_bank.get("decks", []):
@@ -785,35 +839,61 @@ def plan_scientific_deck(
             std_bonus = 12.0 if abs(float(sz[0]) - 960.0) <= 4.0 else -8.0
             scen_bonus = _scientific_scenario_bonus(topic, d)
             tint_pen = 22.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
-            n_sl = int(d.get("n_slides") or len(d.get("slides") or []))
+            slides_list = d.get("slides") or []
+            n_sl = int(d.get("n_slides") or len(slides_list))
+            total_content_pics = sum(
+                int(s.get("pics") if s.get("pics") is not None else (s.get("pic") or 0))
+                for s in slides_list
+            )
+            avg_pics_per_slide = total_content_pics / max(1, n_sl)
             kit_markers = sum(
-                1 for s in (d.get("slides") or [])[:12]
+                1 for s in slides_list[:12]
                 if any(m in str(s.get("hdr") or "") for m in ("按需添加", "按需使用"))
             )
             is_mega_kit = (n_sl >= 45) or (kit_markers >= 2 and int(d.get("total_charts", 0)) == 0)
             bulky_pen = 28.0 if (is_mega_kit and not is_thesis) else 0.0
-            vert_pen = 0.0 if scen_bonus >= 25.0 else (compute_vertical_domain_mismatch(topic, dna) * 24.0)
+            vertical_mismatch = compute_vertical_domain_mismatch(topic, dna)
+            photo_burden_pen = 0.0
+            if (
+                avg_pics_per_slide >= 2.2
+                and int(d.get("total_charts", 0)) == 0
+                and (
+                    any(sc in ("data_benchmark", "kpi_metrics") for sc in req_orig_scenes + req_scenes)
+                    or (scen_bonus < 25.0 and wants_data_charts)
+                )
+            ):
+                photo_burden_pen += 22.0
+            if vertical_mismatch >= 0.55 and scen_bonus < 25.0:
+                photo_burden_pen += 38.0
+            vert_pen = 0.0 if (scen_bonus >= 25.0 or vertical_mismatch >= 0.55) else (vertical_mismatch * 24.0)
             fam_bonus = 12.0 if d.get("color_family") == target_fam else 0.0
             chart_bonus = 10.0 if int(d.get("total_charts", 0)) >= 2 else (6.0 if int(d.get("total_charts", 0)) == 1 else 0.0)
 
             used: set[int] = set()
             strong = 0
-            for sc in req_scenes:
+            for req in req_specs:
+                sc = str(req["scene"])
                 best_s = None
                 best_a = 0.0
-                for s in d.get("slides", []):
+                for s in slides_list:
                     if s["p"] in used:
                         continue
                     raw_a = _sci_slide_affinity(s, sc)
                     if raw_a <= 0.0:
                         continue
-                    a = raw_a + slide_relation_compatibility(s, sc) * 0.4
+                    a = raw_a + slide_relation_compatibility(s, sc) * 0.4 + _structural_requirement_delta(s, req)
                     if a > best_a:
                         best_a = a
                         best_s = s
                 if best_s is not None and best_a >= 70.0:
                     used.add(best_s["p"])
                     strong += 1
+
+            fit_sc, fit_dom, fit_nt = _compute_deck_fit_info(
+                d, dna, strong, avg_pics_per_slide, is_mega_kit, vertical_mismatch
+            )
+            dna["_fit_meta"] = (fit_sc, fit_dom, fit_nt, vertical_mismatch)
+
             capped_cool = min(115.0, float(d.get("deck_cool_score", 0.0)))
             score = (
                 capped_cool * 0.55
@@ -825,6 +905,8 @@ def plan_scientific_deck(
                 - tint_pen
                 - bulky_pen
                 - vert_pen
+                - photo_burden_pen
+                - recolor_pen
             )
             out.append((round(score, 1), strong, d, dna))
         return out
@@ -844,10 +926,26 @@ def plan_scientific_deck(
             bank = build_or_load_scientific_bank(cache_dir, force_rebuild=True)
             candidates = _score_candidates(bank, allowed_fams=[target_fam])
 
+    _narrow_sci_fams = ("academic_purple", "crimson_award", "teal_lab", "warm_academic")
+    if not anchor_query and target_fam in _narrow_sci_fams:
+        need_general_fb = not candidates
+        if candidates:
+            best_native = max(candidates, key=lambda z: (z[0], z[1]))
+            best_fit_sc, _, _, best_mm = best_native[3].get("_fit_meta", (0.0, "general_academic", "", 1.0))
+            if best_mm >= 0.45 or best_fit_sc < 62.0:
+                need_general_fb = True
+        if need_general_fb:
+            fb_cands = _score_candidates(bank, allowed_fams=["nsfc_navy", "slate_minimal"], recolor_pen=4.0)
+            seen_ids = {c[2]["id"] for c in candidates}
+            for fc in fb_cands:
+                if fc[2]["id"] not in seen_ids:
+                    candidates.append(fc)
+                    seen_ids.add(fc[2]["id"])
+
     if not candidates and not anchor_query:
         fallback_fams = [f for f in (project_profile.get("preferred_styles") or []) if f != target_fam]
         if fallback_fams:
-            candidates = _score_candidates(bank, allowed_fams=fallback_fams)
+            candidates = _score_candidates(bank, allowed_fams=fallback_fams, recolor_pen=4.0)
     if not candidates:
         candidates = _score_candidates(bank, allowed_fams=None)
     if not candidates:
@@ -860,6 +958,17 @@ def plan_scientific_deck(
     else:
         _, _, anchor, anchor_dna = candidates[0]
 
+    fit_meta = anchor_dna.pop("_fit_meta", None)
+    for _, _, _, cand_dna in candidates:
+        cand_dna.pop("_fit_meta", None)
+    if fit_meta is not None:
+        anchor_fit_score, anchor_domain, anchor_fit_note, _ = fit_meta
+    else:
+        anchor_doms = anchor_dna.get("vertical_domains") or []
+        anchor_domain = str(anchor_dna.get("vertical_domain") or (anchor_doms[0] if anchor_doms else "general_academic"))
+        anchor_fit_score = 70.0
+        anchor_fit_note = f"domain={anchor_domain}; fit={anchor_fit_score}/100"
+
     def _sci_stem(nm: str) -> str:
         s = re.sub(r"【[^】]*】", "", nm or "")
         s = re.sub(r"\([^)]*\)|（[^）]*）", "", s)
@@ -867,31 +976,50 @@ def plan_scientific_deck(
         return s.strip().lower()
 
     anchor_stem = _sci_stem(anchor["name"])
+    allowed_donor_fams = {anchor.get("color_family"), target_fam}
 
     used_anchor_p: set[int] = set()
     plan_slides: list[dict[str, Any]] = []
     donor_decks_used: dict[str, int] = {}
 
-    for idx, sc in enumerate(req_scenes, start=1):
+    for idx, req in enumerate(req_specs, start=1):
+        sc = str(req["scene"])
+        req_needs_chart = req.get("needs_chart")
+        req_has_data = req.get("has_real_data")
+        eff_no_chart = (req_needs_chart is False) or (req_has_data is False)
+        wants_chart = (req_needs_chart is True or req_has_data is True) or (
+            not eff_no_chart and sc in ("market_charts", "experimental_results")
+        )
+        rel_lookup_sc = "market_overview" if (eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity")) else sc
         best_a = 0.0
         best_adj_a = -1e9
+        best_struct_d = 0.0
         best_s = None
         for s in anchor.get("slides", []):
             if s["p"] in used_anchor_p:
                 continue
             a = _sci_slide_affinity(s, sc)
+            if a <= 0.0 and eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity") and s.get("charts", 0) == 0:
+                if s.get("scene") in ("general_layout", "market_overview", "pain_points", "comparison_table"):
+                    a = float(s.get("cool_score", 50.0)) + 18.0
             if a <= 0.0:
                 continue
-            adj_a = a + slide_relation_compatibility(s, sc) * 0.5
+            rel_b = slide_relation_compatibility(s, rel_lookup_sc) * 0.5
+            if eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity"):
+                rel_b = max(0.0, rel_b)
+            struct_d = _structural_requirement_delta(s, req)
+            adj_a = a + rel_b + struct_d
             if adj_a > best_adj_a:
                 best_adj_a = adj_a
+                best_struct_d = struct_d
                 best_a = a
                 best_s = s
 
         need_donor = sc not in ("cover", "toc", "closing") and (
             best_s is None
             or best_a < 76.0
-            or (sc in ("market_charts", "experimental_results") and best_s.get("charts", 0) == 0)
+            or best_struct_d <= -20.0
+            or (wants_chart and best_s.get("charts", 0) == 0)
             or (sc == "comparison_table" and best_s.get("tables", 0) == 0)
         )
         chosen_donor = None
@@ -902,26 +1030,39 @@ def plan_scientific_deck(
                     continue
                 if anchor_stem and _sci_stem(dd["name"]) == anchor_stem:
                     continue
-                if dd.get("color_family") != target_fam:
+                if dd.get("color_family") not in allowed_donor_fams:
                     continue
                 if target_fam == "nsfc_navy" and any(k in dd["name"] for k in ("粉", "pink")):
                     continue
                 if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
                     continue
                 reuse_b = 10.0 if dd["rel"] in donor_decks_used else 0.0
+                hue_compat_b = _donor_hue_compatibility_delta(anchor, dd)
                 d_sz = dd.get("size_pt") or [0.0, 0.0]
                 a_sz = anchor.get("size_pt") or [0.0, 0.0]
                 same_sz_b = 8.0 if (abs(float(d_sz[0]) - float(a_sz[0])) <= 4.0 and abs(float(d_sz[1]) - float(a_sz[1])) <= 4.0) else 0.0
-                donor_vert_pen = compute_vertical_domain_mismatch(topic, dd) * 12.0
+                donor_vert_mm = compute_vertical_domain_mismatch(topic, dd)
+                donor_vert_pen = donor_vert_mm * 24.0
                 for ds in dd.get("slides", []):
+                    narrow_pen = _narrow_donor_domain_penalty(topic, dd, ds, target_scene=sc)
+                    if narrow_pen >= 35.0 and donor_vert_mm >= 0.45:
+                        continue
                     da = _sci_slide_affinity(ds, sc)
+                    if da <= 0.0 and eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity") and ds.get("charts", 0) == 0:
+                        if ds.get("scene") in ("general_layout", "market_overview", "pain_points", "comparison_table"):
+                            da = float(ds.get("cool_score", 50.0)) + 18.0
                     if da <= 0.0:
                         continue
-                    rel_b = slide_relation_compatibility(ds, sc) * 0.5
-                    if da >= max(76.0, best_a + 8.0):
+                    rel_b = slide_relation_compatibility(ds, rel_lookup_sc) * 0.5
+                    if eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity"):
+                        rel_b = max(0.0, rel_b)
+                    struct_d = _structural_requirement_delta(ds, req)
+                    da_eff = da + rel_b + struct_d - donor_vert_pen - narrow_pen
+                    base_cmp = best_adj_a if (best_s is not None and best_struct_d > -20.0) else 0.0
+                    if da_eff >= max(76.0, base_cmp + 8.0):
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
-                        cands.append((da + rel_b + reuse_b + same_sz_b - donor_vert_pen, da, dd, ds))
+                        cands.append((da_eff + reuse_b + hue_compat_b + same_sz_b, da, dd, ds))
             if cands:
                 cands.sort(key=lambda z: -z[0])
                 _, da_raw, dd_win, ds_win = cands[0]
@@ -970,7 +1111,13 @@ def plan_scientific_deck(
             })
         else:
             rem = [s for s in anchor.get("slides", []) if s["p"] not in used_anchor_p and s["p"] != 1]
-            rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + slide_relation_compatibility(z, sc)))
+            rem.sort(
+                key=lambda z: -(
+                    float(z.get("cool_score", 0.0))
+                    + slide_relation_compatibility(z, sc)
+                    + _structural_requirement_delta(z, req)
+                )
+            )
             if rem:
                 fb = rem[0]
                 used_anchor_p.add(int(fb["p"]))
@@ -1009,6 +1156,9 @@ def plan_scientific_deck(
         "style_zh": target_fam,
         "font_profile": SCIENTIFIC_FONT_PROFILES.get(target_fam, SCIENTIFIC_FONT_PROFILES["nsfc_navy"]),
         "design_dna": anchor_dna,
+        "anchor_domain": anchor_domain,
+        "anchor_fit_score": anchor_fit_score,
+        "anchor_fit_note": anchor_fit_note,
         "design_world": "academic_editorial",
         "project_archetype": project_profile["archetype"],
         "preserve_native_palette": preserve_native,

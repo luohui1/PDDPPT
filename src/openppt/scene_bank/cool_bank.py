@@ -23,6 +23,7 @@ from ..design_dna import (
 )
 from ..ooxml.color_world import _iter_tree_world
 from ..ooxml.package import A_NS, P_NS, R_NS
+from ..palettes import hex_to_oklch
 from ..vault.connectors import MSCoolVault
 from ..vault.credentials import get_cache_root
 
@@ -53,6 +54,9 @@ SCENE_ALIASES: dict[str, str] = {
     "roadmap": "timeline_roadmap",
     "architecture": "tech_architecture",
     "results": "experimental_results",
+    "market_opportunity": "market_charts",
+    "data_benchmark": "experimental_results",
+    "kpi_metrics": "market_charts",
 }
 
 COMPATIBLE_FAMILIES: dict[str, list[str]] = {
@@ -335,14 +339,77 @@ def infer_flagship_style(
     return "neon_blue"
 
 
-def _is_portrait_or_cert_wall(slide: dict[str, Any]) -> bool:
-    if slide.get("scene") == "team_org":
-        return True
-    hdr = str(slide.get("hdr") or "")
-    return any(
-        k in hdr
-        for k in ("张大大", "海外联培", "项目负责人", "指导老师", "荣誉证书", "获奖者", "团队介绍", "核心成员")
+_PORTRAIT_OR_TEAM_CUES: tuple[str, ...] = (
+    "张大大",
+    "海外联培",
+    "项目负责人",
+    "指导老师",
+    "顾问",
+    "导师",
+    "示例姓名",
+    "荣誉证书",
+    "获奖者",
+    "核心成员",
+    "团队成员",
+    "创新创业团队",
+    "总经理",
+    "首席",
+    "创始人",
+)
+
+
+def _effective_slide_scene(slide: dict[str, Any]) -> str:
+    """Resolve false-positive `team_org` classifications caused by nav-bar labels like `团队介绍`."""
+    raw_sc = str(slide.get("scene") or "")
+    hdr = str(slide.get("hdr") or "").strip()
+    if raw_sc != "team_org":
+        return raw_sc
+    if any(k in hdr for k in _PORTRAIT_OR_TEAM_CUES):
+        return "team_org"
+
+    toks = [tok for tok in hdr.split() if tok]
+    if len(toks) >= 2 and toks[0] == toks[1]:
+        active_tab = toks[0]
+        if "团队" in active_tab:
+            return "team_org"
+        if any(k in active_tab for k in ("亮点", "技术", "架构", "价值", "赋能", "方案", "产品")):
+            return "tech_architecture"
+        if any(k in active_tab for k in ("成效", "应用", "服务", "案例")):
+            return "case_impact"
+        if any(k in active_tab for k in ("背景", "市场", "行业")):
+            return "market_overview"
+        if any(k in active_tab for k in ("规划", "历程", "路线")):
+            return "timeline_roadmap"
+
+    lead = hdr[:18]
+    if "团队" in lead[:6]:
+        return "team_org"
+    if slide.get("tables"):
+        return "comparison_table"
+    if slide.get("charts"):
+        return "market_charts"
+
+    keyword_scene_map: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("痛点", "问题", "瓶颈"), "pain_points"),
+        (("核心技术", "核心亮点", "技术", "架构", "数据模型", "产品", "方案", "价值"), "tech_architecture"),
+        (("案例", "成效", "应用"), "case_impact"),
+        (("商业", "盈利", "模式", "o2o"), "business_model"),
+        (("规划", "发展", "历程"), "timeline_roadmap"),
+        (("市场", "行业", "背景"), "market_overview"),
+        (("竞争", "竞品"), "comparison_table"),
     )
+    lead_low = lead.lower()
+    for kws, mapped_scene in keyword_scene_map:
+        if any(kw in lead_low for kw in kws):
+            return mapped_scene
+    return "team_org"
+
+
+def _is_portrait_or_cert_wall(slide: dict[str, Any]) -> bool:
+    hdr = str(slide.get("hdr") or "")
+    if any(k in hdr for k in _PORTRAIT_OR_TEAM_CUES):
+        return True
+    return _effective_slide_scene(slide) == "team_org"
 
 
 def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
@@ -360,6 +427,10 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
         (("农", "茶", "植保", "海带", "菌"), ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "海带", "菌")),
         (("古籍", "非遗"), ("古籍", "非遗", "文物", "文化", "历史")),
         (("中医", "良药", "丹参"), ("中医", "中药", "丹参", "本草")),
+        (
+            ("止血", "明胶", "微针", "创面", "敷料", "口罩", "医心", "医锋", "临床", "手术"),
+            ("医", "药", "病", "临床", "手术", "止血", "创面", "护理", "诊断", "治疗", "生物陶瓷", "器械", "健康", "体征", "心率", "呼吸", "生物"),
+        ),
     )
     for deck_kws, topic_kws in narrow_domain_groups:
         if any(k in ident for k in deck_kws) and not any(k in t for k in topic_kws):
@@ -420,6 +491,353 @@ def _backdrop_photo_penalty(
     return pen
 
 
+_ZH_NUM_MAP: dict[str, int] = {
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+}
+
+_SEQUENTIAL_FLOW_RELS = frozenset({
+    "sequential_flow",
+    "progressive_flow",
+    "step_flow",
+    "timeline_evolution",
+    "pipeline",
+    "linear_flow",
+})
+_CYCLIC_LOOP_RELS = frozenset({"cyclic_loop", "cyclic", "cycle", "loop", "circular"})
+_COMPARE_RELS = frozenset({"two_col_compare", "comparison_matrix", "versus", "causal_split"})
+
+_NARROW_DONOR_CLUSTERS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        "education_pedagogy",
+        ("教育", "教学", "课程", "课堂", "教材", "教研", "师资", "育人", "中学", "小学", "幼儿园", "乡村教育", "思政", "红旅", "益童", "蒲公英"),
+        ("教育", "教学", "课程", "学校", "高校", "学院", "学生", "培训", "课堂", "育人", "红旅", "思政", "pedagogy", "education"),
+    ),
+    (
+        "clinical_medical",
+        ("临床", "手术", "骨修复", "骨科", "骨折", "口腔", "牙科", "牙齿", "肿瘤", "病理", "医院", "患者", "创面", "敷料", "止血", "明胶", "微针", "视网膜", "眼科", "医心", "医锋", "胃芝", "康呼"),
+        ("医", "药", "病", "临床", "手术", "骨", "牙", "口腔", "肿瘤", "瘤", "靶向", "免疫", "健康", "体征", "诊断", "治疗", "护理", "生物", "细胞", "蛋白", "基因", "脑", "神经", "纳米酶", "疫苗", "冷链", "clinical", "medical"),
+    ),
+    (
+        "agriculture_forestry",
+        ("农业", "农村", "农田", "稻谷", "麦谷", "蔬菜", "果园", "柑橘", "茶产业", "茶叶", "植保", "养殖", "水产", "渔业", "畜牧", "乡村", "种业", "森林", "亚热带", "林下", "海带", "蓝藻", "太湖"),
+        ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "生态", "环境", "水", "海洋", "双碳", "微藻", "海带", "agriculture", "forest"),
+    ),
+)
+
+
+def _infer_topic_step_hints(topic: str, brief_text: str) -> tuple[int | None, str | None]:
+    """Extract explicit step/node counts and sequential-vs-cyclic cues from topic or brief."""
+    combined = f"{topic or ''} {brief_text or ''}".strip()
+    low = combined.lower()
+
+    inferred_n: int | None = None
+    m_zh = re.search(r"([2-8]|[二两三四五六七八])\s*(?:个|大|步)?\s*(?:步骤|阶段|步法|步|环节|节点|模块|要点|维度)", combined)
+    if m_zh:
+        tok = m_zh.group(1)
+        inferred_n = int(tok) if tok.isdigit() else _ZH_NUM_MAP.get(tok)
+    if inferred_n is None:
+        m_en = re.search(r"\b([2-8])\s*[-\s]?(?:step|steps|stage|stages|phase|phases|node|nodes|item|items|pillar|pillars)\b", low)
+        if m_en:
+            inferred_n = int(m_en.group(1))
+
+    has_cyclic = any(k in low for k in ("闭环", "循环", "周期", "飞轮", "cyclic", "cycle", "flywheel"))
+    has_seq_cue = any(
+        k in low
+        for k in ("教程", "tutorial", "step-by-step", "step by step", "操作步骤", "实操步骤", "上手指南", "sequential")
+    ) or (inferred_n is not None and not has_cyclic)
+
+    if has_seq_cue and not has_cyclic:
+        return inferred_n, "sequential_flow"
+    if has_cyclic and not has_seq_cue:
+        return inferred_n, "cyclic_loop"
+    return inferred_n, None
+
+
+def _normalize_scene_requirements(
+    scenes: Sequence[str | dict[str, Any]] | None,
+    scene_requirements: Sequence[dict[str, Any]] | None = None,
+    *,
+    topic: str = "",
+    brief_text: str = "",
+    default_scenes: Sequence[str] = DEFAULT_FLAGSHIP_SCENES,
+    aliases: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize `scenes` and optional `scene_requirements` into per-page requirement dicts."""
+    alias_map = aliases if aliases is not None else SCENE_ALIASES
+    inferred_n, inferred_rel = _infer_topic_step_hints(topic, brief_text)
+    req_list = [dict(r) for r in scene_requirements] if scene_requirements else []
+
+    raw_items: list[dict[str, Any]] = []
+    if scenes:
+        for idx, entry in enumerate(scenes):
+            base: dict[str, Any] = dict(entry) if isinstance(entry, dict) else {"scene": str(entry)}
+            if idx < len(req_list):
+                merged = {**base, **req_list[idx]}
+                if not merged.get("scene"):
+                    merged["scene"] = base.get("scene") or base.get("target_scene") or "general_layout"
+                raw_items.append(merged)
+            else:
+                raw_items.append(base)
+    elif req_list:
+        raw_items = [dict(r) for r in req_list]
+    else:
+        raw_items = [{"scene": sc} for sc in default_scenes]
+
+    out: list[dict[str, Any]] = []
+    for item in raw_items:
+        orig_sc = str(item.get("scene") or item.get("target_scene") or item.get("archetype") or "general_layout").strip()
+        canon_sc = alias_map.get(orig_sc, orig_sc)
+        req = dict(item)
+        req["orig_scene"] = orig_sc
+        req["scene"] = canon_sc
+
+        if canon_sc in ("process_workflow", "tech_architecture", "timeline_roadmap"):
+            if req.get("min_items") is None and inferred_n is not None:
+                req["min_items"] = inferred_n
+                if req.get("max_items") is None:
+                    req["max_items"] = max(inferred_n, inferred_n + 1)
+            if not req.get("relation") and inferred_rel:
+                req["relation"] = inferred_rel
+        out.append(req)
+    return out
+
+
+def _inspect_slide_structure(slide: dict[str, Any]) -> dict[str, Any]:
+    """Extract structural item capacity, flow topology, and media counts from slide metadata."""
+    hdr = str(slide.get("hdr") or "")
+    hdr_low = hdr.lower()
+    tags = {str(t).lower() for t in (slide.get("tags") or [])}
+    n_charts = len(slide["charts"]) if isinstance(slide.get("charts"), (list, tuple)) else int(slide.get("charts") or 0)
+    n_tables = len(slide["tables"]) if isinstance(slide.get("tables"), (list, tuple)) else int(slide.get("tables") or 0)
+    n_pics = int(slide["pic"]) if slide.get("pic") is not None else int(slide.get("pics") or 0)
+    n_t = int(slide.get("n_t") or 0)
+    ph_ratio = float(slide.get("ph_ratio") or 0.0)
+    has_bg_photo = bool(slide.get("has_backdrop_photo") or slide.get("backdrop_photo"))
+    raw_rel = str(slide.get("relation") or slide.get("layout_type") or slide.get("topology") or "").strip().lower()
+
+    is_cyclic = (
+        raw_rel in _CYCLIC_LOOP_RELS
+        or "cyclic" in tags
+        or "cyclic_loop" in tags
+        or "loop" in tags
+        or any(k in hdr_low for k in ("闭环", "循环", "周期", "飞轮", "cyclic", "cycle", "loop", "circular", "ring", "wheel"))
+    )
+    is_sequential = (not is_cyclic) and (
+        raw_rel in _SEQUENTIAL_FLOW_RELS
+        or "sequential" in tags
+        or "sequential_flow" in tags
+        or str(slide.get("scene") or "") in ("process_workflow", "timeline_roadmap")
+        or any(k in hdr_low for k in ("步骤", "step", "阶段", "流程", "路线", "教程", "顺序", "递进", "pipeline", "roadmap"))
+    )
+    is_compare = (
+        n_tables >= 1
+        or raw_rel in _COMPARE_RELS
+        or any(k in hdr_low for k in ("对比", "比较", "竞品", "优劣", "差异", "versus", "compare"))
+    )
+
+    explicit_n: int | None = None
+    for k in ("item_count", "node_count", "card_count", "step_count"):
+        if slide.get(k) is not None:
+            try:
+                explicit_n = int(slide[k])
+                break
+            except (TypeError, ValueError):
+                pass
+    if explicit_n is None:
+        m_zh = re.search(r"([2-8]|[二两三四五六七八])\s*(?:大|个|步|项|维|层|类|阶段|节点|模块)", hdr)
+        if m_zh:
+            tok = m_zh.group(1)
+            explicit_n = int(tok) if tok.isdigit() else _ZH_NUM_MAP.get(tok)
+        if explicit_n is None:
+            m_en = re.search(r"\b([2-8])\s*[-\s]?(?:step|steps|node|nodes|stage|stages|item|items|card|cards)\b", hdr_low)
+            if m_en:
+                explicit_n = int(m_en.group(1))
+
+    buckets = slide.get("buckets") if isinstance(slide.get("buckets"), dict) else None
+    if explicit_n is not None:
+        est_min = explicit_n
+        est_max = explicit_n
+        est_mid = float(explicit_n)
+    elif buckets is not None:
+        g = int(buckets.get("giant", 0) or 0)
+        h = int(buckets.get("heading", 0) or 0)
+        b = int(buckets.get("body", 0) or 0)
+        k = int(buckets.get("kpi", 0) or 0)
+        if n_t <= 7:
+            est_max = min(3, max(1, (n_t - 1) // 2))
+            est_min = min(est_max, max(1, n_t // 3))
+            est_mid = 0.5 * (est_min + est_max)
+        else:
+            card_sigs = [x for x in (g, max(0, h - (1 if h >= 1 else 0)), b, k) if x >= 2]
+            if card_sigs:
+                est_mid = max(2.0, min(8.0, sum(card_sigs) / len(card_sigs)))
+                est_min = max(1, int(est_mid) - 1)
+                est_max = max(int(round(est_mid)), (max(0, n_t - 2) + 1) // 2)
+            else:
+                rem = max(0, n_t - 2)
+                est_min = max(1, rem // 3)
+                est_max = max(1, (rem + 1) // 2)
+                est_mid = 0.5 * (est_min + est_max)
+    else:
+        rem = max(0, n_t - (2 if n_t >= 5 else 1))
+        est_min = max(1, rem // 3)
+        est_max = max(1, (rem + 1) // 2)
+        est_mid = 0.5 * (est_min + est_max)
+
+    return {
+        "n_charts": n_charts,
+        "n_tables": n_tables,
+        "n_pics": n_pics,
+        "n_t": n_t,
+        "ph_ratio": ph_ratio,
+        "has_bg_photo": has_bg_photo,
+        "tags": tags,
+        "is_cyclic": is_cyclic,
+        "is_sequential": is_sequential,
+        "is_compare": is_compare,
+        "explicit_n": explicit_n,
+        "est_min": est_min,
+        "est_max": est_max,
+        "est_mid": est_mid,
+    }
+
+
+def _structural_requirement_delta(slide: dict[str, Any], req: dict[str, Any]) -> float:
+    """Compute structural affinity / penalty between candidate `slide` and page requirement `req`."""
+    info = _inspect_slide_structure(slide)
+    delta = 0.0
+
+    req_rel = str(req.get("relation") or "").strip().lower()
+    min_items = int(req["min_items"]) if req.get("min_items") is not None else None
+    max_items = int(req["max_items"]) if req.get("max_items") is not None else None
+    needs_chart = req.get("needs_chart")
+    has_real_data = req.get("has_real_data")
+    min_pics = int(req["min_pics"]) if req.get("min_pics") is not None else None
+    max_pics = int(req["max_pics"]) if req.get("max_pics") is not None else None
+
+    if req_rel in _SEQUENTIAL_FLOW_RELS:
+        if info["is_cyclic"]:
+            delta -= 45.0
+        elif min_items is not None and min_items >= 4 and (
+            (info["explicit_n"] is not None and info["explicit_n"] <= 3) or info["est_max"] < min_items
+        ):
+            delta -= 45.0
+        elif info["is_sequential"]:
+            delta += 14.0
+    elif req_rel in _CYCLIC_LOOP_RELS:
+        if info["is_cyclic"]:
+            delta += 14.0
+        elif info["is_sequential"] or info["is_compare"]:
+            delta -= 25.0
+    elif req_rel in _COMPARE_RELS:
+        if info["is_compare"]:
+            delta += 14.0
+        elif info["n_charts"] > 0 and info["n_tables"] == 0:
+            delta -= 22.0
+
+    if min_items is not None:
+        too_few = (info["explicit_n"] is not None and info["explicit_n"] < min_items) or info["est_max"] < min_items
+        if too_few:
+            if req_rel not in _SEQUENTIAL_FLOW_RELS:
+                delta -= 45.0 if (min_items >= 4 and (info["explicit_n"] == 3 or info["is_cyclic"])) else 35.0
+        else:
+            if info["est_min"] >= min_items or (info["explicit_n"] is not None and info["explicit_n"] >= min_items):
+                delta += 10.0
+
+    if max_items is not None:
+        if info["explicit_n"] is not None and info["explicit_n"] > max_items + 1:
+            delta -= 14.0
+        elif info["est_min"] > max_items + 2:
+            delta -= 10.0
+
+    eff_no_chart = (needs_chart is False) or (has_real_data is False)
+    eff_yes_data = (has_real_data is True) or (needs_chart is True)
+    if eff_no_chart:
+        has_chart_scene = str(slide.get("scene") or "") in ("market_charts", "finance_equity")
+        if info["n_charts"] > 0 or has_chart_scene or "has_chart" in info["tags"]:
+            delta -= 35.0
+        else:
+            delta += 12.0
+    elif eff_yes_data:
+        if info["n_charts"] == 0 and (
+            info["n_pics"] >= 3 or info["ph_ratio"] >= 0.30 or info["has_bg_photo"] or "has_pics" in info["tags"]
+        ):
+            delta -= 35.0
+        elif info["n_charts"] == 0 and info["n_tables"] == 0:
+            delta -= 20.0
+        elif info["n_charts"] >= 1:
+            delta += 14.0
+
+    if max_pics is not None and info["n_pics"] > max_pics:
+        delta -= 35.0 if (max_pics == 0 and info["n_pics"] >= 4) else min(28.0, (info["n_pics"] - max_pics) * 7.0)
+    if min_pics is not None and info["n_pics"] < min_pics:
+        delta -= 15.0
+
+    return delta
+
+
+def _narrow_donor_domain_penalty(
+    topic: str,
+    donor_deck: dict[str, Any],
+    donor_slide: dict[str, Any],
+    target_scene: str = "",
+) -> float:
+    """Return a heavy penalty (35.0) when donor slide/deck belongs to a mismatched narrow vertical domain."""
+    t_low = str(topic or "").lower()
+    corpus = f"{donor_deck.get('name', '')} {donor_deck.get('rel', '')} {donor_slide.get('hdr', '')}".lower()
+    for _, corpus_kws, topic_kws in _NARROW_DONOR_CLUSTERS:
+        if any(k in corpus for k in corpus_kws) and not any(k in t_low for k in topic_kws):
+            return 35.0
+    if target_scene in ("market_charts", "market_opportunity", "business_model", "finance_equity"):
+        if any(k in corpus for k in ("教研", "课件", "教案", "骨修复", "病历", "种植")):
+            if not any(k in t_low for k in ("教", "医", "病", "农")):
+                return 35.0
+    return 0.0
+
+
+def _deck_primary_hue_deg(deck: dict[str, Any]) -> float | None:
+    accents = deck.get("accents") or []
+    for raw in accents:
+        hx = str(raw or "").strip().lstrip("#")
+        if len(hx) == 6:
+            _, c_ok, h_ok = hex_to_oklch(hx)
+            if c_ok >= 0.045:
+                return h_ok
+    fam = str(deck.get("color_family") or "").lower()
+    fam_hues = {
+        "neon_blue": 255.0, "cobalt_light": 255.0, "nsfc_navy": 255.0,
+        "cyan_biotech": 210.0, "teal_lab": 185.0,
+        "emerald_cyber": 158.0, "emerald_fresh": 158.0,
+        "violet_cyber": 295.0, "academic_purple": 295.0,
+        "crimson_red": 25.0, "crimson_award": 25.0,
+        "warm_academic": 55.0, "warm_consumer": 38.0, "warm_heritage": 48.0, "black_gold": 75.0,
+    }
+    return fam_hues.get(fam)
+
+
+def _donor_hue_compatibility_delta(anchor_deck: dict[str, Any], donor_deck: dict[str, Any]) -> float:
+    """Strongly favor natively style/hue-compatible donor decks to minimize forced recoloring."""
+    a_fam = str(anchor_deck.get("color_family") or "")
+    d_fam = str(donor_deck.get("color_family") or "")
+    delta = 18.0 if (a_fam and d_fam == a_fam) else -10.0
+    ah = _deck_primary_hue_deg(anchor_deck)
+    dh = _deck_primary_hue_deg(donor_deck)
+    if ah is not None and dh is not None:
+        diff = abs(((dh - ah + 180.0) % 360.0) - 180.0)
+        if diff <= 28.0:
+            delta += 8.0
+        elif diff >= 45.0:
+            delta -= 18.0
+    return delta
+
+
 def _infer_slide_topology(s: dict[str, Any]) -> str:
     if len(s.get("charts", [])) >= 2:
         return "dual_chart"
@@ -442,7 +860,7 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     target_scene = SCENE_ALIASES.get(target_scene, target_scene)
     if target_scene not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(slide):
         return 0.0
-    sc = slide.get("scene", "")
+    sc = _effective_slide_scene(slide)
     tags = set(slide.get("tags", []))
     base = float(slide.get("cool_score", 50.0))
 
@@ -456,7 +874,8 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         if slide.get("tables"):
             clean_bonus = 24.0 if any(not tb.get("merged") for tb in slide["tables"]) else 10.0
             scene_bonus = 18.0 if sc == "comparison_table" else 6.0
-            return base + clean_bonus + scene_bonus
+            clutter_pen = 14.0 if int(slide.get("n_t", 0)) >= 36 else 0.0
+            return base + clean_bonus + scene_bonus - clutter_pen
         return (base + 12.0) if sc == "comparison_table" else 0.0
     if target_scene == "china_or_world_map":
         if "china_or_world_map" in tags:
@@ -484,11 +903,15 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         return base + 24.0
     if target_scene in tags:
         return base + 15.0
+    if target_scene == "tech_architecture" and sc == "case_impact" and int(slide.get("vec", 0)) >= 120:
+        return base + 16.0
     if target_scene == "tech_architecture" and sc in ("general_layout", "process_workflow") and slide.get("n_t", 0) >= 8:
         return base * 0.72
     if target_scene == "process_workflow" and sc in ("tech_architecture", "timeline_roadmap"):
         return base * 0.70
-    if target_scene == "pain_points" and sc in ("market_overview", "general_layout") and 6 <= slide.get("n_t", 0) <= 24:
+    if target_scene == "pain_points" and sc in ("market_overview", "general_layout", "tech_architecture") and 6 <= int(slide.get("n_t", 0)) <= 26 and int(slide.get("pic", 0)) <= 5:
+        if int(slide.get("vec", 0)) >= 25 and int(slide.get("pic", 0)) <= 4:
+            return base + 12.0
         return base * 0.68
     if target_scene == "business_model" and sc in ("case_impact", "general_layout") and slide.get("n_t", 0) >= 6:
         return base * 0.68
@@ -710,6 +1133,7 @@ def _score_flagship_deck_candidate(
     project_profile: dict[str, Any],
     compat_fams: Sequence[str],
     req_pairs: Sequence[tuple[str, str]],
+    req_specs: Sequence[dict[str, Any]] | None = None,
     anchor_query: str | None,
     prefer_editable_cover: bool,
     ms_root: Path,
@@ -775,7 +1199,9 @@ def _score_flagship_deck_candidate(
 
     used: set[int] = set()
     strong_cov = 0
-    for _, canonical_sc in req_pairs:
+    specs_iter = list(req_specs) if req_specs is not None else [{"scene": sc} for _, sc in req_pairs]
+    for req in specs_iter:
+        canonical_sc = str(req.get("scene") or "general_layout")
         best_s = None
         best_a = 0.0
         for s in d.get("slides", []):
@@ -784,7 +1210,8 @@ def _score_flagship_deck_candidate(
             raw_a = _slide_matches_scene(s, canonical_sc)
             if raw_a <= 0.0:
                 continue
-            rel_a = raw_a + slide_relation_compatibility(s, canonical_sc) * 0.5 - _backdrop_photo_penalty(s, canonical_sc, project_profile) * 0.5
+            struct_d = _structural_requirement_delta(s, req)
+            rel_a = raw_a + slide_relation_compatibility(s, canonical_sc) * 0.5 + struct_d - _backdrop_photo_penalty(s, canonical_sc, project_profile) * 0.5
             if rel_a > best_a:
                 best_a = rel_a
                 best_s = s
@@ -802,6 +1229,17 @@ def _score_flagship_deck_candidate(
         if avg_pics >= 8.0:
             photo_risk_pen += min(24.0, (avg_pics - 7.0) * 2.2)
 
+    requested_charts = any(
+        (req.get("needs_chart") is True or req.get("has_real_data") is True)
+        or (
+            req.get("needs_chart") is not False
+            and req.get("has_real_data") is not False
+            and str(req.get("scene") or "") in ("market_charts", "finance_equity", "experimental_results")
+        )
+        for req in specs_iter
+    )
+    missing_charts_pen = 10.0 if (requested_charts and int(d.get("total_charts", 0)) == 0) else 0.0
+
     cov_pts = min(strong_cov, 7) * 6.5 + max(0, strong_cov - 7) * 2.5
     rank_score = (
         d.get("deck_cool_score", 0.0) * 0.65
@@ -816,6 +1254,7 @@ def _score_flagship_deck_candidate(
         - poison_pen
         - cover_quality_pen
         - photo_risk_pen
+        - missing_charts_pen
     )
     return round(rank_score, 1), strong_cov, dna
 
@@ -869,7 +1308,7 @@ def _select_mmr_flagship_anchor(
             tok_hits = sum(1 for tok in topic_tokens[:8] if tok in corpus)
             semantic_fit += min(0.5, tok_hits * 0.15)
 
-        utility = score + 12.0 * novelty + 9.0 * semantic_fit + 0.05 * cov
+        utility = score + 12.0 * novelty + 9.0 * semantic_fit + 2.5 * cov
         if utility > best_utility:
             best_utility = utility
             best_pair = (d, dna)
@@ -880,7 +1319,8 @@ def plan_flagship_deck(
     topic: str,
     *,
     style: str = "auto",
-    scenes: Sequence[str] | None = None,
+    scenes: Sequence[str | dict[str, Any]] | None = None,
+    scene_requirements: Sequence[dict[str, Any]] | None = None,
     mode: str = "hybrid",
     anchor_query: str | None = None,
     prefer_dark: bool | None = True,
@@ -910,8 +1350,15 @@ def plan_flagship_deck(
         prefer_dark=prefer_dark,
         brief_text=brief_text,
     )
-    raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
-    req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
+    req_specs = _normalize_scene_requirements(
+        scenes,
+        scene_requirements,
+        topic=topic,
+        brief_text=brief_text,
+        default_scenes=DEFAULT_FLAGSHIP_SCENES,
+        aliases=SCENE_ALIASES,
+    )
+    req_pairs = [(str(r["orig_scene"]), str(r["scene"])) for r in req_specs]
     compat_fams = list(COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style]))
     target_polarity = "light" if (resolved_style in _LIGHT_FLAGSHIP_STYLES or prefer_dark is False) else "dark"
 
@@ -963,6 +1410,7 @@ def plan_flagship_deck(
             project_profile=project_profile,
             compat_fams=compat_fams,
             req_pairs=req_pairs,
+            req_specs=req_specs,
             anchor_query=anchor_query,
             prefer_editable_cover=prefer_editable_cover,
             ms_root=ms_root,
@@ -1003,35 +1451,52 @@ def plan_flagship_deck(
             return 7.0
         return 0.0
 
-    for idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
+    for idx, req in enumerate(req_specs, start=1):
+        orig_sc = str(req["orig_scene"])
+        sc = str(req["scene"])
+        req_needs_chart = req.get("needs_chart")
+        req_has_data = req.get("has_real_data")
+        eff_no_chart = (req_needs_chart is False) or (req_has_data is False)
+        wants_chart = (req_needs_chart is True or req_has_data is True) or (
+            not eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity")
+        )
+        rel_lookup_sc = "market_overview" if (eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity")) else sc
         best_a = 0.0
+        best_core_a = -1e9
         best_adj_a = -1e9
+        best_struct_d = 0.0
         best_s = None
         for s in anchor.get("slides", []):
             if s["p"] in used_anchor_p:
                 continue
             a = _slide_matches_scene(s, sc)
+            if a <= 0.0 and eff_no_chart and sc in ("market_charts", "finance_equity") and not s.get("charts"):
+                a = _slide_matches_scene(s, "market_overview") * 0.92
             if a <= 0.0:
                 continue
-            rel_delta = slide_relation_compatibility(s, sc)
+            rel_delta = slide_relation_compatibility(s, rel_lookup_sc)
+            if eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity"):
+                rel_delta = max(0.0, rel_delta)
+            struct_delta = _structural_requirement_delta(s, req)
             bg_pen = _backdrop_photo_penalty(s, sc, project_profile)
-            adj_a = a + rel_delta + _rhythm_delta(s) - bg_pen
+            core_a = a + rel_delta + struct_delta - bg_pen
+            adj_a = core_a + _rhythm_delta(s)
             if adj_a > best_adj_a:
                 best_adj_a = adj_a
+                best_core_a = core_a
+                best_struct_d = struct_delta
                 best_a = a
                 best_s = s
 
-        need_donor = (
-            mode == "hybrid"
-            and sc not in ("cover", "closing")
-            and (
-                best_s is None
-                or best_adj_a < 84.0
-                or (sc == "comparison_table" and not best_s.get("tables"))
-                or (sc in ("market_charts", "experimental_results", "finance_equity") and not best_s.get("charts"))
-                or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
-            )
+        anchor_has_scene = (
+            best_s is not None
+            and best_core_a >= 82.0
+            and best_struct_d > -20.0
+            and not (sc == "comparison_table" and not best_s.get("tables"))
+            and not (wants_chart and not best_s.get("charts"))
+            and not (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
         )
+        need_donor = mode == "hybrid" and sc not in ("cover", "closing") and (not anchor_has_scene)
 
         chosen_donor = None
         if need_donor:
@@ -1054,25 +1519,33 @@ def plan_flagship_deck(
                 if any(p in dd_ident for p in ("04-低碳时代", "D007")) and not any(q in topic.lower() for q in ("低碳", "碳")):
                     continue
                 reuse_bonus = 10.0 if dd["rel"] in donor_decks_used else 0.0
-                exact_fam_bonus = 12.0 if dd["color_family"] == anchor["color_family"] else 0.0
+                hue_compat_bonus = _donor_hue_compatibility_delta(anchor, dd)
                 donor_dna = extract_deck_design_dna(dd)
-                donor_dom = _domain_affinity_delta(topic, dd) * 0.6 - compute_vertical_domain_mismatch(topic, donor_dna) * 18.0
+                donor_dom = _domain_affinity_delta(topic, dd) * 0.8 - compute_vertical_domain_mismatch(topic, donor_dna) * 26.0
                 for ds in dd.get("slides", []):
                     if sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(ds):
                         continue
+                    narrow_pen = _narrow_donor_domain_penalty(topic, dd, ds, target_scene=sc)
+                    if narrow_pen >= 35.0 and compute_vertical_domain_mismatch(topic, donor_dna) >= 0.45:
+                        continue
                     da = _slide_matches_scene(ds, sc)
+                    if da <= 0.0 and eff_no_chart and sc in ("market_charts", "finance_equity") and not ds.get("charts"):
+                        da = _slide_matches_scene(ds, "market_overview") * 0.92
                     if da <= 0.0:
                         continue
-                    rel_delta = slide_relation_compatibility(ds, sc)
+                    rel_delta = slide_relation_compatibility(ds, rel_lookup_sc)
+                    if eff_no_chart and sc in ("market_charts", "experimental_results", "finance_equity"):
+                        rel_delta = max(0.0, rel_delta)
+                    struct_delta = _structural_requirement_delta(ds, req)
                     bg_pen = _backdrop_photo_penalty(ds, sc, project_profile)
-                    da_adj = da + rel_delta + _rhythm_delta(ds) - bg_pen
-                    base_cmp = best_adj_a if best_s is not None else 0.0
-                    if da_adj >= max(76.0, base_cmp + 4.5):
+                    da_adj = da + rel_delta + struct_delta + _rhythm_delta(ds) - bg_pen - narrow_pen
+                    base_cmp = best_adj_a if (best_s is not None and best_struct_d > -20.0) else 0.0
+                    if da_adj + donor_dom >= max(76.0, base_cmp + 4.5):
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
                         has_cap_bonus = 8.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
                         pen = max(0, ds.get("svg_blip", 0) - 2) * 4.0
-                        donor_cands.append((da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom - pen, da, dd, ds))
+                        donor_cands.append((da_adj + reuse_bonus + hue_compat_bonus + has_cap_bonus + donor_dom - pen, da, dd, ds))
             if donor_cands:
                 donor_cands.sort(key=lambda z: -z[0])
                 _, da_raw, dd_win, ds_win = donor_cands[0]
@@ -1140,7 +1613,8 @@ def plan_flagship_deck(
             rem.sort(
                 key=lambda z: -(
                     float(z.get("cool_score", 0.0))
-                    + slide_relation_compatibility(z, sc)
+                    + slide_relation_compatibility(z, rel_lookup_sc)
+                    + _structural_requirement_delta(z, req)
                     + _rhythm_delta(z)
                     - _backdrop_photo_penalty(z, sc, project_profile)
                 )
@@ -1182,6 +1656,23 @@ def plan_flagship_deck(
     preserve_native, preserve_reason = native_palette_fit(anchor_dna, fit_profile)
 
     anchor_entry = deck_slim_lookup.get(anchor["rel"]) or {}
+    anchor_doms = anchor_dna.get("vertical_domains") or []
+    anchor_domain = str(anchor_dna.get("vertical_domain") or (anchor_doms[0] if anchor_doms else "general_commercial"))
+    anchor_vert_mm = compute_vertical_domain_mismatch(topic, anchor_dna)
+    anchor_cov_cnt = sum(1 for item in plan_slides if item.get("source_role") == "anchor")
+    fit_val = (
+        min(1.0, anchor_cov_cnt / max(1, min(len(req_specs), 7))) * 60.0
+        + (1.0 - anchor_vert_mm) * 20.0
+        + (10.0 if int(anchor.get("total_charts", 0)) >= 1 else 0.0)
+        + max(0.0, 10.0 - float(anchor_dna.get("domain_photo_risk", 0.0)) * 10.0)
+    )
+    anchor_fit_score = round(max(0.0, min(100.0, fit_val)), 1)
+    anchor_fit_note = (
+        f"domain={anchor_domain}; fit={anchor_fit_score}/100; "
+        f"anchor_cov={anchor_cov_cnt}/{len(req_specs)}; "
+        f"charts={int(anchor.get('total_charts', 0))}; vert_mismatch={anchor_vert_mm:.2f}"
+    )
+
     return {
         "mode": "flagship_3d",
         "topic": topic,
@@ -1189,6 +1680,9 @@ def plan_flagship_deck(
         "style_zh": STYLE_LABELS_ZH.get(resolved_style, resolved_style),
         "font_profile": STYLE_FONT_PROFILES.get(resolved_style, STYLE_FONT_PROFILES["neon_blue"]),
         "design_dna": anchor_dna,
+        "anchor_domain": anchor_domain,
+        "anchor_fit_score": anchor_fit_score,
+        "anchor_fit_note": anchor_fit_note,
         "project_archetype": project_profile["archetype"],
         "design_world": project_profile["design_world"],
         "preserve_native_palette": preserve_native,

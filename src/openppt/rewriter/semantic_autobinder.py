@@ -513,9 +513,12 @@ def compile_brief_via_templates(
 
         h_spec = auto_build_harmonize_spec(assembled_p, recipe["sequence"], chapters=chapters or None, mode=eff_mode)
         harmonize_assembled_shell(assembled_p, harmonized_p, h_spec)
-        hue_stats = None
-        if eff_mode == "flagship_3d":
-            hue_stats = align_donor_slides_to_anchor_hue(harmonized_p, harmonized_p, recipe["sequence"])
+        hue_stats = align_donor_slides_to_anchor_hue(
+            harmonized_p,
+            harmonized_p,
+            recipe["sequence"],
+            min_hue_diff_deg=14.0 if eff_mode == "flagship_3d" else 35.0,
+        )
 
         # Recolor when anchor family mismatches or measured anchor hue lies outside target style band
         anc_fam = recipe.get("anchor_color_family")

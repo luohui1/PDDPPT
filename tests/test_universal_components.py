@@ -69,13 +69,10 @@ def test_list_components_covers_all_three_families() -> None:
     assert len(list_components(category="visual_card", mode="scientific")) == 4
     assert len(list_components(category="chart_3d", mode="flagship_3d")) == len(CHART_TYPES_ALL)
     assert len(list_components(category="chart_2d")) == 6
-    native_diags = list_components(category="native_diagram")
-    assert {c["component_id"] for c in native_diags} == {
-        "native_arch_layers",
-        "native_process_flow",
-        "native_kpi_bento",
-        "native_versus_matrix",
-    }
+    assert "native_diagram" not in by_cat
+    assert list_components(category="native_diagram") == []
+    with pytest.raises(ValueError):
+        get_component_schema("native_arch_layers")
 
 
 def test_get_component_schema_and_end_to_end_examples(tmp_path: Path) -> None:

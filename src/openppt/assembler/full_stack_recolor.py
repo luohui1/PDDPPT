@@ -18,8 +18,17 @@ from lxml import etree as ET
 import numpy as np
 from PIL import Image
 
-from ..ooxml.package import A, C, NS, local
-from ..palettes import clamp_hex, ensure_distinct_chart_series, get_palette, mix_hex
+from ..ooxml.package import A, A_NS, C, C_NS, NS, P_NS, local
+from ..palettes import (
+    apply_color_transforms,
+    clamp_hex,
+    ensure_distinct_chart_series,
+    get_palette,
+    hex_to_oklch,
+    mix_hex,
+    oklch_to_hex,
+    relative_luminance,
+)
 
 SOURCE_BANDS: dict[str, tuple[float, float, float, float]] = {
     # (h_min, h_max, h_center, feather_deg) — protects warm gold/amber highlights (20..60 deg)
@@ -746,27 +755,262 @@ def _resolve_slide_rel_target(target: str) -> str:
     return posixpath.normpath(posixpath.join("ppt/slides", target))
 
 
+def _resolve_part_rel_target(owner_part: str, target: str) -> str:
+    if target.startswith("/"):
+        return target.lstrip("/")
+    return posixpath.normpath(posixpath.join(posixpath.dirname(owner_part), target))
+
+
+def _rels_part_for(part_name: str) -> str:
+    dirname = posixpath.dirname(part_name)
+    basename = posixpath.basename(part_name)
+    return f"{dirname}/_rels/{basename}.rels" if dirname else f"_rels/{basename}.rels"
+
+
+def _resolve_slide_theme_context(
+    zmap: dict[str, bytes],
+    slide_part: str,
+) -> tuple[dict[str, str], Optional[str], Optional[str], Optional[str]]:
+    """Resolve effective theme color map, layout part, master part, and theme part for a slide."""
+    layout_part: Optional[str] = None
+    master_part: Optional[str] = None
+    theme_part: Optional[str] = None
+
+    sl_rels_p = _rels_part_for(slide_part)
+    if sl_rels_p in zmap:
+        try:
+            for rel in ET.fromstring(zmap[sl_rels_p]):
+                if rel.get("TargetMode") != "External" and (rel.get("Type") or "").endswith("/slideLayout"):
+                    layout_part = _resolve_part_rel_target(slide_part, rel.get("Target", ""))
+                    break
+        except Exception:
+            pass
+
+    if layout_part:
+        lay_rels_p = _rels_part_for(layout_part)
+        if lay_rels_p in zmap:
+            try:
+                for rel in ET.fromstring(zmap[lay_rels_p]):
+                    if rel.get("TargetMode") != "External" and (rel.get("Type") or "").endswith("/slideMaster"):
+                        master_part = _resolve_part_rel_target(layout_part, rel.get("Target", ""))
+                        break
+            except Exception:
+                pass
+
+    if master_part:
+        mst_rels_p = _rels_part_for(master_part)
+        if mst_rels_p in zmap:
+            try:
+                for rel in ET.fromstring(zmap[mst_rels_p]):
+                    if rel.get("TargetMode") != "External" and (rel.get("Type") or "").endswith("/theme"):
+                        theme_part = _resolve_part_rel_target(master_part, rel.get("Target", ""))
+                        break
+            except Exception:
+                pass
+
+    if not theme_part or theme_part not in zmap:
+        theme_cands = sorted(n for n in zmap if n.startswith("ppt/theme/theme") and n.endswith(".xml"))
+        theme_part = theme_cands[0] if theme_cands else None
+
+    colors: dict[str, str] = {}
+    if theme_part and theme_part in zmap:
+        try:
+            t_root = ET.fromstring(zmap[theme_part])
+            scheme = t_root.find(f".//{{{A_NS}}}clrScheme")
+            if scheme is not None:
+                for ch in scheme:
+                    slot_name = local(ch)
+                    srgb = ch.find(f"{{{A_NS}}}srgbClr")
+                    sys_clr = ch.find(f"{{{A_NS}}}sysClr")
+                    raw = (
+                        (srgb.get("val") or "")
+                        if srgb is not None
+                        else ((sys_clr.get("lastClr") or "") if sys_clr is not None else "")
+                    ).strip()
+                    if re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                        colors[slot_name] = raw.upper()
+        except Exception:
+            pass
+
+    aliases: dict[str, str] = {
+        "bg1": "lt1",
+        "tx1": "dk1",
+        "bg2": "lt2",
+        "tx2": "dk2",
+        "accent1": "accent1",
+        "accent2": "accent2",
+        "accent3": "accent3",
+        "accent4": "accent4",
+        "accent5": "accent5",
+        "accent6": "accent6",
+        "hlink": "hlink",
+        "folHlink": "folHlink",
+    }
+
+    def _apply_cmap(el: Optional[ET._Element]) -> None:
+        if el is None:
+            return
+        for key in list(aliases):
+            mapped = el.get(key)
+            if mapped:
+                aliases[key] = mapped
+
+    if master_part and master_part in zmap:
+        try:
+            m_root = ET.fromstring(zmap[master_part])
+            _apply_cmap(m_root.find(f".//{{{P_NS}}}clrMap"))
+        except Exception:
+            pass
+    for part_p in (layout_part, slide_part):
+        if part_p and part_p in zmap:
+            try:
+                p_root = ET.fromstring(zmap[part_p])
+                ovr = p_root.find(f".//{{{P_NS}}}clrMapOvr/{{{A_NS}}}overrideClrMapping")
+                _apply_cmap(ovr)
+            except Exception:
+                pass
+
+    resolved: dict[str, str] = dict(colors)
+    for alias, target in aliases.items():
+        if target in colors:
+            resolved[alias] = colors[target]
+    return resolved, layout_part, master_part, theme_part
+
+
+def _iter_effective_xml_colors(
+    root: ET._Element,
+    theme_colors: Optional[dict[str, str]] = None,
+):
+    """Yield `(element, eff_hex, weight_scale, is_text)` for visible sRGB, sysClr, and active schemeClr nodes."""
+    fill_tags = ("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+    sp_override_cache: dict[int, tuple[bool, bool]] = {}
+
+    def _sp_overrides(sp_el: ET._Element) -> tuple[bool, bool]:
+        key = id(sp_el)
+        if key in sp_override_cache:
+            return sp_override_cache[key]
+        sp_pr = sp_el.find(f"{{{P_NS}}}spPr")
+        has_fill = False
+        has_ln = False
+        if sp_pr is not None:
+            has_fill = any(sp_pr.find(f"{{{A_NS}}}{ft}") is not None for ft in fill_tags)
+            ln = sp_pr.find(f"{{{A_NS}}}ln")
+            has_ln = ln is not None and any(ln.find(f"{{{A_NS}}}{ft}") is not None for ft in fill_tags)
+        sp_override_cache[key] = (has_fill, has_ln)
+        return has_fill, has_ln
+
+    for node in root.iter():
+        if not isinstance(node.tag, str):
+            continue
+        ln = local(node)
+        if ln not in ("srgbClr", "schemeClr", "sysClr"):
+            continue
+        par = node.getparent()
+        par_ln = local(par) if par is not None and isinstance(par.tag, str) else ""
+        if par_ln in ("effectRef", "fontRef"):
+            continue
+
+        weight_scale = 1.0
+        is_text = False
+        ancs = list(node.iterancestors())
+        anc_names = [local(a) for a in ancs if isinstance(a.tag, str)]
+
+        if par_ln in ("fillRef", "lnRef"):
+            if (par.get("idx") or "0") == "0":
+                continue
+            sp_anc = next((a for a in ancs if local(a) in ("sp", "cxnSp")), None)
+            if sp_anc is not None:
+                has_fill, has_ln = _sp_overrides(sp_anc)
+                if par_ln == "fillRef" and has_fill:
+                    continue
+                if par_ln == "lnRef" and has_ln:
+                    continue
+            if par_ln == "lnRef":
+                weight_scale = 0.25
+        elif "txBody" in anc_names or any(t in anc_names for t in ("rPr", "defRPr", "endParaRPr", "buClr")):
+            is_text = True
+            weight_scale = 0.12 if ln == "srgbClr" else 0.45
+        elif par_ln == "ln" or "ln" in anc_names[:3]:
+            weight_scale = 0.70
+
+        base_hex: Optional[str] = None
+        if ln == "srgbClr":
+            raw = (node.get("val") or "").strip()
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                base_hex = raw.upper()
+        elif ln == "sysClr":
+            raw = (node.get("lastClr") or "").strip()
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                base_hex = raw.upper()
+        elif ln == "schemeClr" and theme_colors:
+            slot = (node.get("val") or "").strip()
+            if slot in theme_colors:
+                base_hex = theme_colors[slot]
+
+        if not base_hex:
+            continue
+        eff_hex, alpha = apply_color_transforms(base_hex, list(node))
+        if alpha < 0.15:
+            continue
+        yield node, eff_hex, weight_scale, is_text
+
+
 def _accumulate_xml_hue_hist(
     xml_bytes: bytes,
     hist: np.ndarray,
     *,
     warm_totals: Optional[list[float]] = None,
+    theme_colors: Optional[dict[str, str]] = None,
+    oklch_hist: Optional[np.ndarray] = None,
+    explicit_hist: Optional[np.ndarray] = None,
+    skip_text_in_warm: bool = False,
+    part_weight: float = 1.0,
 ) -> None:
-    text = xml_bytes.decode("utf-8", errors="ignore")
-    for _, hex6, _ in _XML_HEX_RE.findall(text):
+    try:
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        text = xml_bytes.decode("utf-8", errors="ignore")
+        for _, hex6, _ in _XML_HEX_RE.findall(text):
+            r = int(hex6[0:2], 16) / 255.0
+            g = int(hex6[2:4], 16) / 255.0
+            b = int(hex6[4:6], 16) / 255.0
+            hh, s, v = colorsys.rgb_to_hsv(r, g, b)
+            h_deg = hh * 360.0
+            if s >= 0.22 and (0.16 <= v <= 0.96 or (v > 0.96 and s >= 0.45)):
+                w = s * v * 12.0 * part_weight
+                if not (22.0 <= h_deg <= 58.0):
+                    hist[int(round(h_deg)) % 360] += w
+                    if explicit_hist is not None:
+                        explicit_hist[int(round(h_deg)) % 360] += w
+                if warm_totals is not None and not (39.5 < h_deg <= 58.0):
+                    warm_totals[1] += w
+                    if s >= 0.25 and (h_deg >= 325.0 or h_deg <= 39.5):
+                        warm_totals[0] += w
+        return
+
+    for node, hex6, weight_scale, is_text in _iter_effective_xml_colors(root, theme_colors=theme_colors):
         r = int(hex6[0:2], 16) / 255.0
         g = int(hex6[2:4], 16) / 255.0
         b = int(hex6[4:6], 16) / 255.0
         hh, s, v = colorsys.rgb_to_hsv(r, g, b)
         h_deg = hh * 360.0
-        if s >= 0.22 and (0.16 <= v <= 0.96 or (v > 0.96 and s >= 0.45)):
-            w = s * v * 12.0
-            if not (22.0 <= h_deg <= 58.0):
-                hist[int(round(h_deg)) % 360] += w
-            if warm_totals is not None and not (39.5 < h_deg <= 58.0):
-                warm_totals[1] += w
-                if s >= 0.25 and (h_deg >= 325.0 or h_deg <= 39.5):
-                    warm_totals[0] += w
+        L_ok, C_ok, H_ok = hex_to_oklch(hex6)
+        # Skip neutral whites, paper cards, and dark-slate grays while keeping soft chromatic banners.
+        if C_ok < 0.042 or L_ok < 0.10 or (L_ok > 0.96 and C_ok < 0.06):
+            continue
+        if s < 0.14:
+            continue
+        w = max(0.25, s * max(0.35, v)) * 12.0 * weight_scale * part_weight
+        if not (22.0 <= h_deg <= 58.0):
+            hist[int(round(h_deg)) % 360] += w
+            if oklch_hist is not None:
+                oklch_hist[int(round(H_ok)) % 360] += w
+            if explicit_hist is not None and local(node) in ("srgbClr", "sysClr"):
+                explicit_hist[int(round(h_deg)) % 360] += w
+        if warm_totals is not None and not (39.5 < h_deg <= 58.0) and not (skip_text_in_warm and is_text):
+            warm_totals[1] += w
+            if s >= 0.25 and C_ok >= 0.055 and (h_deg >= 325.0 or h_deg <= 39.5):
+                warm_totals[0] += w
 
 
 def _accumulate_media_hue_hist(
@@ -865,14 +1109,271 @@ def _weighted_circular_median_deg(hist: np.ndarray) -> Optional[float]:
     return float(np.argmin(losses))
 
 
+def _is_alpha_non_photo_media(partname: str, blob: bytes) -> bool:
+    low = partname.lower()
+    if low.endswith(".svg"):
+        return True
+    if not low.endswith(".png"):
+        return False
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            return im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+    except Exception:
+        return False
+
+
+def _build_donor_shift_fn(
+    anchor_hsv_hue: float,
+    anchor_oklch_hue: float,
+    off_hue_centers: list[float],
+    min_hue_diff_deg: float,
+):
+    """Build a minimal-intervention OKLCH color shifter preserving neutrals, gold, and unrelated badges."""
+    anchor_ok_centers = [hex_to_oklch(oklch_to_hex(0.55, 0.14, anchor_oklch_hue))[2]]
+    off_ok_centers: list[float] = []
+    for ch in off_hue_centers:
+        rr, gg, bb = colorsys.hsv_to_rgb((ch % 360.0) / 360.0, 0.85, 0.72)
+        hx = f"{int(round(rr * 255)):02X}{int(round(gg * 255)):02X}{int(round(bb * 255)):02X}"
+        off_ok_centers.append(hex_to_oklch(hx)[2])
+    target_ok_h = anchor_ok_centers[0]
+    min_anchor_gap = max(20.0, min_hue_diff_deg * 0.62)
+
+    def _shift(hex_val: str) -> str:
+        h_clean = clamp_hex(hex_val)
+        r, g, b = int(h_clean[0:2], 16) / 255.0, int(h_clean[2:4], 16) / 255.0, int(h_clean[4:6], 16) / 255.0
+        hh, s, v = colorsys.rgb_to_hsv(r, g, b)
+        h_deg = hh * 360.0
+        L_ok, C_ok, H_ok = hex_to_oklch(h_clean)
+
+        # Preserve neutral dark/light backgrounds, neutral borders, and dark-slate body text
+        if C_ok < 0.042 or s < 0.12 or (L_ok >= 0.94 and C_ok < 0.055) or (L_ok <= 0.28 and C_ok < 0.045):
+            return h_clean
+
+        # Protect genuine bright gold medals/highlights around 40..58 deg
+        if 39.5 <= h_deg <= 58.0 and v >= 0.72 and s >= 0.45:
+            return h_clean
+
+        # Already close to anchor hue -> leave untouched
+        anchor_dist = abs(((h_deg - anchor_hsv_hue + 180.0) % 360.0) - 180.0)
+        if anchor_dist < min_anchor_gap:
+            return h_clean
+
+        # Only shift hues belonging to the donor slide's detected jarring off-hue clusters
+        best_center_ok: Optional[float] = None
+        best_dist = 999.0
+        for ch_hsv, ch_ok in zip(off_hue_centers, off_ok_centers):
+            d = abs(((h_deg - ch_hsv + 180.0) % 360.0) - 180.0)
+            if d < best_dist:
+                best_dist = d
+                best_center_ok = ch_ok
+        if best_center_ok is None or best_dist > 54.0:
+            return h_clean
+
+        blend = 1.0 if best_dist <= 38.0 else 0.5 * (1.0 + math.cos(math.pi * (best_dist - 38.0) / 16.0))
+        if blend <= 0.05:
+            return h_clean
+
+        delta_ok = ((H_ok - best_center_ok + 180.0) % 360.0) - 180.0
+        shifted_h = (target_ok_h + max(-22.0, min(22.0, delta_ok * 0.35))) % 360.0
+        if blend < 0.999:
+            a_rad = math.radians(H_ok)
+            b_rad = math.radians(shifted_h)
+            final_h = math.degrees(
+                math.atan2((1.0 - blend) * math.sin(a_rad) + blend * math.sin(b_rad),
+                           (1.0 - blend) * math.cos(a_rad) + blend * math.cos(b_rad))
+            ) % 360.0
+        else:
+            final_h = shifted_h
+        return oklch_to_hex(L_ok, C_ok, final_h)
+
+    return _shift
+
+
+def _recolor_donor_xml_selective(
+    xml_bytes: bytes,
+    shift_fn,
+    theme_colors: Optional[dict[str, str]],
+    *,
+    skip_series: bool = False,
+) -> tuple[bytes, int]:
+    """Recolor jarring off-hue srgbClr/schemeClr in XML while guarding multi-stop gradient contrast & chart series."""
+    try:
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return xml_bytes, 0
+
+    changed = 0
+    ser_ids: set[int] = {id(s) for s in root.findall(f".//{{{C_NS}}}ser")} if skip_series else set()
+    fill_tags = ("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+
+    def _in_skip_context(el: ET._Element) -> bool:
+        if ser_ids and any(id(a) in ser_ids for a in el.iterancestors()):
+            return True
+        if local(el) != "schemeClr":
+            return False
+        par = el.getparent()
+        par_ln = local(par) if par is not None and isinstance(par.tag, str) else ""
+        if par_ln in ("effectRef", "fontRef"):
+            return True
+        if par_ln in ("fillRef", "lnRef"):
+            if (par.get("idx") or "0") == "0":
+                return True
+            sp_anc = next((a for a in el.iterancestors() if local(a) in ("sp", "cxnSp")), None)
+            if sp_anc is not None:
+                sp_pr = sp_anc.find(f"{{{P_NS}}}spPr")
+                if sp_pr is not None:
+                    if par_ln == "fillRef" and any(sp_pr.find(f"{{{A_NS}}}{ft}") is not None for ft in fill_tags):
+                        return True
+                    if par_ln == "lnRef":
+                        ln_el = sp_pr.find(f"{{{A_NS}}}ln")
+                        if ln_el is not None and any(ln_el.find(f"{{{A_NS}}}{ft}") is not None for ft in fill_tags):
+                            return True
+        return False
+
+    def _resolve_node_candidate(el: ET._Element) -> Optional[tuple[str, str, str]]:
+        ln = local(el)
+        if ln == "srgbClr":
+            raw = (el.get("val") or "").strip()
+            if not re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                return None
+            old_h = raw.upper()
+            new_h = shift_fn(old_h)
+            return (ln, old_h, new_h) if new_h != old_h else None
+        if ln == "schemeClr" and theme_colors:
+            slot = (el.get("val") or "").strip()
+            if slot in ("lt1", "dk1", "bg1", "tx1"):
+                return None
+            base_h = theme_colors.get(slot)
+            if not base_h:
+                return None
+            eff_h, alpha = apply_color_transforms(base_h, list(el))
+            if alpha < 0.15:
+                return None
+            # Only remap schemeClr when its effective color is actually shifted
+            if shift_fn(eff_h) == eff_h:
+                return None
+            new_base = shift_fn(base_h)
+            if new_base == base_h:
+                new_base = shift_fn(eff_h)
+                if new_base == eff_h:
+                    return None
+                return ("scheme_eff", base_h, new_base)
+            return ("scheme", base_h, new_base)
+        return None
+
+    def _apply_node_change(el: ET._Element, kind: str, new_val: str) -> None:
+        if kind == "srgbClr":
+            el.set("val", new_val)
+        elif kind == "scheme":
+            el.tag = f"{{{A_NS}}}srgbClr"
+            el.set("val", new_val)
+        elif kind == "scheme_eff":
+            el.tag = f"{{{A_NS}}}srgbClr"
+            el.set("val", new_val)
+            for ch in list(el):
+                if local(ch) != "alpha":
+                    el.remove(ch)
+
+    # 1. Handle <a:gradFill> with contrast-inversion protection
+    grad_nodes = root.findall(f".//{{{A_NS}}}gradFill")
+    grad_child_ids: set[int] = set()
+    for gf in grad_nodes:
+        if _in_skip_context(gf):
+            continue
+        gs_els = gf.findall(f"./{{{A_NS}}}gsLst/{{{A_NS}}}gs")
+        orig_lums: list[float] = []
+        orig_chromas: list[float] = []
+        stop_updates: list[tuple[ET._Element, str, str, str]] = []
+        for gs in gs_els:
+            grad_child_ids.add(id(gs))
+            clr = next((ch for ch in gs if isinstance(ch.tag, str) and local(ch) in ("srgbClr", "schemeClr")), None)
+            if clr is None:
+                continue
+            grad_child_ids.add(id(clr))
+            ln = local(clr)
+            base_h = None
+            if ln == "srgbClr":
+                raw = (clr.get("val") or "").strip()
+                if re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                    base_h = raw.upper()
+            elif ln == "schemeClr" and theme_colors:
+                base_h = theme_colors.get((clr.get("val") or "").strip())
+            if not base_h:
+                continue
+            eff_h, _ = apply_color_transforms(base_h, list(clr))
+            orig_lums.append(relative_luminance(eff_h))
+            orig_chromas.append(hex_to_oklch(eff_h)[1])
+            cand = _resolve_node_candidate(clr)
+            if cand is not None:
+                stop_updates.append((clr, cand[0], eff_h, cand[2]))
+
+        if not stop_updates:
+            continue
+        # Preserve subtle near-neutral multi-stop gradients
+        if orig_chromas and max(orig_chromas) < 0.045:
+            continue
+        # Verify luminance stop ordering is preserved without inversion or collapse
+        if len(orig_lums) >= 2:
+            upd_map = {id(clr): (kind, nv) for clr, kind, _, nv in stop_updates}
+            new_lums: list[float] = []
+            for gs in gs_els:
+                clr = next((ch for ch in gs if isinstance(ch.tag, str) and local(ch) in ("srgbClr", "schemeClr")), None)
+                if clr is None:
+                    continue
+                if id(clr) in upd_map:
+                    kind, nv = upd_map[id(clr)]
+                    if kind == "scheme_eff":
+                        new_lums.append(relative_luminance(nv))
+                    else:
+                        new_h, _ = apply_color_transforms(nv, list(clr))
+                        new_lums.append(relative_luminance(new_h))
+                else:
+                    raw = (clr.get("val") or "").strip() if local(clr) == "srgbClr" else (theme_colors or {}).get((clr.get("val") or "").strip(), "FFFFFF")
+                    eff_h, _ = apply_color_transforms(clamp_hex(raw), list(clr))
+                    new_lums.append(relative_luminance(eff_h))
+            inverted = False
+            for i in range(len(orig_lums)):
+                for j in range(i + 1, len(orig_lums)):
+                    dl_o = orig_lums[i] - orig_lums[j]
+                    dl_n = new_lums[i] - new_lums[j]
+                    if abs(dl_o) >= 0.04 and (dl_o * dl_n <= 0.0 or abs(dl_n) < 0.35 * abs(dl_o)):
+                        inverted = True
+                        break
+                if inverted:
+                    break
+            if inverted:
+                continue
+
+        for clr, kind, _, nv in stop_updates:
+            _apply_node_change(clr, kind, nv)
+            changed += 1
+
+    # 2. Handle remaining srgbClr & off-hue schemeClr elements
+    for node in list(root.iter()):
+        if not isinstance(node.tag, str) or id(node) in grad_child_ids:
+            continue
+        if local(node) not in ("srgbClr", "schemeClr"):
+            continue
+        if _in_skip_context(node):
+            continue
+        cand = _resolve_node_candidate(node)
+        if cand is not None:
+            _apply_node_change(node, cand[0], cand[2])
+            changed += 1
+
+    if changed == 0:
+        return xml_bytes, 0
+    return ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes"), changed
+
+
 def align_donor_slides_to_anchor_hue(
     pptx_path: str | Path,
     out_pptx: str | Path,
     sequence: list[dict[str, Any]],
     *,
-    min_hue_diff_deg: float = 14.0,
+    min_hue_diff_deg: float = 35.0,
 ) -> dict[str, Any]:
-    """Shift off-hue donor slides, exclusive charts, and exclusive media toward anchor body hue."""
+    """Shift genuine off-hue donor slides, exclusive layouts/themes, and exclusive badges toward anchor hue."""
     src_p = Path(pptx_path)
     out_p = Path(out_pptx)
 
@@ -883,6 +1384,10 @@ def align_donor_slides_to_anchor_hue(
     slide_media: dict[int, set[str]] = {}
     media_to_slides: dict[str, set[int]] = {}
     chart_to_slides: dict[str, set[int]] = {}
+    slide_theme_ctx: dict[int, tuple[dict[str, str], Optional[str], Optional[str], Optional[str]]] = {}
+    layout_to_slides: dict[str, set[int]] = {}
+    master_to_slides: dict[str, set[int]] = {}
+    theme_to_slides: dict[str, set[int]] = {}
 
     for part_name, blob in zmap.items():
         m = re.match(r"^ppt/slides/_rels/slide(\d+)\.xml\.rels$", part_name)
@@ -903,6 +1408,19 @@ def align_donor_slides_to_anchor_hue(
             elif tgt.startswith("ppt/charts/") and tgt.endswith(".xml"):
                 chart_to_slides.setdefault(tgt, set()).add(s_no)
 
+    for slide_idx in range(1, len(sequence) + 1):
+        s_part = f"ppt/slides/slide{slide_idx}.xml"
+        if s_part not in zmap:
+            continue
+        t_cols, lay_p, mst_p, th_p = _resolve_slide_theme_context(zmap, s_part)
+        slide_theme_ctx[slide_idx] = (t_cols, lay_p, mst_p, th_p)
+        if lay_p:
+            layout_to_slides.setdefault(lay_p, set()).add(slide_idx)
+        if mst_p:
+            master_to_slides.setdefault(mst_p, set()).add(slide_idx)
+        if th_p:
+            theme_to_slides.setdefault(th_p, set()).add(slide_idx)
+
     anchor_all_slides: set[int] = set()
     anchor_body_slides: list[int] = []
     donor_slides: list[int] = []
@@ -919,13 +1437,29 @@ def align_donor_slides_to_anchor_hue(
 
     donor_slide_set = set(donor_slides)
     anchor_hist = np.zeros(360, dtype=np.float64)
+    anchor_oklch_hist = np.zeros(360, dtype=np.float64)
     anchor_warm_totals = [0.0, 0.0]
     seen_anchor_media: set[str] = set()
     hue_seed_slides = anchor_body_slides if anchor_body_slides else sorted(anchor_all_slides)
+
     for s_idx in hue_seed_slides:
         s_part = f"ppt/slides/slide{s_idx}.xml"
+        t_cols, lay_p, _, _ = slide_theme_ctx.get(s_idx, ({}, None, None, None))
         if s_part in zmap:
-            _accumulate_xml_hue_hist(zmap[s_part], anchor_hist)
+            _accumulate_xml_hue_hist(
+                zmap[s_part],
+                anchor_hist,
+                theme_colors=t_cols,
+                oklch_hist=anchor_oklch_hist,
+            )
+        if lay_p and lay_p in zmap and not (layout_to_slides.get(lay_p, set()) & donor_slide_set):
+            _accumulate_xml_hue_hist(
+                zmap[lay_p],
+                anchor_hist,
+                theme_colors=t_cols,
+                oklch_hist=anchor_oklch_hist,
+                part_weight=0.45,
+            )
         for m_part in slide_media.get(s_idx, ()):
             if m_part in seen_anchor_media or m_part not in zmap or not m_part.lower().endswith(".svg"):
                 continue
@@ -946,8 +1480,22 @@ def align_donor_slides_to_anchor_hue(
     if anchor_hue is None:
         for s_idx in sorted(anchor_all_slides):
             s_part = f"ppt/slides/slide{s_idx}.xml"
+            t_cols, lay_p, _, _ = slide_theme_ctx.get(s_idx, ({}, None, None, None))
             if s_part in zmap:
-                _accumulate_xml_hue_hist(zmap[s_part], anchor_hist)
+                _accumulate_xml_hue_hist(
+                    zmap[s_part],
+                    anchor_hist,
+                    theme_colors=t_cols,
+                    oklch_hist=anchor_oklch_hist,
+                )
+            if lay_p and lay_p in zmap and not (layout_to_slides.get(lay_p, set()) & donor_slide_set):
+                _accumulate_xml_hue_hist(
+                    zmap[lay_p],
+                    anchor_hist,
+                    theme_colors=t_cols,
+                    oklch_hist=anchor_oklch_hist,
+                    part_weight=0.45,
+                )
             for m_part in slide_media.get(s_idx, ()):
                 if m_part in seen_anchor_media or m_part not in zmap:
                     continue
@@ -960,8 +1508,15 @@ def align_donor_slides_to_anchor_hue(
     dummy_hist = np.zeros(360, dtype=np.float64)
     for s_idx in sorted(anchor_all_slides):
         s_part = f"ppt/slides/slide{s_idx}.xml"
+        t_cols, _, _, _ = slide_theme_ctx.get(s_idx, ({}, None, None, None))
         if s_part in zmap:
-            _accumulate_xml_hue_hist(zmap[s_part], dummy_hist, warm_totals=anchor_warm_totals)
+            _accumulate_xml_hue_hist(
+                zmap[s_part],
+                dummy_hist,
+                warm_totals=anchor_warm_totals,
+                theme_colors=t_cols,
+                skip_text_in_warm=True,
+            )
         for m_part in slide_media.get(s_idx, ()):
             if m_part in seen_warm_media or m_part not in zmap or not m_part.lower().endswith(".svg"):
                 continue
@@ -970,6 +1525,16 @@ def align_donor_slides_to_anchor_hue(
                 _accumulate_media_hue_hist(m_part, zmap[m_part], dummy_hist, warm_totals=anchor_warm_totals)
     if anchor_warm_totals[1] < 10.0:
         for s_idx in sorted(anchor_all_slides):
+            s_part = f"ppt/slides/slide{s_idx}.xml"
+            t_cols, _, _, _ = slide_theme_ctx.get(s_idx, ({}, None, None, None))
+            if s_part in zmap:
+                _accumulate_xml_hue_hist(
+                    zmap[s_part],
+                    dummy_hist,
+                    warm_totals=anchor_warm_totals,
+                    theme_colors=t_cols,
+                    skip_text_in_warm=False,
+                )
             for m_part in slide_media.get(s_idx, ()):
                 if m_part in seen_warm_media or m_part not in zmap or m_part.lower().endswith(".svg"):
                     continue
@@ -978,49 +1543,163 @@ def align_donor_slides_to_anchor_hue(
                     _accumulate_media_hue_hist(m_part, zmap[m_part], dummy_hist, warm_totals=anchor_warm_totals)
     anchor_warm_share = anchor_warm_totals[0] / max(1e-6, anchor_warm_totals[1])
 
-    if anchor_hue is None:
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        if src_p.resolve() != out_p.resolve():
-            shutil.copy2(str(src_p), str(out_p))
-        return {"aligned_slides": [], "anchor_hue": None, "anchor_warm_share": round(anchor_warm_share, 4)}
-
-    is_cool_anchor_without_warm = (72.0 <= anchor_hue <= 318.0) and (anchor_warm_share < 0.08)
-    donor_targets: dict[int, tuple[float, float, float]] = {}
-    for s_idx in donor_slides:
-        d_hist = np.zeros(360, dtype=np.float64)
-        d_warm_totals = [0.0, 0.0]
+    # Measure per-slide dominant chromatic hue for diagnostics
+    per_slide_hues: dict[int, Optional[float]] = {}
+    slide_hists: dict[int, np.ndarray] = {}
+    slide_explicit_hists: dict[int, np.ndarray] = {}
+    slide_warm_totals_map: dict[int, list[float]] = {}
+    for s_idx in range(1, len(sequence) + 1):
         s_part = f"ppt/slides/slide{s_idx}.xml"
-        if s_part in zmap:
-            _accumulate_xml_hue_hist(zmap[s_part], d_hist, warm_totals=d_warm_totals)
+        if s_part not in zmap:
+            continue
+        t_cols, lay_p, _, _ = slide_theme_ctx.get(s_idx, ({}, None, None, None))
+        s_hist = np.zeros(360, dtype=np.float64)
+        s_exp_hist = np.zeros(360, dtype=np.float64)
+        s_warm_totals = [0.0, 0.0]
+        _accumulate_xml_hue_hist(
+            zmap[s_part],
+            s_hist,
+            warm_totals=s_warm_totals,
+            theme_colors=t_cols,
+            explicit_hist=s_exp_hist,
+        )
+        if lay_p and lay_p in zmap and (s_idx not in donor_slide_set or not (layout_to_slides.get(lay_p, set()) & anchor_all_slides)):
+            _accumulate_xml_hue_hist(
+                zmap[lay_p],
+                s_hist,
+                warm_totals=s_warm_totals,
+                theme_colors=t_cols,
+                explicit_hist=s_exp_hist,
+                part_weight=0.5,
+            )
         raster_cands: list[str] = []
         for m_part in slide_media.get(s_idx, ()):
             if m_part not in zmap:
                 continue
             refs = media_to_slides.get(m_part, set())
-            if not (refs & anchor_all_slides) and len(zmap[m_part]) < 600_000:
+            if (s_idx not in donor_slide_set or not (refs & anchor_all_slides)) and len(zmap[m_part]) < 600_000:
                 if m_part.lower().endswith(".svg"):
-                    _accumulate_media_hue_hist(m_part, zmap[m_part], d_hist, warm_totals=d_warm_totals)
+                    _accumulate_media_hue_hist(m_part, zmap[m_part], s_hist, warm_totals=s_warm_totals)
+                    _accumulate_media_hue_hist(m_part, zmap[m_part], s_exp_hist)
                 else:
                     raster_cands.append(m_part)
-        if float(d_hist.sum()) < 10.0:
+        if float(s_hist.sum()) < 10.0:
             for m_part in raster_cands:
-                _accumulate_media_hue_hist(m_part, zmap[m_part], d_hist)
-        if d_warm_totals[1] < 10.0:
+                _accumulate_media_hue_hist(m_part, zmap[m_part], s_hist)
+        if s_warm_totals[1] < 10.0:
             for m_part in raster_cands:
-                _accumulate_media_hue_hist(m_part, zmap[m_part], dummy_hist, warm_totals=d_warm_totals)
+                _accumulate_media_hue_hist(m_part, zmap[m_part], dummy_hist, warm_totals=s_warm_totals)
+        s_hue = _weighted_circular_median_deg(s_hist)
+        per_slide_hues[s_idx] = round(s_hue, 1) if s_hue is not None else None
+        slide_hists[s_idx] = s_hist
+        slide_explicit_hists[s_idx] = s_exp_hist
+        slide_warm_totals_map[s_idx] = s_warm_totals
+
+    if anchor_hue is None:
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if src_p.resolve() != out_p.resolve():
+            shutil.copy2(str(src_p), str(out_p))
+        return {
+            "aligned_slides": [],
+            "recolored_slides": [],
+            "anchor_hue": None,
+            "per_slide_hues": per_slide_hues,
+            "anchor_warm_share": round(anchor_warm_share, 4),
+            "slide_diagnostics": [],
+        }
+
+    anchor_oklch_hue = _weighted_circular_median_deg(anchor_oklch_hist)
+    if anchor_oklch_hue is None:
+        rr, gg, bb = colorsys.hsv_to_rgb((anchor_hue % 360.0) / 360.0, 0.85, 0.72)
+        anchor_oklch_hue = hex_to_oklch(f"{int(round(rr * 255)):02X}{int(round(gg * 255)):02X}{int(round(bb * 255)):02X}")[2]
+
+    is_cool_anchor_without_warm = (72.0 <= anchor_hue <= 318.0) and (anchor_warm_share < 0.08)
+    donor_targets: dict[int, tuple[float, float, float, str, list[float]]] = {}
+    slide_diagnostics: list[dict[str, Any]] = []
+    min_accent_weight = 12.0
+
+    for s_idx in donor_slides:
+        d_hist = slide_hists.get(s_idx, np.zeros(360, dtype=np.float64))
+        d_exp_hist = slide_explicit_hists.get(s_idx, np.zeros(360, dtype=np.float64))
+        d_warm_totals = slide_warm_totals_map.get(s_idx, [0.0, 0.0])
+        donor_weight = float(d_hist.sum())
+        exp_weight = float(d_exp_hist.sum())
         donor_warm_share = d_warm_totals[0] / max(1e-6, d_warm_totals[1])
-        cool_clash = is_cool_anchor_without_warm and donor_warm_share >= 0.04
-        d_hue = _weighted_circular_median_deg(d_hist)
+        cool_clash = is_cool_anchor_without_warm and donor_warm_share >= 0.04 and d_warm_totals[0] >= 10.0
+        d_hue = per_slide_hues.get(s_idx)
+        exp_hue = _weighted_circular_median_deg(d_exp_hist)
+
         if d_hue is None:
             if not cool_clash:
+                slide_diagnostics.append({
+                    "slide": s_idx,
+                    "action": "skipped",
+                    "reason": "neutral_or_no_chromatic_accents",
+                    "accent_weight": round(donor_weight, 1),
+                })
                 continue
             d_hue_val = 28.0
             diff = abs(((d_hue_val - anchor_hue + 180.0) % 360.0) - 180.0)
         else:
-            d_hue_val = d_hue
-            diff = abs(((d_hue - anchor_hue + 180.0) % 360.0) - 180.0)
-        if diff >= min_hue_diff_deg or cool_clash:
-            donor_targets[s_idx] = (d_hue_val, diff, donor_warm_share)
+            d_hue_val = float(d_hue)
+            diff = abs(((d_hue_val - anchor_hue + 180.0) % 360.0) - 180.0)
+
+        exp_diff = abs(((float(exp_hue) - anchor_hue + 180.0) % 360.0) - 180.0) if exp_hue is not None else 0.0
+        substantial = donor_weight >= min_accent_weight
+        exp_clash = (exp_hue is not None) and (exp_diff >= min_hue_diff_deg) and (exp_weight >= min_accent_weight)
+
+        if (diff >= min_hue_diff_deg and substantial) or exp_clash or cool_clash:
+            off_centers: list[float] = []
+            if diff >= min_hue_diff_deg:
+                off_centers.append(d_hue_val)
+            if exp_clash and exp_hue is not None:
+                if all(abs(((float(exp_hue) - oc + 180.0) % 360.0) - 180.0) > 20.0 for oc in off_centers):
+                    off_centers.append(float(exp_hue))
+            if cool_clash:
+                if all(abs(((25.0 - oc + 180.0) % 360.0) - 180.0) > 20.0 for oc in off_centers):
+                    off_centers.append(25.0)
+            # Also detect secondary substantial off-hue clusters (>= 30% share and >= min_accent_weight) while preserving small status badges
+            for hist_ref, w_ref in ((d_hist, donor_weight), (d_exp_hist, exp_weight)):
+                if w_ref <= 1e-6:
+                    continue
+                for b0 in range(0, 360, 30):
+                    bin_w = float(hist_ref[b0 : b0 + 30].sum())
+                    if bin_w >= min_accent_weight and (bin_w / w_ref) >= 0.30:
+                        bc = (b0 + 15.0) % 360.0
+                        if abs(((bc - anchor_hue + 180.0) % 360.0) - 180.0) >= min_hue_diff_deg:
+                            if all(abs(((bc - oc + 180.0) % 360.0) - 180.0) > 25.0 for oc in off_centers):
+                                off_centers.append(bc)
+            if diff >= min_hue_diff_deg and substantial:
+                reason = f"hue_clash:{d_hue_val:.1f}->{anchor_hue:.1f}(diff={diff:.1f},w={donor_weight:.1f})"
+            elif exp_clash and exp_hue is not None:
+                reason = f"explicit_srgb_clash:{float(exp_hue):.1f}->{anchor_hue:.1f}(diff={exp_diff:.1f},w={exp_weight:.1f})"
+            else:
+                reason = f"warm_clash_on_cool_anchor:warm_share={donor_warm_share:.3f}"
+            eff_hue_reported = d_hue_val if diff >= min_hue_diff_deg else (float(exp_hue) if exp_clash and exp_hue is not None else d_hue_val)
+            eff_diff_reported = max(diff, exp_diff if exp_clash else 0.0)
+            donor_targets[s_idx] = (eff_hue_reported, eff_diff_reported, donor_warm_share, reason, off_centers)
+            slide_diagnostics.append({
+                "slide": s_idx,
+                "action": "recolored",
+                "reason": reason,
+                "donor_hue": round(eff_hue_reported, 1),
+                "hue_diff": round(eff_diff_reported, 1),
+                "accent_weight": round(donor_weight, 1),
+            })
+        else:
+            skip_reason = (
+                f"within_hue_tolerance:diff={diff:.1f}<{min_hue_diff_deg:.1f}"
+                if diff < min_hue_diff_deg
+                else f"low_accent_weight:{donor_weight:.1f}<{min_accent_weight:.1f}"
+            )
+            slide_diagnostics.append({
+                "slide": s_idx,
+                "action": "skipped",
+                "reason": skip_reason,
+                "donor_hue": round(d_hue_val, 1),
+                "hue_diff": round(diff, 1),
+                "accent_weight": round(donor_weight, 1),
+            })
 
     aligned_info: list[dict[str, Any]] = []
     if donor_targets:
@@ -1032,24 +1711,43 @@ def align_donor_slides_to_anchor_hue(
             "val_scale": 1.0,
             "dark_desat": 0.08,
         }
-        donor_xml_band = "all_chromatic_keep_gold" if is_cool_anchor_without_warm else "all_cool"
+        donor_xml_band = "all_chromatic_keep_gold" if (is_cool_anchor_without_warm or any(t[1] >= min_hue_diff_deg for t in donor_targets.values())) else "all_cool"
         aligned_set = set(donor_targets.keys())
         recolored_parts: set[str] = set()
 
         for s_idx in sorted(aligned_set):
+            d_hue_val, diff, d_warm_share, reason, off_centers = donor_targets[s_idx]
+            shift_fn = _build_donor_shift_fn(anchor_hue, anchor_oklch_hue, off_centers, min_hue_diff_deg)
+            t_cols, lay_p, mst_p, th_p = slide_theme_ctx.get(s_idx, ({}, None, None, None))
+
             s_part = f"ppt/slides/slide{s_idx}.xml"
             xml_cnt = 0
             if s_part in zmap and s_part not in recolored_parts:
-                new_xml, xml_cnt = recolor_xml_bytes(zmap[s_part], preset, donor_xml_band)
+                new_xml, xml_cnt = _recolor_donor_xml_selective(zmap[s_part], shift_fn, t_cols, skip_series=False)
                 if xml_cnt > 0:
                     zmap[s_part] = new_xml
                 recolored_parts.add(s_part)
+
+            # Recolor donor-exclusive slideLayout / slideMaster / theme parts only when never shared by anchor slides
+            for excl_p, owners in ((lay_p, layout_to_slides), (mst_p, master_to_slides), (th_p, theme_to_slides)):
+                if not excl_p or excl_p not in zmap or excl_p in recolored_parts:
+                    continue
+                if owners.get(excl_p, set()).issubset(aligned_set) and not (owners.get(excl_p, set()) & anchor_all_slides):
+                    new_ep, ep_cnt = _recolor_donor_xml_selective(zmap[excl_p], shift_fn, t_cols, skip_series=False)
+                    if ep_cnt > 0:
+                        zmap[excl_p] = new_ep
+                        xml_cnt += ep_cnt
+                    recolored_parts.add(excl_p)
 
             m_cnt = 0
             for m_part in sorted(slide_media.get(s_idx, ())):
                 if m_part in recolored_parts or m_part not in zmap:
                     continue
-                if media_to_slides.get(m_part) == {s_idx} and len(zmap[m_part]) < 512 * 1024:
+                if (
+                    media_to_slides.get(m_part) == {s_idx}
+                    and len(zmap[m_part]) < 512 * 1024
+                    and _is_alpha_non_photo_media(m_part, zmap[m_part])
+                ):
                     new_blob, chg = recolor_media_blob(
                         m_part,
                         zmap[m_part],
@@ -1062,7 +1760,6 @@ def align_donor_slides_to_anchor_hue(
                         m_cnt += 1
                     recolored_parts.add(m_part)
 
-            d_hue_val, diff, d_warm_share = donor_targets[s_idx]
             aligned_info.append({
                 "slide": s_idx,
                 "donor_hue": round(d_hue_val, 1),
@@ -1071,11 +1768,27 @@ def align_donor_slides_to_anchor_hue(
                 "hue_diff": round(diff, 1),
                 "xml_colors_shifted": xml_cnt,
                 "media_recolored": m_cnt,
+                "trigger_reason": reason,
             })
 
         for c_part, refs in sorted(chart_to_slides.items()):
             if refs and refs.issubset(aligned_set) and c_part in zmap and c_part not in recolored_parts:
-                new_c, c_cnt = recolor_xml_bytes(zmap[c_part], preset, donor_xml_band)
+                ref_s = next(iter(refs))
+                t_cols = slide_theme_ctx.get(ref_s, ({}, None, None, None))[0]
+                _, _, _, _, off_centers = donor_targets[ref_s]
+                c_shift_fn = _build_donor_shift_fn(anchor_hue, anchor_oklch_hue, off_centers, min_hue_diff_deg)
+                try:
+                    c_root = ET.fromstring(zmap[c_part])
+                    ser_cnt = len(c_root.findall(f".//{{{C_NS}}}ser"))
+                    is_circ = any(
+                        c_root.find(f".//{{{C_NS}}}{tag}") is not None
+                        for tag in ("pieChart", "pie3DChart", "doughnutChart", "ofPieChart")
+                    )
+                    # Preserve multi-series / circular chart series colors; shift only single-series or non-series chrome
+                    skip_ser = (ser_cnt >= 2) or is_circ
+                except Exception:
+                    skip_ser = True
+                new_c, c_cnt = _recolor_donor_xml_selective(zmap[c_part], c_shift_fn, t_cols, skip_series=skip_ser)
                 if c_cnt > 0:
                     zmap[c_part] = new_c
                 recolored_parts.add(c_part)
@@ -1096,8 +1809,12 @@ def align_donor_slides_to_anchor_hue(
         if tmp_p.exists():
             tmp_p.unlink(missing_ok=True)
 
+    recolored_slides = [int(item["slide"]) for item in aligned_info]
     return {
         "anchor_hue": round(anchor_hue, 1),
         "anchor_warm_share": round(anchor_warm_share, 4),
         "aligned_slides": aligned_info,
+        "recolored_slides": recolored_slides,
+        "per_slide_hues": per_slide_hues,
+        "slide_diagnostics": slide_diagnostics,
     }

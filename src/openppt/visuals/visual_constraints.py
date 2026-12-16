@@ -1298,6 +1298,19 @@ def compute_dhash_64(im: Image.Image) -> int:
     return h
 
 
+def compute_center_dhash_64(im: Image.Image, crop_frac: float = 0.70) -> int:
+    """Compute a 64-bit dHash over the center crop (default 70% width x 70% height)."""
+    w, h = im.size
+    if w < 16 or h < 16:
+        return compute_dhash_64(im)
+    cw = max(9, int(round(w * crop_frac)))
+    ch = max(8, int(round(h * crop_frac)))
+    x0 = max(0, (w - cw) // 2)
+    y0 = max(0, (h - ch) // 2)
+    cropped = im.crop((x0, y0, min(w, x0 + cw), min(h, y0 + ch)))
+    return compute_dhash_64(cropped)
+
+
 def hamming_distance_64(a: int, b: int) -> int:
     """Return Hamming bit distance between two 64-bit integer perceptual hashes."""
     return ((int(a) ^ int(b)) & 0xFFFFFFFFFFFFFFFF).bit_count()
@@ -1356,6 +1369,7 @@ def _verify_visual_assets_with_tmp(
     neutralized_set = set(neutralized_pics or set())
 
     contract_pic_ar: dict[tuple[int, int], float] = {}
+    contract_pic_box: dict[tuple[int, int], tuple[float, float]] = {}
     required_map: dict[tuple[int, int], dict[str, Any]] = {}
     c_topic = ""
     if isinstance(c_data, dict):
@@ -1368,6 +1382,7 @@ def _verify_visual_assets_with_tmp(
                 bw, bh = float(box[2]), float(box[3])
                 if p_idx >= 0 and bw > 0.0 and bh > 0.0:
                     contract_pic_ar[(s_no, p_idx)] = bw / bh
+                    contract_pic_box[(s_no, p_idx)] = (bw, bh)
                 if p_idx >= 0 and pic.get("role") in ("content_photo", "cutout_subject_photo") and not pic.get("has_svg_blip"):
                     required_map[(s_no, p_idx)] = pic
 
@@ -1408,7 +1423,7 @@ def _verify_visual_assets_with_tmp(
     omitted_slots: list[dict[str, Any]] = []
     checked_images = 0
     checked_screenshots = 0
-    seen_hashes: list[tuple[int, int, int]] = []
+    seen_entries: list[dict[str, Any]] = []
 
     def _audit_submitted_pic(s_no: int, pic_idx: int, pv: Any) -> None:
         nonlocal checked_images, checked_screenshots
@@ -1420,6 +1435,18 @@ def _verify_visual_assets_with_tmp(
         )
         fit_mode = str(pv.get("fit") or "cover").strip().lower() if isinstance(pv, dict) else "cover"
         comp_raw = str(pv.get("component") or "").strip() if isinstance(pv, dict) else ""
+        comp_sig: tuple[str, str] | None = None
+        if comp_raw:
+            comp_short = comp_raw.split(":", 1)[-1].strip().lower()
+            props_val = dict(pv.get("props") or {}) if isinstance(pv, dict) and isinstance(pv.get("props"), dict) else {}
+            canonical_props_sig = json.dumps(
+                props_val,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+            comp_sig = (comp_short, canonical_props_sig)
         if not src_raw and comp_raw:
             try:
                 from ..components.registry import render_visual_component
@@ -1441,6 +1468,7 @@ def _verify_visual_assets_with_tmp(
                     mode=eff_mode,
                     out_path=comp_png,
                     size=(target_w, 1000),
+                    slot_box_pt=contract_pic_box.get((s_no, pic_idx)),
                 )
                 src_raw = str(comp_png)
                 if not explicit_kind and comp_short == "ui_dashboard":
@@ -1525,11 +1553,20 @@ def _verify_visual_assets_with_tmp(
                     })
 
                 dhash = compute_dhash_64(im)
-                for prev_s, prev_p, prev_h in seen_hashes:
+                center_dhash = compute_center_dhash_64(im, 0.70)
+                for prev in seen_entries:
+                    prev_s = prev["slide"]
+                    prev_p = prev["pic_idx"]
                     if (prev_s, prev_p) == (s_no, pic_idx):
                         continue
-                    dist = hamming_distance_64(dhash, prev_h)
-                    if dist <= 4:
+                    prev_comp_sig = prev["comp_sig"]
+                    dist = hamming_distance_64(dhash, prev["dhash"])
+                    center_dist = hamming_distance_64(center_dhash, prev["center_dhash"])
+                    if comp_sig is not None and prev_comp_sig is not None:
+                        is_dup = comp_sig == prev_comp_sig
+                    else:
+                        is_dup = dist <= 4 and center_dist <= 5
+                    if is_dup:
                         errors.append({
                             "type": "duplicate_lazy_reuse",
                             "slide": s_no,
@@ -1537,13 +1574,20 @@ def _verify_visual_assets_with_tmp(
                             "src": src_raw,
                             "duplicate_of": {"slide": prev_s, "pic_idx": prev_p},
                             "hamming_distance": dist,
+                            "center_hamming_distance": center_dist,
                             "message": (
-                                f"Image is perceptually identical (dHash distance {dist} <= 4) "
+                                f"Image is perceptually identical (dHash distance {dist}, center distance {center_dist}) "
                                 f"to slide {prev_s} pic {prev_p}."
                             ),
                         })
                         break
-                seen_hashes.append((s_no, pic_idx, dhash))
+                seen_entries.append({
+                    "slide": s_no,
+                    "pic_idx": pic_idx,
+                    "dhash": dhash,
+                    "center_dhash": center_dhash,
+                    "comp_sig": comp_sig,
+                })
 
                 if not is_ui_screenshot:
                     rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
@@ -1624,12 +1668,12 @@ def _verify_visual_assets_with_tmp(
         sl_spec = slide_entry_map.get(s_no) or {}
         hide_pics = {int(x) for x in (sl_spec.get("hide_pics") or [])}
         keep_pics = {int(x) for x in (sl_spec.get("keep_pics") or [])}
-        native_displaced: set[int] = set()
-        for nd in (sl_spec.get("native_diagrams") or []):
-            if isinstance(nd, dict):
-                for rpi in (nd.get("replace_pic_idxs") or []):
+        motif_displaced: set[int] = set()
+        for cm in (sl_spec.get("craft_motifs") or []):
+            if isinstance(cm, dict):
+                for rpi in (cm.get("replace_pic_idxs") or []):
                     try:
-                        native_displaced.add(int(rpi))
+                        motif_displaced.add(int(rpi))
                     except (TypeError, ValueError):
                         pass
         pics_raw = sl_spec.get("pics") or {}
@@ -1638,8 +1682,8 @@ def _verify_visual_assets_with_tmp(
         if p_idx in hide_pics:
             hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "hide_pics"})
             continue
-        if p_idx in native_displaced:
-            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "replaced_by_native_diagram"})
+        if p_idx in motif_displaced:
+            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "replaced_by_craft_motif"})
             continue
         if (s_no, p_idx) in neutralized_set:
             hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "neutralized_donor_residue"})

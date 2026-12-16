@@ -659,7 +659,12 @@ def _media_alpha_frac(zmap: dict[str, bytes], media_part: str, cache: dict[str, 
 _FLARE_SKIP_RE = re.compile(r"(光效|flare|glow|light|蒙版|mask|backdrop)", re.IGNORECASE)
 
 
-def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
+def _layer5_corner_logos_strip(
+    zmap: dict[str, bytes],
+    *,
+    preserve_media: set[str] | None = None,
+    media_provenance: dict[str, str] | None = None,
+) -> tuple[int, int]:
     sw_pt, _ = _slide_size_pt(zmap)
     ordered_slides = _ordered_slide_parts(zmap)
     cover_closing_parts: set[str] = set()
@@ -667,6 +672,16 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
         cover_closing_parts = {ordered_slides[0], ordered_slides[-1]}
     elif len(ordered_slides) == 1 and ordered_slides[0] == "ppt/slides/slide1.xml":
         cover_closing_parts = {ordered_slides[0]}
+
+    preserved = {str(p).lstrip("/") for p in (preserve_media or ()) if p}
+    prov_map = {
+        str(k).lstrip("/"): str(v).strip().lower()
+        for k, v in (media_provenance or {}).items()
+        if k and v
+    }
+    exempt_media = preserved | {
+        p for p, pv in prov_map.items() if pv in ("engine_generated", "user_supplied")
+    }
 
     alpha_cache: dict[str, float] = {}
     removed = 0
@@ -743,12 +758,17 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 and 16.0 <= h <= 90.0
                 and 0.75 <= (w / max(1.0, h)) <= 1.35
             )
+            nv_nodes = el.findall(f".//{{{P_NS}}}cNvPr")
+            if any(
+                (nv.get(attr) or "").startswith(("openppt_", "nd_"))
+                for nv in nv_nodes
+                for attr in ("name", "descr", "title")
+            ):
+                continue
             cnvpr_texts = [
                 f"{nv.get('name', '')} {nv.get('descr', '')} {nv.get('title', '')}".strip()
-                for nv in el.findall(f".//{{{P_NS}}}cNvPr")
+                for nv in nv_nodes
             ]
-            if any(s.startswith(("openppt_", "nd_")) for s in cnvpr_texts):
-                continue
             has_flare_skip = any(_FLARE_SKIP_RE.search(s) for s in cnvpr_texts)
             has_logo_name = any(CORNER_LOGO_NAME_RE.search(s) for s in cnvpr_texts)
             has_pic_badge_attr = any(
@@ -767,7 +787,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                     or MASTER_WATERMARK_RE.search(txt)
                 )
             )
-            blips = el.findall(f".//{{{A_NS}}}blip") if ln in ("pic", "grpSp") else []
+            blips = el.findall(f".//{{{A_NS}}}blip") if ln in ("pic", "grpSp", "sp") else []
             blip = blips[0] if blips else None
             has_svg = any(
                 b.find(f".//{{{ASVG_NS}}}svgBlip") is not None
@@ -779,7 +799,27 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 for mp in (rmap.get(b.get(f"{{{R_NS}}}embed") or "", "") for b in blips)
                 if mp
             ]
+            if exempt_media and any(mp.lstrip("/") in exempt_media for mp in media_paths):
+                continue
             media_path = media_paths[0] if media_paths else ""
+            in_small_tl_emblem = (
+                bool(blips)
+                and x <= 72.0
+                and -6.0 <= y <= 54.0
+                and 14.0 <= w <= 72.0
+                and 14.0 <= h <= 62.0
+                and not txt
+                and not has_flare_skip
+            )
+            in_small_tr_emblem = (
+                bool(blips)
+                and x >= sw_pt - 92.0
+                and -6.0 <= y <= 54.0
+                and 14.0 <= w <= 84.0
+                and 14.0 <= h <= 62.0
+                and not txt
+                and not has_flare_skip
+            )
             drop_el = False
             if (in_top_right_hdr or in_top_left_hdr) and has_brand_or_contest_text:
                 drop_el = True
@@ -802,6 +842,14 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                             drop_el = True
             elif in_top_right_logo and (has_logo_name or has_brand_or_contest_text):
                 drop_el = True
+
+            if not drop_el and (in_small_tl_emblem or in_small_tr_emblem):
+                if (
+                    has_svg
+                    or any(_media_alpha_frac(zmap, mp, alpha_cache) >= 0.08 for mp in media_paths)
+                    or (w / max(1.0, h) <= 1.45 and w * h <= 3600.0)
+                ):
+                    drop_el = True
 
             if drop_el:
                 deleted_rids |= _collect_element_rids(el)
@@ -952,6 +1000,206 @@ def _layer7_reachability_gc(zmap: dict[str, bytes], prior_deleted: set[str]) -> 
     return gc_deleted
 
 
+_FONT_PART_EXTS = (".fntdata", ".odttf", ".ttf", ".otf")
+
+
+def _normalize_strip_fonts_mode(strip_embedded_fonts: str | bool) -> str:
+    if isinstance(strip_embedded_fonts, bool):
+        return "all" if strip_embedded_fonts else "none"
+    low = str(strip_embedded_fonts or "unused").strip().lower()
+    if low in ("none", "false", "0", "off", "keep"):
+        return "none"
+    if low in ("all", "true", "1", "force"):
+        return "all"
+    return "unused"
+
+
+def _collect_referenced_typefaces(zmap: dict[str, bytes]) -> set[str]:
+    """Collect typeface names referenced across all remaining slide/layout/master/theme XML parts."""
+    used: set[str] = set()
+    font_tags = {
+        f"{{{A_NS}}}latin",
+        f"{{{A_NS}}}ea",
+        f"{{{A_NS}}}cs",
+        f"{{{A_NS}}}sym",
+        f"{{{A_NS}}}buFont",
+        f"{{{A_NS}}}font",
+    }
+    for part_name, blob in zmap.items():
+        if not part_name.endswith(".xml"):
+            continue
+        if not part_name.startswith((
+            "ppt/slides/",
+            "ppt/slideLayouts/",
+            "ppt/slideMasters/",
+            "ppt/theme/",
+            "ppt/charts/",
+            "ppt/diagrams/",
+        )):
+            continue
+        try:
+            root = _safe_parse_xml(blob)
+        except Exception:
+            continue
+        for el in root.iter():
+            if el.tag in font_tags or el.tag.split("}")[-1] in ("latin", "ea", "cs", "sym", "buFont"):
+                tf = (el.get("typeface") or "").strip()
+                if tf and not tf.startswith("+"):
+                    used.add(tf)
+    return used
+
+
+def _prune_font_content_types(zmap: dict[str, bytes], removed_parts: set[str]) -> None:
+    if "[Content_Types].xml" not in zmap:
+        return
+    ct_root = _safe_parse_xml(zmap["[Content_Types].xml"])
+    changed = False
+    if removed_parts:
+        norm_removed = {p.lstrip("/") for p in removed_parts}
+        for ov in list(ct_root.findall(f"{{{CT_NS}}}Override")):
+            pn = (ov.get("PartName") or "").lstrip("/")
+            if pn in norm_removed or (pn.startswith("ppt/fonts/") and pn not in zmap):
+                ct_root.remove(ov)
+                changed = True
+    remaining_exts = {
+        posixpath.splitext(p)[1].lstrip(".").lower()
+        for p in zmap
+        if "." in posixpath.basename(p)
+    }
+    for df in list(ct_root.findall(f"{{{CT_NS}}}Default")):
+        ext = (df.get("Extension") or "").strip().lower()
+        if ext in ("fntdata", "odttf") and ext not in remaining_exts:
+            ct_root.remove(df)
+            changed = True
+    if changed:
+        zmap["[Content_Types].xml"] = _xml_bytes(ct_root)
+
+
+def _layer_strip_embedded_fonts(zmap: dict[str, bytes]) -> tuple[int, int]:
+    """Unconditionally remove all embedded font parts and references in presentation/rels/Content_Types."""
+    removed_count = 0
+    freed_bytes = 0
+    removed_parts: set[str] = set()
+    for name in list(zmap):
+        if name.startswith("ppt/fonts/") and name.lower().endswith(_FONT_PART_EXTS):
+            blob = zmap.pop(name)
+            removed_parts.add(name)
+            removed_count += 1
+            freed_bytes += len(blob)
+        elif name.startswith("ppt/fonts/") and name.endswith(".rels"):
+            zmap.pop(name, None)
+            removed_parts.add(name)
+
+    if "ppt/presentation.xml" in zmap:
+        pres_root = _safe_parse_xml(zmap["ppt/presentation.xml"])
+        pres_changed = False
+        for lst in list(pres_root.findall(f".//{{{P_NS}}}embeddedFontLst")):
+            parent = lst.getparent()
+            if parent is not None:
+                parent.remove(lst)
+                pres_changed = True
+        if pres_changed:
+            zmap["ppt/presentation.xml"] = _xml_bytes(pres_root)
+
+    if "ppt/_rels/presentation.xml.rels" in zmap:
+        rels_root = _safe_parse_xml(zmap["ppt/_rels/presentation.xml.rels"])
+        rels_changed = False
+        for rel in list(rels_root):
+            rtype = (rel.get("Type") or "").rstrip("/")
+            is_ext = rel.get("TargetMode") == "External"
+            tgt = "" if is_ext else _resolve_rel("ppt/presentation.xml", rel.get("Target", ""))
+            if rtype.endswith("/font") or tgt.startswith("ppt/fonts/"):
+                rels_root.remove(rel)
+                rels_changed = True
+        if rels_changed:
+            zmap["ppt/_rels/presentation.xml.rels"] = _xml_bytes(rels_root)
+
+    _prune_font_content_types(zmap, removed_parts)
+    return removed_count, freed_bytes
+
+
+def _strip_unused_embedded_fonts(zmap: dict[str, bytes]) -> tuple[int, int]:
+    """Remove only embedded fonts whose typeface is unused in remaining slides/layouts/masters/themes."""
+    used_typefaces = _collect_referenced_typefaces(zmap)
+    used_lower = {tf.lower() for tf in used_typefaces}
+
+    rels_path = "ppt/_rels/presentation.xml.rels"
+    rid_to_target: dict[str, str] = {}
+    if rels_path in zmap:
+        try:
+            rels_root = _safe_parse_xml(zmap[rels_path])
+            for rel in rels_root:
+                if rel.get("TargetMode") != "External" and rel.get("Id"):
+                    rid_to_target[rel.get("Id") or ""] = _resolve_rel("ppt/presentation.xml", rel.get("Target", ""))
+        except Exception:
+            rid_to_target = {}
+
+    kept_rids: set[str] = set()
+    kept_font_parts: set[str] = set()
+    r_prefix = f"{{{R_NS}}}"
+
+    if "ppt/presentation.xml" in zmap:
+        pres_root = _safe_parse_xml(zmap["ppt/presentation.xml"])
+        pres_changed = False
+        for ef_lst in list(pres_root.findall(f".//{{{P_NS}}}embeddedFontLst")):
+            for ef in list(ef_lst.findall(f"{{{P_NS}}}embeddedFont")):
+                f_el = ef.find(f"{{{P_NS}}}font")
+                tf = (f_el.get("typeface") or "").strip() if f_el is not None else ""
+                ef_rids: set[str] = set()
+                for child in ef:
+                    for ak, av in child.attrib.items():
+                        if ak.startswith(r_prefix) and av:
+                            ef_rids.add(av)
+                is_used = bool(tf) and (tf in used_typefaces or tf.lower() in used_lower)
+                if is_used:
+                    kept_rids |= ef_rids
+                    for rid in ef_rids:
+                        tgt = rid_to_target.get(rid, "")
+                        if tgt:
+                            kept_font_parts.add(tgt)
+                else:
+                    ef_lst.remove(ef)
+                    pres_changed = True
+            if len(ef_lst) == 0:
+                parent = ef_lst.getparent()
+                if parent is not None:
+                    parent.remove(ef_lst)
+                    pres_changed = True
+        if pres_changed:
+            zmap["ppt/presentation.xml"] = _xml_bytes(pres_root)
+
+    if rels_path in zmap:
+        rels_root = _safe_parse_xml(zmap[rels_path])
+        rels_changed = False
+        for rel in list(rels_root):
+            rid = rel.get("Id") or ""
+            rtype = (rel.get("Type") or "").rstrip("/")
+            is_ext = rel.get("TargetMode") == "External"
+            tgt = "" if is_ext else _resolve_rel("ppt/presentation.xml", rel.get("Target", ""))
+            if (rtype.endswith("/font") or tgt.startswith("ppt/fonts/")) and rid not in kept_rids:
+                rels_root.remove(rel)
+                rels_changed = True
+        if rels_changed:
+            zmap[rels_path] = _xml_bytes(rels_root)
+
+    removed_count = 0
+    freed_bytes = 0
+    removed_parts: set[str] = set()
+    for name in list(zmap):
+        if name.startswith("ppt/fonts/") and name.lower().endswith(_FONT_PART_EXTS) and name not in kept_font_parts:
+            blob = zmap.pop(name)
+            removed_parts.add(name)
+            removed_count += 1
+            freed_bytes += len(blob)
+    for name in list(zmap):
+        if name.startswith("ppt/fonts/") and name.endswith(".rels") and _owner_of_rels(name) in removed_parts:
+            zmap.pop(name, None)
+            removed_parts.add(name)
+
+    _prune_font_content_types(zmap, removed_parts)
+    return removed_count, freed_bytes
+
+
 def sanitize_pptx_zmap(
     zmap: dict[str, bytes],
     *,
@@ -959,6 +1207,9 @@ def sanitize_pptx_zmap(
     scrub_slide_pii: bool = True,
     strip_corner_logos: bool = True,
     keep_branding: bool = False,
+    strip_embedded_fonts: str | bool = "unused",
+    preserve_media: set[str] | None = None,
+    media_provenance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run 7-layer privacy sanitization in place on an OOXML part map."""
     if scrub_slide_pii:
@@ -979,7 +1230,11 @@ def sanitize_pptx_zmap(
     image_stats = {}
     if scrub_slide_pii:
         from .portraits import replace_portraits
-        image_stats = replace_portraits(zmap)
+        image_stats = replace_portraits(
+            zmap,
+            preserve_media=preserve_media,
+            media_provenance=media_provenance,
+        )
 
     if keep_branding:
         master_removed, l4_rels = (0, 0)
@@ -987,11 +1242,30 @@ def sanitize_pptx_zmap(
         cnvpr_scrubbed = 0
     else:
         master_removed, l4_rels = _layer4_master_layout_clean(zmap)
-        corner_removed, l5_rels = _layer5_corner_logos_strip(zmap) if strip_corner_logos else (0, 0)
+        corner_removed, l5_rels = (
+            _layer5_corner_logos_strip(
+                zmap,
+                preserve_media=preserve_media,
+                media_provenance=media_provenance,
+            )
+            if strip_corner_logos
+            else (0, 0)
+        )
         cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
 
     # Detect donor logos and watermarks against the original labels first.
     pii_runs = _layer6_slide_pii_scrub(zmap, keep_branding=keep_branding) if scrub_slide_pii else 0
+
+    font_mode = _normalize_strip_fonts_mode(strip_embedded_fonts)
+    parts_before_fonts = set(zmap)
+    if font_mode == "all":
+        font_removed, font_bytes_freed = _layer_strip_embedded_fonts(zmap)
+    elif font_mode == "unused":
+        font_removed, font_bytes_freed = _strip_unused_embedded_fonts(zmap)
+    else:
+        font_removed, font_bytes_freed = (0, 0)
+    deleted_parts |= (parts_before_fonts - set(zmap))
+
     gc_deleted = _layer7_reachability_gc(zmap, deleted_parts)
     deleted_parts |= gc_deleted
 
@@ -1005,6 +1279,9 @@ def sanitize_pptx_zmap(
         "corner_logos_removed": corner_removed,
         "cnvpr_watermarks_scrubbed": cnvpr_scrubbed,
         "slide_pii_runs_scrubbed": pii_runs,
+        "embedded_fonts_mode": font_mode,
+        "embedded_fonts_removed": font_removed,
+        "embedded_font_bytes_freed": font_bytes_freed,
         **image_stats,
         "orphan_parts_gc": len(gc_deleted),
         "deleted_parts": sorted(deleted_parts),
@@ -1019,6 +1296,9 @@ def sanitize_pptx_file(
     scrub_slide_pii: bool = True,
     strip_corner_logos: bool = True,
     keep_branding: bool = False,
+    strip_embedded_fonts: str | bool = "unused",
+    preserve_media: set[str] | None = None,
+    media_provenance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Read a `.pptx` archive, run 7-layer sanitization, and write to `out_pptx` (or in place)."""
     src = Path(src_pptx).resolve()
@@ -1032,6 +1312,9 @@ def sanitize_pptx_file(
         scrub_slide_pii=scrub_slide_pii,
         strip_corner_logos=strip_corner_logos,
         keep_branding=keep_branding,
+        strip_embedded_fonts=strip_embedded_fonts,
+        preserve_media=preserve_media,
+        media_provenance=media_provenance,
     )
     dst.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dst), "w", compression=zipfile.ZIP_DEFLATED) as zout:

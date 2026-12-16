@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any, Optional
 
-from ..palettes import wcag_contrast
+from ..palettes import relative_luminance, wcag_contrast
 from .slot_contract import cjk_units
 
 _MIDDLE_DOT_RE = re.compile(r"[ \t]*[\u00b7\u30fb]+[ \t]*")
@@ -15,12 +15,6 @@ _HEX6_RE = re.compile(r"^[0-9A-Fa-f]{6}$")
 _CJK_TOKEN_RE = re.compile(r"[\u4e00-\u9fff]{3,12}")
 _LATIN_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]{3,20}\b")
 _VALID_ALIGNS: set[str] = {"l", "ctr", "r", "just", "dist", "left", "center", "right"}
-_VALID_NATIVE_DIAGRAM_KINDS: set[str] = {
-    "native_arch_layers",
-    "native_process_flow",
-    "native_kpi_bento",
-    "native_versus_matrix",
-}
 
 _BUILTIN_FORBIDDEN: tuple[str, ...] = (
     "在此输入",
@@ -95,6 +89,19 @@ def _safe_int(val: Any) -> Optional[int]:
         return int(val)
     except (TypeError, ValueError):
         return None
+
+
+def _box_intersection_area(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    x0 = max(a[0], b[0])
+    y0 = max(a[1], b[1])
+    x1 = min(a[0] + a[2], b[0] + b[2])
+    y1 = min(a[1] + a[3], b[1] + b[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    return (x1 - x0) * (y1 - y0)
 
 
 def _load_dict(obj: dict[str, Any] | str | Path) -> dict[str, Any]:
@@ -329,6 +336,19 @@ def _collect_all_spec_texts(spec: dict[str, Any]) -> list[tuple[str, str]]:
                     elif isinstance(cur_node, dict):
                         for ck, cv in cur_node.items():
                             stack.append((f"{cur_loc}.{ck}", cv))
+        for mi, cm in enumerate(sv.get("craft_motifs") or []):
+            if not isinstance(cm, dict):
+                continue
+            for ii, m_item in enumerate(cm.get("items") or []):
+                if not isinstance(m_item, dict):
+                    continue
+                for fk in ("badge", "title", "body", "metric"):
+                    val = m_item.get(fk)
+                    if isinstance(val, str) and val.strip():
+                        items.append((f"slides.{s_no}.craft_motifs[{mi}].items[{ii}].{fk}", val))
+                for bi, b_val in enumerate(m_item.get("bullets") or []):
+                    if isinstance(b_val, str) and b_val.strip():
+                        items.append((f"slides.{s_no}.craft_motifs[{mi}].items[{ii}].bullets[{bi}]", b_val))
     return items
 
 
@@ -350,12 +370,14 @@ def validate_and_autofix_rewrite_spec(
 
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
+    agent_guidance: list[dict[str, Any]] = []
     autofixes: dict[str, int] = {
         "middle_dots_fixed": 0,
         "style_overrides_stripped": 0,
         "low_contrast_col_stripped": 0,
         "extreme_sz_clamped": 0,
         "decorative_chart_skipped": 0,
+        "paired_unit_cleared": 0,
     }
     autofix_log: list[dict[str, Any]] = []
 
@@ -451,14 +473,102 @@ def validate_and_autofix_rewrite_spec(
     # 2. Per-slide validation and deterministic autofixes
     for sl_contract in c_data.get("slides") or []:
         slide_no = int(sl_contract.get("slide", 0))
-        sl_spec = slide_spec_by_no.get(slide_no) or {}
+        sl_spec = slide_spec_by_no.get(slide_no)
+        if sl_spec is None:
+            sl_spec = {}
         sl_slots = sl_spec.get("slots") if isinstance(sl_spec.get("slots"), dict) else {}
-        hide_slots = {str(x) for x in (sl_spec.get("hide_slots") or [])}
+        hide_slots = {str(x) for x in (sl_spec.get("hide_slots") or [])} | {
+            str(x) for x in (sl_spec.get("hide_shapes") or [])
+        }
         slide_scene = scene_by_slide.get(slide_no, str(sl_contract.get("target_scene") or "").strip().lower())
 
-        slot_resolved_texts: dict[str, str] = {}
+        contract_slots = sl_contract.get("slots") or []
+        contract_slots_by_id = {str(s["slot_id"]): s for s in contract_slots if isinstance(s, dict) and s.get("slot_id")}
+        autofixed_unit_slots: set[str] = set()
+        cleared_hero_slots: set[str] = set()
 
-        for slot in sl_contract.get("slots") or []:
+        def _ensure_slide_slots_dict() -> dict[str, Any]:
+            nonlocal sl_spec, sl_slots
+            if slide_no not in slide_spec_by_no:
+                if isinstance(raw_slides, dict):
+                    sl_spec = {"slots": {}}
+                    raw_slides[str(slide_no)] = sl_spec
+                elif isinstance(raw_slides, list):
+                    sl_spec = {"slide": slide_no, "slots": {}}
+                    raw_slides.append(sl_spec)
+                slide_spec_by_no[slide_no] = sl_spec
+            if not isinstance(sl_spec.get("slots"), dict):
+                sl_spec["slots"] = {}
+            sl_slots = sl_spec["slots"]
+            return sl_slots
+
+        if autofix:
+            for slot in contract_slots:
+                if slot.get("semantic_role") != "hero_number" or not slot.get("paired_unit_slot"):
+                    continue
+                hero_sid = str(slot["slot_id"])
+                hero_idx = str(slot.get("shape_idx")) if slot.get("shape_idx") is not None else ""
+                unit_sid = str(slot["paired_unit_slot"])
+                unit_meta = contract_slots_by_id.get(unit_sid, {})
+                unit_idx = str(unit_meta.get("shape_idx")) if unit_meta.get("shape_idx") is not None else ""
+                unit_orig = str(slot.get("paired_unit_text") or unit_meta.get("text") or "").strip()
+
+                unit_key = unit_sid if unit_sid in sl_slots else (unit_idx if unit_idx and unit_idx in sl_slots else None)
+                unit_in_hide = (unit_sid in hide_slots) or (bool(unit_idx) and unit_idx in hide_slots)
+                unit_in_sync = (slide_no, unit_sid) in active_sync_slots
+                unit_overridden = (unit_key is not None) or unit_in_hide or unit_in_sync
+
+                hero_hidden = (hero_sid in hide_slots) or (bool(hero_idx) and hero_idx in hide_slots)
+                hero_key = hero_sid if hero_sid in sl_slots else (hero_idx if hero_idx and hero_idx in sl_slots else None)
+                hero_txt: Optional[str] = None
+                if hero_key is not None:
+                    hero_txt, h_dict_hide = _extract_slot_text(sl_slots[hero_key])
+                    hero_hidden = hero_hidden or h_dict_hide
+                elif (slide_no, hero_sid) in active_sync_slots:
+                    gid = active_sync_slots[(slide_no, hero_sid)]
+                    hero_txt, h_dict_hide = _extract_slot_text(spec_sync.get(gid))
+                    hero_hidden = hero_hidden or h_dict_hide
+
+                hero_stripped = (hero_txt or "").strip()
+                is_hero_cleared = hero_hidden or (hero_txt is not None and hero_stripped == "")
+                unit_suffixes = tuple(dict.fromkeys([u for u in (unit_orig, "%", "倍", "x", "X", "+") if u]))
+                has_unit_suffix = bool(hero_stripped) and any(hero_stripped.endswith(suf) for suf in unit_suffixes)
+
+                should_clear = False
+                reason = ""
+                if is_hero_cleared:
+                    if not unit_overridden:
+                        should_clear = True
+                        reason = "hero_cleared_or_hidden"
+                    elif unit_key is not None and not unit_in_hide:
+                        cur_u_txt, cur_u_hide = _extract_slot_text(sl_slots[unit_key])
+                        if not cur_u_hide and cur_u_txt.strip() == unit_orig and unit_orig:
+                            should_clear = True
+                            reason = "hero_cleared_orphan_unit"
+                elif has_unit_suffix and not unit_overridden:
+                    should_clear = True
+                    reason = "unit_already_in_hero_value"
+
+                if should_clear:
+                    dst_slots = _ensure_slide_slots_dict()
+                    dst_slots[unit_key or unit_sid] = ""
+                    autofixed_unit_slots.add(unit_sid)
+                    if is_hero_cleared:
+                        cleared_hero_slots.add(hero_sid)
+                    autofixes["paired_unit_cleared"] += 1
+                    autofix_log.append({
+                        "action": "paired_unit_cleared",
+                        "slide": slide_no,
+                        "hero_slot": hero_sid,
+                        "unit_slot": unit_sid,
+                        "reason": reason,
+                    })
+
+        slot_resolved_texts: dict[str, str] = {}
+        slide_total_u = 0.0
+        over_budget_135_sids: list[str] = []
+
+        for slot in contract_slots:
             total_slots += 1
             sid = str(slot["slot_id"])
             idx_key = str(slot.get("shape_idx")) if slot.get("shape_idx") is not None else ""
@@ -565,6 +675,11 @@ def validate_and_autofix_rewrite_spec(
                         if bg_hex is not None and _HEX6_RE.match(col_hex):
                             ratio = wcag_contrast(col_hex, bg_hex)
                             if ratio < 3.0:
+                                safer_hex = (
+                                    "#F8FAFC"
+                                    if wcag_contrast("F8FAFC", bg_hex) >= wcag_contrast("0F172A", bg_hex)
+                                    else "#0F172A"
+                                )
                                 if autofix:
                                     old_col = raw_val.pop("col")
                                     autofixes["low_contrast_col_stripped"] += 1
@@ -587,6 +702,20 @@ def validate_and_autofix_rewrite_spec(
                                         "contrast": round(ratio, 2),
                                         "message": f"Slot {sid} color #{col_hex} has low contrast ({ratio:.2f} < 3.0) on #{bg_hex}.",
                                     })
+                                agent_guidance.append({
+                                    "type": "low_contrast_col",
+                                    "slide": slide_no,
+                                    "slot_id": sid,
+                                    "col": col_hex,
+                                    "backdrop_hex": bg_hex,
+                                    "contrast": round(ratio, 2),
+                                    "suggested_hex": safer_hex,
+                                    "message": (
+                                        f"第 {slide_no} 页槽位 {sid} 文字颜色 #{col_hex} 在背景 #{bg_hex} 上对比度仅 "
+                                        f"{ratio:.2f}（低于 3.0），{'已自动移除覆盖；' if autofix else '请更换颜色；'}"
+                                        f"建议改用高对比度颜色 {safer_hex}。"
+                                    ),
+                                })
 
                 # Clamp extreme manual font size overrides
                 cur_entry = sl_slots.get(matched_key)
@@ -650,7 +779,19 @@ def validate_and_autofix_rewrite_spec(
             if isinstance(b_range, (list, tuple)) and len(b_range) >= 2 and not (is_single_char and valid_single_char):
                 lo_u, hi_u = float(b_range[0]), float(b_range[1])
                 val_u = cjk_units(text_val)
-                if val_u < lo_u:
+                if val_u > hi_u * 1.35:
+                    over_budget_135_sids.append(sid)
+                is_intentionally_cleared_unit = (
+                    stripped == ""
+                    and (
+                        sid in autofixed_unit_slots
+                        or sid in cleared_hero_slots
+                        or slot.get("semantic_role") == "unit_or_symbol"
+                        or bool(slot.get("paired_number_slot"))
+                        or (slot.get("semantic_role") == "hero_number" and bool(slot.get("paired_unit_slot")))
+                    )
+                )
+                if val_u < lo_u and not is_intentionally_cleared_unit:
                     errors.append({
                         "type": "budget_underflow",
                         "slide": slide_no,
@@ -686,6 +827,41 @@ def validate_and_autofix_rewrite_spec(
                         "budget_u": [lo_u, hi_u],
                         "message": f"Slot {sid} exceeds budget ({val_u}u > {hi_u}u * 1.15) for {text_val!r}.",
                     })
+
+        slide_total_u = sum(cjk_units(txt) for txt in slot_resolved_texts.values() if txt.strip())
+        if slide_total_u > 520.0 or over_budget_135_sids:
+            dense_sids = list(over_budget_135_sids)
+            if not dense_sids:
+                longest = sorted(
+                    ((cjk_units(txt), k) for k, txt in slot_resolved_texts.items() if txt.strip()),
+                    reverse=True,
+                )
+                dense_sids = [k for _, k in longest[:3]]
+            warnings.append({
+                "type": "slide_density_high",
+                "slide": slide_no,
+                "total_units": round(slide_total_u, 1),
+                "slot_ids": dense_sids,
+                "message": (
+                    f"Slide {slide_no} has high text density (total={slide_total_u:.1f}u; "
+                    f"tighten slots: {', '.join(dense_sids) or 'none'})."
+                ),
+            })
+            reason_parts: list[str] = []
+            if slide_total_u > 520.0:
+                reason_parts.append(f"整页总字数约 {slide_total_u:.0f}u（超过 520u 阈值）")
+            if over_budget_135_sids:
+                reason_parts.append(f"槽位 {', '.join(over_budget_135_sids)} 超出预算 1.35 倍以上")
+            agent_guidance.append({
+                "type": "slide_density_high",
+                "slide": slide_no,
+                "slot_ids": dense_sids,
+                "total_units": round(slide_total_u, 1),
+                "message": (
+                    f"第 {slide_no} 页文案密度偏高（{'，'.join(reason_parts)}）。"
+                    f"建议优先精简槽位 {', '.join(dense_sids)} 的表述，或通过 swap-slide 拆页/换更宽松的版式。"
+                ),
+            })
 
         # Check char_clusters for partial filling or mid-name truncation
         for cluster in sl_contract.get("char_clusters") or []:
@@ -862,47 +1038,175 @@ def validate_and_autofix_rewrite_spec(
                             "message": f"Slide {slide_no} table {t_key} has empty rows.",
                         })
 
-        # Validate native_diagrams entries and collect displaced pic indices
-        native_displaced_pics: set[int] = set()
-        raw_native_diagrams = sl_spec.get("native_diagrams")
-        if raw_native_diagrams is not None:
-            if not isinstance(raw_native_diagrams, list):
+        if sl_spec.get("native_diagrams") is not None:
+            errors.append({
+                "type": "deprecated_synthetic_diagram",
+                "slide": slide_no,
+                "field": "native_diagrams",
+                "message": (
+                    f"Slide {slide_no} uses deprecated synthetic native_diagrams; "
+                    "use native template slots, template slide selection, or real template-distilled craft_motifs."
+                ),
+            })
+
+        # Validate craft_motifs entries, guard against overlapping active template slots, and collect displaced pics
+        motif_displaced_pics: set[int] = set()
+        raw_craft_motifs = sl_spec.get("craft_motifs")
+        if raw_craft_motifs is not None:
+            if not isinstance(raw_craft_motifs, list):
                 errors.append({
                     "type": "invalid_override",
                     "slide": slide_no,
-                    "field": "native_diagrams",
-                    "message": f"Slide {slide_no} native_diagrams must be a list.",
+                    "field": "craft_motifs",
+                    "message": f"Slide {slide_no} craft_motifs must be a list.",
                 })
             else:
-                for ndi, nd in enumerate(raw_native_diagrams):
-                    if not isinstance(nd, dict) or str(nd.get("kind") or "") not in _VALID_NATIVE_DIAGRAM_KINDS:
+                from ..components.registry import get_component_schema
+
+                raw_sz = c_data.get("slide_size_pt") or [960.0, 540.0]
+                try:
+                    sw_pt = float(raw_sz[0])
+                    sh_pt = float(raw_sz[1])
+                except (TypeError, ValueError, IndexError):
+                    sw_pt, sh_pt = 960.0, 540.0
+
+                active_slot_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+                for sl_c in sl_contract.get("slots") or []:
+                    s_cid = str(sl_c.get("slot_id") or "")
+                    s_cidx = str(sl_c.get("shape_idx")) if sl_c.get("shape_idx") is not None else ""
+                    if s_cid in hide_slots or (s_cidx and s_cidx in hide_slots):
+                        continue
+                    mk = s_cid if s_cid in sl_slots else (s_cidx if s_cidx and s_cidx in sl_slots else None)
+                    if mk is not None:
+                        _, is_dh = _extract_slot_text(sl_slots[mk])
+                        if is_dh:
+                            continue
+                    b_raw = sl_c.get("box_pt")
+                    if isinstance(b_raw, (list, tuple)) and len(b_raw) == 4:
+                        active_slot_boxes.append((s_cid, tuple(float(v) for v in b_raw)))
+
+                active_gf_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+                for ch_m in sl_contract.get("charts") or []:
+                    c_i = _safe_int(ch_m.get("chart_idx"))
+                    if c_i is not None and c_i in hide_charts_set:
+                        continue
+                    b_raw = ch_m.get("box_pt")
+                    if isinstance(b_raw, (list, tuple)) and len(b_raw) == 4:
+                        active_gf_boxes.append((f"chart:{ch_m.get('chart_idx')}", tuple(float(v) for v in b_raw)))
+                for tb_m in sl_contract.get("tables") or []:
+                    t_i = _safe_int(tb_m.get("table_idx"))
+                    if t_i is not None and t_i in hide_tables_set:
+                        continue
+                    b_raw = tb_m.get("box_pt")
+                    if isinstance(b_raw, (list, tuple)) and len(b_raw) == 4:
+                        active_gf_boxes.append((f"table:{tb_m.get('table_idx')}", tuple(float(v) for v in b_raw)))
+
+                for mi, cm in enumerate(raw_craft_motifs):
+                    if not isinstance(cm, dict):
+                        errors.append({
+                            "type": "invalid_craft_motif",
+                            "slide": slide_no,
+                            "field": f"craft_motifs[{mi}]",
+                            "message": f"Slide {slide_no} craft_motifs[{mi}] must be an object.",
+                        })
+                        continue
+                    mid_raw = str(cm.get("motif_id") or cm.get("component_id") or "").strip()
+                    if not mid_raw:
+                        errors.append({
+                            "type": "invalid_craft_motif",
+                            "slide": slide_no,
+                            "field": f"craft_motifs[{mi}].motif_id",
+                            "message": f"Slide {slide_no} craft_motifs[{mi}] is missing motif_id.",
+                        })
+                    else:
+                        try:
+                            m_schema = get_component_schema(mid_raw)
+                            if m_schema.get("category") != "craft_motif":
+                                errors.append({
+                                    "type": "invalid_craft_motif",
+                                    "slide": slide_no,
+                                    "motif_id": mid_raw,
+                                    "field": f"craft_motifs[{mi}].motif_id",
+                                    "message": (
+                                        f"Slide {slide_no} craft_motifs[{mi}] id {mid_raw!r} has category "
+                                        f"{m_schema.get('category')!r}; expected 'craft_motif'."
+                                    ),
+                                })
+                        except ValueError as exc:
+                            errors.append({
+                                "type": "invalid_craft_motif",
+                                "slide": slide_no,
+                                "motif_id": mid_raw,
+                                "field": f"craft_motifs[{mi}].motif_id",
+                                "message": str(exc),
+                            })
+
+                    items_val = cm.get("items")
+                    if (
+                        not isinstance(items_val, list)
+                        or len(items_val) == 0
+                        or not all(isinstance(it, dict) for it in items_val)
+                    ):
+                        errors.append({
+                            "type": "missing_data",
+                            "slide": slide_no,
+                            "field": f"craft_motifs[{mi}].items",
+                            "message": f"Slide {slide_no} craft_motifs[{mi}].items must be a non-empty list of objects.",
+                        })
+
+                    bpt = cm.get("box_pt")
+                    ok_box = isinstance(bpt, (list, tuple)) and len(bpt) == 4
+                    m_box: Optional[tuple[float, float, float, float]] = None
+                    if ok_box:
+                        try:
+                            bx_m, by_m, bw_m, bh_m = (float(x) for x in bpt)
+                            if (
+                                bw_m >= 60.0
+                                and bh_m >= 40.0
+                                and bx_m >= -4.0
+                                and by_m >= -4.0
+                                and (bx_m + bw_m) <= sw_pt + 4.0
+                                and (by_m + bh_m) <= sh_pt + 4.0
+                            ):
+                                m_box = (bx_m, by_m, bw_m, bh_m)
+                            else:
+                                ok_box = False
+                        except (TypeError, ValueError):
+                            ok_box = False
+                    if not ok_box or m_box is None:
                         errors.append({
                             "type": "invalid_override",
                             "slide": slide_no,
-                            "field": f"native_diagrams[{ndi}]",
-                            "message": f"Slide {slide_no} native_diagrams[{ndi}] has invalid kind.",
+                            "field": f"craft_motifs[{mi}].box_pt",
+                            "message": (
+                                f"Slide {slide_no} craft_motifs[{mi}] box_pt must be [x, y, w, h] with "
+                                f"w>=60, h>=40 inside canvas ({sw_pt:.0f}x{sh_pt:.0f}pt)."
+                            ),
                         })
-                        continue
-                    if "box_pt" in nd and nd["box_pt"] is not None:
-                        bpt = nd["box_pt"]
-                        ok_box = isinstance(bpt, (list, tuple)) and len(bpt) == 4
-                        if ok_box:
-                            try:
-                                _, _, bw_nd, bh_nd = (float(x) for x in bpt)
-                                ok_box = bw_nd > 0.0 and bh_nd > 0.0
-                            except (TypeError, ValueError):
-                                ok_box = False
-                        if not ok_box:
-                            errors.append({
-                                "type": "invalid_override",
-                                "slide": slide_no,
-                                "field": f"native_diagrams[{ndi}].box_pt",
-                                "message": f"Slide {slide_no} native_diagrams[{ndi}] has invalid box_pt.",
-                            })
-                    for rpi in nd.get("replace_pic_idxs") or []:
+                    else:
+                        motif_area = max(1.0, m_box[2] * m_box[3])
+                        for target_name, t_box in active_slot_boxes + active_gf_boxes:
+                            inter = _box_intersection_area(m_box, t_box)
+                            if inter <= 0.0:
+                                continue
+                            t_area = max(1.0, t_box[2] * t_box[3])
+                            if (inter / t_area) > 0.12 or (inter / motif_area) > 0.15:
+                                errors.append({
+                                    "type": "motif_overlaps_template_slot",
+                                    "slide": slide_no,
+                                    "field": f"craft_motifs[{mi}].box_pt",
+                                    "target": target_name,
+                                    "overlap_ratio": round(max(inter / t_area, inter / motif_area), 3),
+                                    "message": (
+                                        f"Slide {slide_no} craft_motifs[{mi}] overlaps active template element "
+                                        f"{target_name!r}; move motif to a free picture zone or select a clean slide layout."
+                                    ),
+                                })
+
+                    for rpi in cm.get("replace_pic_idxs") or []:
                         pi_int = _safe_int(rpi)
                         if pi_int is not None:
-                            native_displaced_pics.add(pi_int)
+                            motif_displaced_pics.add(pi_int)
 
         # Check required content_photo & cutout_subject_photo coverage
         hide_pics = {
@@ -920,9 +1224,55 @@ def validate_and_autofix_rewrite_spec(
         for pic in sl_contract.get("replaceable_pics") or []:
             p_idx = int(pic.get("pic_idx", -1))
             p_role = str(pic.get("role") or "")
+            if p_idx >= 0 and p_idx in sl_pics and p_idx not in hide_pics and p_idx not in motif_displaced_pics:
+                pv_chk = sl_pics[p_idx]
+                if isinstance(pv_chk, dict) and not pv_chk.get("hide"):
+                    comp_chk = str(pv_chk.get("component") or "").strip()
+                    bpt_chk = pic.get("box_pt")
+                    if comp_chk and isinstance(bpt_chk, (list, tuple)) and len(bpt_chk) == 4:
+                        pw_c, ph_c = float(bpt_chk[2]), float(bpt_chk[3])
+                        if pw_c > 0.0 and ph_c > 0.0 and ((pw_c * ph_c < 26000.0) or (min(pw_c, ph_c) < 120.0)):
+                            props_chk = pv_chk.get("props") if isinstance(pv_chk.get("props"), dict) else {}
+                            dense_n = max(
+                                (
+                                    len(props_chk[k])
+                                    for k in ("layers", "items", "satellites", "stages", "steps", "kpis", "alerts", "events")
+                                    if isinstance(props_chk.get(k), list)
+                                ),
+                                default=0,
+                            )
+                            if dense_n > 3:
+                                pic_sid = f"pics.{p_idx}"
+                                warnings.append({
+                                    "type": "small_slot_dense_component",
+                                    "slide": slide_no,
+                                    "pic_idx": p_idx,
+                                    "slot_id": pic_sid,
+                                    "size_pt": [round(pw_c, 1), round(ph_c, 1)],
+                                    "area_pt2": round(pw_c * ph_c, 1),
+                                    "component": comp_chk,
+                                    "item_count": dense_n,
+                                    "message": (
+                                        f"Slide {slide_no} picture slot {pic_sid} ({pw_c:.0f}x{ph_c:.0f}pt) is small "
+                                        f"for dense visual_card {comp_chk!r} ({dense_n} items > 3)."
+                                    ),
+                                })
+                                agent_guidance.append({
+                                    "type": "small_slot_dense_component",
+                                    "slide": slide_no,
+                                    "pic_idx": p_idx,
+                                    "slot_id": pic_sid,
+                                    "size_pt": [round(pw_c, 1), round(ph_c, 1)],
+                                    "component": comp_chk,
+                                    "item_count": dense_n,
+                                    "message": (
+                                        f"第 {slide_no} 页图片槽位 {pic_sid}（尺寸 {pw_c:.0f}x{ph_c:.0f}pt，面积 {pw_c * ph_c:.0f}pt2）较小，"
+                                        f"放入包含 {dense_n} 项内容的 {comp_chk} 组件会导致元素拥挤发糊。建议缩减至 3 项以内、换用简洁配图，或用 swap-slide 切换更大主图版式。"
+                                    ),
+                                })
             if p_idx >= 0 and p_role in ("content_photo", "cutout_subject_photo") and not pic.get("has_svg_blip"):
                 required_photos += 1
-                if p_idx in hide_pics or p_idx in native_displaced_pics or p_idx in keep_pics:
+                if p_idx in hide_pics or p_idx in motif_displaced_pics or p_idx in keep_pics:
                     continue
                 if p_idx in sl_pics:
                     pv = sl_pics[p_idx]
@@ -1054,6 +1404,7 @@ def validate_and_autofix_rewrite_spec(
         "valid": len(errors) == 0,
         "errors": errors,
         "warnings": warnings,
+        "agent_guidance": agent_guidance,
         "autofixes": autofixes,
         "autofix_log": autofix_log,
         "stats": {

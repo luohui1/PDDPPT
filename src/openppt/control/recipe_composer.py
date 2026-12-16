@@ -868,6 +868,9 @@ def draft_controllable_recipe(
         "resolved_style": resolved_style,
         "design_world": plan.get("design_world"),
         "project_archetype": plan.get("project_archetype"),
+        "anchor_domain": plan.get("anchor_domain"),
+        "anchor_fit_score": plan.get("anchor_fit_score"),
+        "anchor_fit_note": plan.get("anchor_fit_note"),
         "preserve_native_palette": bool(plan.get("preserve_native_palette", False)),
         "color_policy": "preserve_native" if (style == "auto" and plan.get("preserve_native_palette")) else "auto",
         "anchor_ref": resolved_anchor_ref,
@@ -1235,6 +1238,8 @@ def compose_from_controllable_recipe(
                     with zipfile.ZipFile(str(work_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
                         for k in sorted(z_r):
                             zout.writestr(k, z_r[k])
+            elif hue_stats is None and any(item["source_role"] == "donor" for item in sequence):
+                hue_stats = align_donor_slides_to_anchor_hue(work_p, work_p, sequence)
 
         default_fp = _default_font_profile(eff_mode, resolved_style)
         eff_font_profile = _merge_font_profiles(default_fp, user_font_profile if isinstance(user_font_profile, dict) else None)

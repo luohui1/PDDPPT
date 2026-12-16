@@ -11,12 +11,14 @@ from ..library.loader import load_motif_xml, load_motifs_index
 from ..ooxml.motif_reflow import instantiate_motif_grid, pack_shapes_as_group
 from ..ooxml.package import P
 from ..ooxml.typography import substitute_cjk_or_latin_font
-from ..palettes import get_palette
+from ..palettes import Palette, get_palette
 from .visual_cards import (
     render_arch_blueprint,
     render_metric_spotlight,
     render_ui_dashboard,
+    render_visual_card_png,
     render_workflow_loop,
+    resolve_visual_card_tier,
     sanitize_middle_dots,
     sanitize_props,
 )
@@ -418,170 +420,6 @@ def _chart_3d_catalog() -> list[dict[str, Any]]:
     return out
 
 
-def _native_diagram_catalog() -> list[dict[str, Any]]:
-    base_props = {
-        "title": {"type": "string"},
-        "subtitle": {"type": "string"},
-        "design_world": {
-            "type": "string",
-            "enum": ["cyber_3d", "clean_saas", "warm_consumer", "academic_editorial"],
-        },
-    }
-    return [
-        {
-            "component_id": "native_arch_layers",
-            "category": "native_diagram",
-            "name": "原生可编辑分层架构图 (Native OOXML Architecture Layers)",
-            "description": "100% editable native PowerPoint <p:sp> + <p:cxnSp> layered system architecture diagram (zero PNG rasterization).",
-            "supported_modes": ["flagship_3d", "scientific"],
-            "schema": {
-                "type": "object",
-                "properties": {
-                    **base_props,
-                    "layers": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": {"type": "string"},
-                                "nodes": {"type": "array", "items": {"type": "string"}},
-                            },
-                            "required": ["name", "nodes"],
-                        },
-                    },
-                },
-                "required": ["layers"],
-                "additionalProperties": True,
-            },
-            "example": {
-                "title": "Dify 开源智能体应用平台分层架构",
-                "layers": [
-                    {"name": "交互与编排层", "nodes": ["可视化 Workflow 画布", "Prompt IDE", "对话体验前端"]},
-                    {"name": "模型与工具引擎层", "nodes": ["多模型路由网关", "RAG 混合检索", "MCP 工具沙盒"]},
-                    {"name": "可观测与部署底座", "nodes": ["LLMOps 全链路追踪", "私有化 Docker 部署"]},
-                ],
-            },
-        },
-        {
-            "component_id": "native_process_flow",
-            "category": "native_diagram",
-            "name": "原生可编辑协同流程图 (Native OOXML Process Flow)",
-            "description": "100% editable native PowerPoint multi-stage workflow with directional connectors and stage badges.",
-            "supported_modes": ["flagship_3d", "scientific"],
-            "schema": {
-                "type": "object",
-                "properties": {
-                    **base_props,
-                    "loop_label": {"type": "string"},
-                    "steps": {
-                        "type": "array",
-                        "minItems": 3,
-                        "maxItems": 5,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "index": {"type": "string"},
-                                "title": {"type": "string"},
-                                "detail": {"type": "string"},
-                                "metric": {"type": "string"},
-                            },
-                            "required": ["title", "detail"],
-                        },
-                    },
-                },
-                "required": ["steps"],
-                "additionalProperties": True,
-            },
-            "example": {
-                "title": "多模态结构预测与实验验证工作流",
-                "loop_label": "实验结构回流微调模型参数",
-                "steps": [
-                    {"index": "01", "title": "序列与MSA编码", "detail": "输入蛋白氨基酸与配体拓扑特征"},
-                    {"index": "02", "title": "扩散结构生成", "detail": "Pairformer 表征后迭代去噪采样"},
-                    {"index": "03", "title": "置信度排序", "detail": "结合 pLDDT 与 PAE 筛选最优构象", "metric": "92.4 pLDDT"},
-                ],
-            },
-        },
-        {
-            "component_id": "native_kpi_bento",
-            "category": "native_diagram",
-            "name": "原生可编辑指标 Bento 卡片组 (Native OOXML KPI Bento)",
-            "description": "100% editable native PowerPoint structured KPI grid with metric numbers, deltas, and detail copy.",
-            "supported_modes": ["flagship_3d", "scientific"],
-            "schema": {
-                "type": "object",
-                "properties": {
-                    **base_props,
-                    "items": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 6,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "badge": {"type": "string"},
-                                "metric": {"type": "string"},
-                                "title": {"type": "string"},
-                                "detail": {"type": "string"},
-                            },
-                            "required": ["title", "metric"],
-                        },
-                    },
-                },
-                "required": ["items"],
-                "additionalProperties": True,
-            },
-            "example": {
-                "title": "宠物智能健康项圈核心传感指标",
-                "items": [
-                    {"badge": "01", "metric": "±1 bpm", "title": "毫米波心率精度", "detail": "无感穿透毛发监测静息心率"},
-                    {"badge": "02", "metric": "14 天", "title": "典型工况续航", "detail": "低功耗 BLE + GPS 自适应采样"},
-                    {"badge": "03", "metric": "18 g", "title": "亲肤超轻机身", "detail": "医用级液态硅胶防水IP68"},
-                ],
-            },
-        },
-        {
-            "component_id": "native_versus_matrix",
-            "category": "native_diagram",
-            "name": "原生可编辑双向对照图 (Native OOXML Versus Comparison)",
-            "description": "100% editable native PowerPoint two-column vs-comparison layout with baseline vs proposed rows.",
-            "supported_modes": ["flagship_3d", "scientific"],
-            "schema": {
-                "type": "object",
-                "properties": {
-                    **base_props,
-                    "left_title": {"type": "string"},
-                    "right_title": {"type": "string"},
-                    "rows": {
-                        "type": "array",
-                        "minItems": 2,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "criterion": {"type": "string"},
-                                "left": {"type": "string"},
-                                "right": {"type": "string"},
-                            },
-                        },
-                    },
-                },
-                "required": ["rows"],
-                "additionalProperties": True,
-            },
-            "example": {
-                "title": "传统人工巡检 vs 多模态具身机器人巡检",
-                "left_title": "传统人工巡检",
-                "right_title": "多模态巡检机器人",
-                "rows": [
-                    {"criterion": "覆盖频次", "left": "每周 1 次人工排查", "right": "7x24 小时高频自动巡航"},
-                    {"criterion": "局放识别", "left": "经验听诊易漏检", "right": "声学成像+红外融合 98.4%"},
-                ],
-            },
-        },
-    ]
-
 
 def _motif_schema() -> dict[str, Any]:
     return {
@@ -684,7 +522,7 @@ def _craft_motif_catalog() -> list[dict[str, Any]]:
 
 
 def _build_all_components() -> list[dict[str, Any]]:
-    return _visual_card_catalog() + _chart_3d_catalog() + _native_diagram_catalog() + _craft_motif_catalog()
+    return _visual_card_catalog() + _chart_3d_catalog() + _craft_motif_catalog()
 
 
 def _normalize_category(category: str | None) -> str | None:
@@ -703,10 +541,6 @@ def _normalize_category(category: str | None) -> str | None:
         "charts_2d": "chart_2d",
         "chart": "chart_3d",
         "charts": "chart_3d",
-        "native_diagram": "native_diagram",
-        "native_diagrams": "native_diagram",
-        "diagram": "native_diagram",
-        "diagrams": "native_diagram",
         "craft_motif": "craft_motif",
         "craft_motifs": "craft_motif",
         "motif": "craft_motif",
@@ -719,7 +553,7 @@ def list_components(
     category: str | None = None,
     mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """List registered OpenPPT components across visual cards, 2D/3D charts, native diagrams, and Craft Motifs."""
+    """List registered OpenPPT components across visual cards, 2D/3D charts, and Craft Motifs."""
     norm_cat = _normalize_category(category)
     norm_mode = _normalize_mode(mode) if (mode is not None and str(mode).strip()) else None
 
@@ -769,7 +603,9 @@ def render_visual_component(
     style: str = "neon_blue",
     mode: str = "flagship_3d",
     out_path: Path | str | None = None,
-    size: tuple[int, int] = (1600, 1000),
+    size: tuple[int, int] | None = None,
+    slot_box_pt: tuple[float, float] | None = None,
+    density_tier: str = "auto",
 ) -> bytes:
     """Render a declarative visual card component into crisp 2x-supersampled PNG bytes."""
     cid = str(component_id or "").strip()
@@ -784,7 +620,14 @@ def render_visual_component(
         )
 
     clean_props = sanitize_props(dict(props or {}))
-    png_bytes = renderer(clean_props, style=style, mode=mode, size=size)
+    png_bytes = renderer(
+        clean_props,
+        style=style,
+        mode=mode,
+        size=size,
+        slot_box_pt=slot_box_pt,
+        density_tier=density_tier,
+    )
     if out_path is not None:
         dest = Path(out_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -799,6 +642,7 @@ def instantiate_motif_component(
     box_in: tuple[float, float, float, float] | None = None,
     style: str = "neon_blue",
     mode: str = "flagship_3d",
+    palette: Palette | None = None,
     columns: int | None = None,
     gap_in: float = 0.24,
     font_family: str | None = None,
@@ -816,9 +660,12 @@ def instantiate_motif_component(
             f"Unknown motif_id {motif_id!r}. Valid motif IDs ({len(catalog)}): {valid_motifs}"
         )
 
-    norm_mode = _normalize_mode(mode)
+    norm_mode = _normalize_mode(palette.mode if palette is not None else mode)
     raw_style = (style or "").strip()
-    palette = get_palette(None if (not raw_style or raw_style.lower() == "auto") else raw_style, mode=norm_mode)
+    resolved_palette = palette if palette is not None else get_palette(
+        None if (not raw_style or raw_style.lower() == "auto") else raw_style,
+        mode=norm_mode,
+    )
 
     clean_items = sanitize_props(list(items or []))
     if not clean_items:
@@ -871,7 +718,7 @@ def instantiate_motif_component(
         deepcopy(proto_grp),
         norm_units,
         (viewport[0], viewport[1], viewport[2], viewport[3]),
-        palette,
+        resolved_palette,
         columns=columns,
         gap_in=gap_in,
         font_family=resolved_font,
@@ -899,7 +746,7 @@ def instantiate_motif_component(
         "category": "craft_motif",
         "archetype": meta["archetype"],
         "mode": norm_mode,
-        "style": palette.name,
+        "style": resolved_palette.name,
         "card_count": len(norm_units),
         "native_card_count": meta["card_count"],
         "box_in": [round(v, 4) for v in viewport],

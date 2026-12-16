@@ -239,11 +239,30 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                     },
                     {
                         "name": "openppt_audit",
-                        "description": "Audit a compiled .pptx deck for leaks, contrast, overflow, and OOXML integrity.",
+                        "description": "Audit a compiled .pptx deck for leaks, true local contrast, overflow, overlaps, palette consistency, and OOXML integrity.",
                         "inputSchema": {
                             "type": "object",
-                            "properties": {"pptx_path": {"type": "string"}},
+                            "properties": {
+                                "pptx_path": {"type": "string"},
+                                "palette": {"type": "string"},
+                                "mode": {"type": "string", "enum": ["auto", "scientific", "flagship_3d"]},
+                                "rendered_dir": {"type": "string"},
+                            },
                             "required": ["pptx_path"],
+                        },
+                    },
+                    {
+                        "name": "openppt_render",
+                        "description": "Render .pptx slides to 1920x1080 PNGs plus an automatic overview_grid.png contact sheet.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "pptx_path": {"type": "string"},
+                                "output_dir": {"type": "string"},
+                                "write_overview": {"type": "boolean"},
+                                "risk_slides": {"type": "array", "items": {"type": "integer"}},
+                            },
+                            "required": ["pptx_path", "output_dir"],
                         },
                     },
                     {
@@ -256,6 +275,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                                 "mode": {"type": "string", "enum": ["flagship_3d", "scientific"]},
                                 "style": {"type": "string"},
                                 "scenes": {"type": "array", "items": {"type": "string"}},
+                                "scene_requirements": {"type": "array", "items": {"type": "object"}},
                                 "chapters": {"type": "array", "items": {"type": "string"}},
                                 "output_path": {"type": "string"},
                                 "contract_path": {"type": "string"},
@@ -292,11 +312,11 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                     },
                     {
                         "name": "openppt_component_list",
-                        "description": "List registered visual cards, 2D/3D charts, native editable OOXML diagrams, and Craft Motifs.",
+                        "description": "List registered visual cards, 2D/3D charts, and template-distilled Craft Motifs.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
-                                "category": {"type": "string", "enum": ["visual_card", "chart_3d", "chart_2d", "native_diagram", "craft_motif"]},
+                                "category": {"type": "string", "enum": ["visual_card", "chart_3d", "chart_2d", "craft_motif"]},
                                 "mode": {"type": "string", "enum": ["flagship_3d", "scientific"]},
                             },
                         },
@@ -355,8 +375,29 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             elif name == "openppt_build":
                 _, out = build_deck(args["brief"], out_path=Path(args["output_path"]))
             elif name == "openppt_audit":
+                from .critic.auditor import resolve_deck_audit_palette
+
                 pkg = Package(Path(args["pptx_path"]).read_bytes())
-                _, out = audit_and_repair_package(pkg, get_palette(None), auto_repair=False)
+                pal = resolve_deck_audit_palette(
+                    pkg,
+                    args.get("palette", "auto"),
+                    mode_hint=args.get("mode", "auto"),
+                )
+                _, out = audit_and_repair_package(
+                    pkg,
+                    pal,
+                    auto_repair=False,
+                    rendered_png_dir=args.get("rendered_dir"),
+                )
+            elif name == "openppt_render":
+                from .critic.renderer import render_pptx_to_pngs
+
+                out = render_pptx_to_pngs(
+                    Path(args["pptx_path"]),
+                    Path(args["output_dir"]),
+                    write_overview=bool(args.get("write_overview", True)),
+                    risk_slides=args.get("risk_slides"),
+                )
             elif name == "openppt_assemble":
                 from .assembler import (
                     ALL_RECOLOR_PRESETS,
@@ -379,18 +420,28 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                 mode = args.get("mode", "flagship_3d")
                 style = args.get("style", "auto")
                 scenes = args.get("scenes")
+                scene_reqs = args.get("scene_requirements")
                 chapters = args.get("chapters")
                 out_p = Path(args["output_path"])
                 if mode == "flagship_3d":
-                    plan = plan_flagship_deck(args["topic"], style=style, scenes=scenes)
+                    plan = plan_flagship_deck(args["topic"], style=style, scenes=scenes, scene_requirements=scene_reqs)
                     recipe = materialize_flagship_plan(plan)
                 else:
-                    plan = plan_scientific_deck(args["topic"], palette=style, scenes=scenes)
+                    plan = plan_scientific_deck(args["topic"], palette=style, scenes=scenes, scene_requirements=scene_reqs)
                     recipe = materialize_scientific_plan(plan)
                 compose_pure_ooxml(recipe, out_p)
                 h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=mode)
                 harmonize_assembled_shell(out_p, out_p, h_spec)
-                hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"]) if mode == "flagship_3d" else None
+                hue_stats = (
+                    align_donor_slides_to_anchor_hue(
+                        out_p,
+                        out_p,
+                        recipe["sequence"],
+                        min_hue_diff_deg=14.0 if mode == "flagship_3d" else 35.0,
+                    )
+                    if any(item.get("source_role") == "donor" for item in recipe.get("sequence", []))
+                    else None
+                )
                 resolved_style = plan.get("resolved_style") or style
                 anchor_fam = recipe.get("anchor_color_family") or ""
                 preserve_native = (style == "auto" and bool(plan.get("preserve_native_palette")))
@@ -448,6 +499,9 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                     "out_pptx": str(out_p.resolve()),
                     "contract": str(c_path.resolve()),
                     "anchor_deck": plan["anchor_deck"]["name"],
+                    "anchor_domain": plan.get("anchor_domain"),
+                    "anchor_fit_score": plan.get("anchor_fit_score"),
+                    "anchor_fit_note": plan.get("anchor_fit_note"),
                     "resolved_style": resolved_style,
                     "slide_count": contract["slide_count"],
                 }
