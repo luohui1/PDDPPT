@@ -214,12 +214,17 @@ def test_cli_audit_auto_detects_dark_flagship_stage(tmp_path: Path, capsys) -> N
     assert out_json["contrast_issues"] == []
     assert rc in (0, 2)
 
-    # Even without explicit p:bg solidFill, light text on a flagship_3d deck must resolve to a dark stage
+    # Without explicit p:bg solidFill, a full-bleed dark backdrop shape + light text resolves cleanly to dark stage
+    from pptx.enum.shapes import MSO_SHAPE
+
     no_bg_dark_pptx = tmp_path / "no_bg_dark.pptx"
     prs2 = Presentation()
     prs2.slide_width = Inches(13.333)
     prs2.slide_height = Inches(7.5)
     s2 = prs2.slides.add_slide(prs2.slide_layouts[6])
+    bg_rect = s2.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(7.5))
+    bg_rect.fill.solid()
+    bg_rect.fill.fore_color.rgb = RGBColor(0x06, 0x12, 0x29)
     tb2 = s2.shapes.add_textbox(Inches(1.0), Inches(1.5), Inches(8.0), Inches(1.2))
     r2 = tb2.text_frame.paragraphs[0].add_run()
     r2.text = "暗色霓虹场景测试文本"
@@ -236,6 +241,23 @@ def test_cli_audit_auto_detects_dark_flagship_stage(tmp_path: Path, capsys) -> N
     out_json2 = json.loads(capsys.readouterr().out)
     assert out_json2["contrast_issues"] == []
     assert rc2 in (0, 2)
+
+    # Conversely, white text on an inherited white master bgRef (true white-on-white) is caught
+    white_on_white_pptx = tmp_path / "white_on_white.pptx"
+    prs3 = Presentation()
+    prs3.slide_width = Inches(13.333)
+    prs3.slide_height = Inches(7.5)
+    s3 = prs3.slides.add_slide(prs3.slide_layouts[6])
+    tb3 = s3.shapes.add_textbox(Inches(1.0), Inches(1.5), Inches(8.0), Inches(1.2))
+    r3 = tb3.text_frame.paragraphs[0].add_run()
+    r3.text = "白底白字真实漏检回归"
+    r3.font.size = Pt(24)
+    r3.font.color.rgb = RGBColor(0xF1, 0xF5, 0xF9)
+    prs3.save(white_on_white_pptx)
+
+    cli_main(["audit", str(white_on_white_pptx), "--mode", "auto"])
+    out_json3 = json.loads(capsys.readouterr().out)
+    assert len(out_json3["contrast_issues"]) == 1 and out_json3["contrast_issues"][0]["bg"] == "FFFFFF"
 
 
 def test_cli_assemble_scientific_auto_respects_topic_style(tmp_path: Path) -> None:
