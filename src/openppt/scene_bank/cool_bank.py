@@ -1,0 +1,794 @@
+"""170-deck (3,137-slide / 634-capsule) 3D flagship planner & ModelScope materializer."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any, Sequence
+
+from ..vault.connectors import MSCoolVault
+from ..vault.credentials import get_cache_root
+
+DEFAULT_FLAGSHIP_SCENES = [
+    "cover",
+    "toc",
+    "market_charts",
+    "pain_points",
+    "tech_architecture",
+    "process_workflow",
+    "comparison_table",
+    "china_or_world_map",
+    "business_model",
+    "finance_equity",
+    "timeline_roadmap",
+    "closing",
+]
+
+SCENE_ALIASES: dict[str, str] = {
+    "core_advantages": "tech_architecture",
+    "advantages": "tech_architecture",
+    "product_intro": "tech_architecture",
+    "financial_plan": "finance_equity",
+    "map_deployment": "china_or_world_map",
+    "roadmap": "timeline_roadmap",
+    "architecture": "tech_architecture",
+    "results": "experimental_results",
+}
+
+COMPATIBLE_FAMILIES: dict[str, list[str]] = {
+    "neon_blue": ["neon_blue", "cyan_biotech", "violet_cyber"],
+    "cyan_biotech": ["cyan_biotech", "neon_blue"],
+    "violet_cyber": ["violet_cyber", "neon_blue"],
+    "emerald_cyber": ["emerald_cyber"],
+    "black_gold": ["black_gold"],
+    "crimson_red": ["crimson_red"],
+    "warm_heritage": ["warm_heritage", "black_gold"],
+    "cobalt_light": ["cobalt_light"],
+    "emerald_fresh": ["emerald_fresh"],
+}
+
+SCENE_LABELS_ZH: dict[str, str] = {
+    "cover": "封面主视觉",
+    "toc": "目录导航",
+    "section_divider": "章节过渡",
+    "market_charts": "市场图表分析",
+    "market_overview": "行业背景概览",
+    "pain_points": "行业痛点",
+    "tech_architecture": "核心技术与架构",
+    "process_workflow": "工艺与闭环流程",
+    "experimental_results": "实验验证与数据",
+    "comparison_table": "竞品对比矩阵",
+    "china_or_world_map": "全国/区域地图",
+    "business_model": "商业模式与合作",
+    "finance_equity": "财务预测与融资",
+    "timeline_roadmap": "历程与未来规划",
+    "case_impact": "案例与社会价值",
+    "patents_awards": "专利与研究基础",
+    "team_org": "团队与导师",
+    "closing": "封底致谢/愿景",
+    "general_layout": "通用高精内页",
+    "core_advantages": "核心优势与技术架构",
+    "financial_plan": "财务预测与融资",
+    "map_deployment": "全国/区域部署",
+}
+
+STYLE_LABELS_ZH: dict[str, str] = {
+    "neon_blue": "深蓝霓虹3D赛博",
+    "cyan_biotech": "深青蓝3D生物科技",
+    "violet_cyber": "蓝紫星际3D科幻",
+    "emerald_cyber": "翠绿霓虹3D科技",
+    "black_gold": "黑金熔岩3D重工",
+    "crimson_red": "朱红国赛/红旅",
+    "warm_heritage": "古韵暗金/宣纸非遗",
+    "cobalt_light": "浅色钴蓝科技",
+    "emerald_fresh": "浅色清新绿生态",
+}
+
+STYLE_FONT_PROFILES: dict[str, dict[str, Any]] = {
+    "neon_blue": {
+        "display_ea": "优设标题黑",
+        "display_latin": "优设标题黑",
+        "heading_ea": "HarmonyOS Sans SC Medium",
+        "heading_latin": "HarmonyOS Sans SC Medium",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "HarmonyOS Sans SC",
+        "hero_brush_ea": "演示镇魂行楷",
+        "display_min_pt": 28.0,
+    },
+    "cyan_biotech": {
+        "display_ea": "优设标题黑",
+        "display_latin": "优设标题黑",
+        "heading_ea": "HarmonyOS Sans SC Medium",
+        "heading_latin": "HarmonyOS Sans SC Medium",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "HarmonyOS Sans SC",
+        "hero_brush_ea": "演示镇魂行楷",
+        "display_min_pt": 28.0,
+    },
+    "violet_cyber": {
+        "display_ea": "优设标题黑",
+        "display_latin": "优设标题黑",
+        "heading_ea": "HarmonyOS Sans SC Medium",
+        "heading_latin": "Bahnschrift",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Bahnschrift",
+        "hero_brush_ea": "创客贴金刚体",
+        "display_min_pt": 28.0,
+    },
+    "emerald_cyber": {
+        "display_ea": "优设标题黑",
+        "display_latin": "优设标题黑",
+        "heading_ea": "HarmonyOS Sans SC Medium",
+        "heading_latin": "HarmonyOS Sans SC Medium",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "HarmonyOS Sans SC",
+        "hero_brush_ea": "演示夏行楷",
+        "display_min_pt": 28.0,
+    },
+    "black_gold": {
+        "display_ea": "Noto Serif SC",
+        "display_latin": "Noto Serif SC",
+        "heading_ea": "Noto Serif SC",
+        "heading_latin": "OPPOSans B",
+        "body_bold_ea": "OPPOSans B",
+        "body_ea": "OPPOSans R",
+        "body_latin": "OPPOSans R",
+        "hero_brush_ea": "演示镇魂行楷",
+        "display_min_pt": 24.0,
+    },
+    "crimson_red": {
+        "display_ea": "Source Han Serif SC Heavy",
+        "display_latin": "Noto Serif SC",
+        "heading_ea": "Noto Serif SC",
+        "heading_latin": "HarmonyOS Sans SC Medium",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "HarmonyOS Sans SC",
+        "hero_brush_ea": "演示镇魂行楷",
+        "display_min_pt": 26.0,
+    },
+    "warm_heritage": {
+        "display_ea": "Noto Serif SC",
+        "display_latin": "Georgia",
+        "heading_ea": "Noto Serif SC",
+        "heading_latin": "Georgia",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Georgia",
+        "hero_brush_ea": "演示镇魂行楷",
+        "display_min_pt": 24.0,
+    },
+    "cobalt_light": {
+        "display_ea": "OPPOSans H",
+        "display_latin": "OPPOSans H",
+        "heading_ea": "OPPOSans B",
+        "heading_latin": "OPPOSans B",
+        "body_bold_ea": "OPPOSans M",
+        "body_ea": "OPPOSans R",
+        "body_latin": "OPPOSans R",
+        "hero_brush_ea": "演示夏行楷",
+        "display_min_pt": 28.0,
+    },
+    "emerald_fresh": {
+        "display_ea": "OPPOSans H",
+        "display_latin": "OPPOSans H",
+        "heading_ea": "OPPOSans B",
+        "heading_latin": "OPPOSans B",
+        "body_bold_ea": "OPPOSans M",
+        "body_ea": "OPPOSans R",
+        "body_latin": "OPPOSans R",
+        "hero_brush_ea": "演示夏行楷",
+        "display_min_pt": 28.0,
+    },
+}
+
+_MAP_PALETTE_TO_STYLE = {
+    "neon_blue": "neon_blue",
+    "quantum_cyan": "cyan_biotech",
+    "emerald_cyber": "emerald_cyber",
+    "obsidian_gold": "black_gold",
+    "void_purple": "violet_cyber",
+}
+
+
+def _resolve_ms_root(cache_dir: Path | None) -> Path:
+    if cache_dir is None:
+        return get_cache_root() / "ms_cool"
+    p = Path(cache_dir)
+    if p.name == "ms_cool" or (p / "catalog").is_dir() or (p / "manifest_v12.json").is_file():
+        return p
+    return p / "ms_cool"
+
+
+def load_cool_bank(cache_dir: Path | None = None) -> dict[str, Any]:
+    """Load `cool_slide_bank_v11.json`, syncing from ModelScope vault only if uncached."""
+    root = _resolve_ms_root(cache_dir)
+    bank_p = root / "catalog" / "cool_slide_bank_v11.json"
+    if bank_p.is_file():
+        return json.loads(bank_p.read_text(encoding="utf-8"))
+    return MSCoolVault(cache_dir=root).fetch_bank()
+
+
+def load_cool_manifest(cache_dir: Path | None = None) -> dict[str, Any]:
+    """Load `manifest_v12.json`, syncing from ModelScope vault only if uncached."""
+    root = _resolve_ms_root(cache_dir)
+    man_p = root / "manifest_v12.json"
+    if man_p.is_file():
+        return json.loads(man_p.read_text(encoding="utf-8"))
+    return MSCoolVault(cache_dir=root).fetch_manifest_v12()
+
+
+def infer_flagship_style(topic: str, style_hint: str | None = "auto", prefer_dark: bool = True) -> str:
+    if style_hint and style_hint != "auto":
+        if style_hint in _MAP_PALETTE_TO_STYLE:
+            return _MAP_PALETTE_TO_STYLE[style_hint]
+        if style_hint in STYLE_LABELS_ZH:
+            return style_hint
+    t = topic.lower()
+    if any(k in t for k in ("黑金", "固态电池", "锂电", "油田", "石油", "石化", "冶金", "储能", "能源", "重工", "矿山", "金融")):
+        return "black_gold"
+    if any(k in t for k in ("生物", "基因", "合成生物", "医疗", "医院", "病理", "临床", "制药", "医药", "脑机", "免疫", "蛋白", "细胞", "海洋")):
+        return "cyan_biotech" if prefer_dark else "cobalt_light"
+    if any(k in t for k in ("星空", "航天", "卫星", "量子", "元宇宙", "星际", "agi")):
+        return "violet_cyber"
+    if any(k in t for k in ("绿", "低碳", "双碳", "氢能", "碳中和", "环保", "净水", "隧道", "地下", "生态", "农", "植保", "光伏", "风电")):
+        return "emerald_cyber" if prefer_dark else "emerald_fresh"
+    if any(k in t for k in ("红旅", "红色", "党建", "筑梦", "志愿", "公益", "扶贫", "助残", "急救", "尊严")):
+        return "crimson_red"
+    if any(k in t for k in ("非遗", "古籍", "古建", "文创", "陶瓷", "瓷", "漆器", "茶", "戏曲", "国潮", "汉服", "中药", "本草", "敦煌", "文旅")):
+        return "warm_heritage"
+    return "neon_blue" if prefer_dark else "cobalt_light"
+
+
+def _is_portrait_or_cert_wall(slide: dict[str, Any]) -> bool:
+    if slide.get("scene") == "team_org":
+        return True
+    hdr = str(slide.get("hdr") or "")
+    return any(
+        k in hdr
+        for k in ("张大大", "海外联培", "项目负责人", "指导老师", "荣誉证书", "获奖者", "团队介绍", "核心成员")
+    )
+
+
+def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
+    """Adjust anchor/donor score for vertical-domain fit and keyword overlap with `topic`."""
+    delta = 0.0
+    t = str(topic or "")
+    ident = f"{deck.get('name', '')} {deck.get('rel', '')}"
+    if not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业")):
+        if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保")):
+            delta -= 22.0
+    if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "养老", "康养", "颐康", "中医", "丹参", "本草")):
+        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参")):
+            delta -= 22.0
+
+    corpus = f"{deck.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in deck.get('slides', []))}"
+    kw_pool = (
+        "机器", "具身", "巡检", "抓取", "导航", "双臂", "工业", "智能", "无人",
+        "感知", "视觉", "控制", "通信", "卫星", "芯片", "算力", "激光", "雷达",
+    )
+    hits = sum(1 for kw in kw_pool if kw in t and kw in corpus)
+    delta += min(14.0, hits * 3.5)
+    return delta
+
+
+def _infer_slide_topology(s: dict[str, Any]) -> str:
+    if len(s.get("charts", [])) >= 2:
+        return "dual_chart"
+    if len(s.get("charts", [])) == 1:
+        return "single_chart"
+    if s.get("tables"):
+        return "table_matrix"
+    if "china_or_world_map" in s.get("tags", []):
+        return "map_stage"
+    if s.get("pic", 0) >= 4 and s.get("n_t", 0) <= 16:
+        return "visual_showcase"
+    if s.get("n_t", 0) <= 11:
+        return "compact_focus"
+    if s.get("n_t", 0) >= 18:
+        return "dense_card_grid"
+    return "balanced_cards"
+
+
+def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
+    target_scene = SCENE_ALIASES.get(target_scene, target_scene)
+    if target_scene not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(slide):
+        return 0.0
+    sc = slide.get("scene", "")
+    tags = set(slide.get("tags", []))
+    base = float(slide.get("cool_score", 50.0))
+
+    if target_scene == "cover":
+        return (base + 30.0) if int(slide.get("p", 0)) == 1 else 0.0
+    if target_scene == "closing":
+        return (base + 30.0) if sc == "closing" else 0.0
+    if target_scene == "toc":
+        return (base + 25.0) if sc == "toc" else 0.0
+    if target_scene == "comparison_table":
+        if slide.get("tables"):
+            clean_bonus = 24.0 if any(not tb.get("merged") for tb in slide["tables"]) else 10.0
+            scene_bonus = 18.0 if sc == "comparison_table" else 6.0
+            return base + clean_bonus + scene_bonus
+        return (base + 12.0) if sc == "comparison_table" else 0.0
+    if target_scene == "china_or_world_map":
+        if "china_or_world_map" in tags:
+            return base + 26.0 + (6.0 if slide.get("charts") else 0.0)
+        return 0.0
+    if target_scene == "market_charts":
+        if sc == "market_charts" and slide.get("charts"):
+            return base + 26.0 + min(12.0, len(slide["charts"]) * 4.0)
+        if slide.get("charts") and sc not in ("finance_equity",):
+            return base + 14.0
+        if sc == "market_overview":
+            return base + 6.0
+        return 0.0
+    if target_scene == "finance_equity":
+        if sc == "finance_equity":
+            return base + 25.0 + (12.0 if slide.get("charts") else 0.0)
+        return 0.0
+    if target_scene == "experimental_results":
+        if slide.get("charts"):
+            return base + 22.0 + min(10.0, len(slide["charts"]) * 4.0)
+        if sc in ("case_impact", "patents_awards", "market_charts"):
+            return base + 14.0
+        return 0.0
+    if sc == target_scene:
+        return base + 24.0
+    if target_scene in tags:
+        return base + 15.0
+    if target_scene == "tech_architecture" and sc in ("general_layout", "process_workflow") and slide.get("n_t", 0) >= 8:
+        return base * 0.72
+    if target_scene == "process_workflow" and sc in ("tech_architecture", "timeline_roadmap"):
+        return base * 0.70
+    if target_scene == "pain_points" and sc in ("market_overview", "general_layout") and 6 <= slide.get("n_t", 0) <= 24:
+        return base * 0.68
+    if target_scene == "business_model" and sc in ("case_impact", "general_layout") and slide.get("n_t", 0) >= 6:
+        return base * 0.68
+    if target_scene == "timeline_roadmap" and sc == "process_workflow":
+        return base * 0.65
+    return 0.0
+
+
+def _slide_warnings(s: dict[str, Any]) -> list[str]:
+    w: list[str] = []
+    if s.get("svg_blip", 0) > 0:
+        w.append(f"svgBlip占位图x{s['svg_blip']}(替换图将自动剥离)")
+    if s.get("dup_ov", 0) >= 2:
+        w.append(f"重叠双层文本x{s['dup_ov']}(写入将同步sync_groups)")
+    if any(c.get("static_dlbl", 0) > 0 for c in s.get("charts", [])):
+        w.append("图表含静态dLbl(更新自动清除)")
+    if s.get("sc_big", 0) >= 2:
+        w.append(f"单字艺术大字x{s['sc_big']}(严格1字填1框并保留gradFill)")
+    if s.get("wm"):
+        w.append("含原模板水印词(rewriter自动清洗)")
+    return w
+
+
+def search_flagship_decks(
+    bank: dict[str, Any],
+    style: str | None = None,
+    polarity: str | None = None,
+    min_charts: int = 0,
+    need_table: bool = False,
+    editable_cover: bool = False,
+    query: str | None = None,
+    top_k: int = 12,
+) -> list[dict[str, Any]]:
+    res = []
+    for d in bank.get("decks", []):
+        if style and style != "all" and d.get("color_family") != style:
+            continue
+        if polarity and d.get("polarity") != polarity:
+            continue
+        if d.get("total_charts", 0) < min_charts:
+            continue
+        if need_table and d.get("total_tables", 0) < 1:
+            continue
+        if editable_cover and not d.get("cover_editable"):
+            continue
+        if query and query.lower() not in (d.get("rel", "") + " " + d.get("name", "")).lower():
+            continue
+        res.append(d)
+    res.sort(key=lambda x: (-x.get("deck_cool_score", 0.0), -x.get("unique_scenes", 0), -x.get("total_charts", 0)))
+    return res[:top_k]
+
+
+def search_flagship_slides(
+    bank: dict[str, Any],
+    scene: str,
+    style: str | None = None,
+    polarity: str | None = None,
+    top_k: int = 15,
+) -> list[dict[str, Any]]:
+    compat = set(COMPATIBLE_FAMILIES.get(style, [style])) if style and style != "all" else None
+    hits: list[dict[str, Any]] = []
+    for d in bank.get("decks", []):
+        if compat and d.get("color_family") not in compat:
+            continue
+        if polarity and d.get("polarity") != polarity:
+            continue
+        same_bonus = 10.0 if (style and d.get("color_family") == style) else 0.0
+        for s in d.get("slides", []):
+            aff = _slide_matches_scene(s, scene)
+            if aff <= 0:
+                continue
+            pen = max(0, s.get("svg_blip", 0) - 2) * 3.0
+            hits.append({
+                "score": round(aff + same_bonus - pen, 1),
+                "deck_name": d["name"],
+                "rel": d["rel"],
+                "mb": d["mb"],
+                "size_pt": d["size_pt"],
+                "color_family": d["color_family"],
+                "polarity": d["polarity"],
+                "p": s["p"],
+                "scene": s["scene"],
+                "hdr": s.get("hdr", ""),
+                "n_t": s.get("n_t", 0),
+                "u_sum": s.get("u_sum", 0),
+                "charts": len(s.get("charts", [])),
+                "tables": s.get("tables", []),
+                "svg_blip": s.get("svg_blip", 0),
+                "dup_ov": s.get("dup_ov", 0),
+            })
+    hits.sort(key=lambda x: -x["score"])
+    return hits[:top_k]
+
+
+def plan_flagship_deck(
+    topic: str,
+    *,
+    style: str = "auto",
+    scenes: Sequence[str] | None = None,
+    mode: str = "hybrid",
+    anchor_query: str | None = None,
+    prefer_dark: bool = True,
+    prefer_editable_cover: bool = True,
+    max_donors: int = 3,
+    bank: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Select an Anchor + up to `max_donors` compatible donor decks across 170 3D flagship templates."""
+    bank = bank or load_cool_bank(cache_dir)
+    try:
+        manifest = manifest or load_cool_manifest(cache_dir)
+    except Exception:
+        manifest = {"decks": [], "capsules": []}
+
+    resolved_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
+    raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
+    req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
+    compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
+
+    cap_lookup = {(c.get("orig_rel"), int(c.get("p", 0))): c for c in (manifest.get("capsules") or [])}
+    deck_slim_lookup = {d.get("orig_rel"): d for d in (manifest.get("decks") or [])}
+
+    # Prefer decks whose slimmed volume is reasonable (<= 90MB) and already cached if available
+    ms_root = _resolve_ms_root(cache_dir)
+    candidates: list[tuple[float, int, dict[str, Any]]] = []
+    for d in bank.get("decks", []):
+        if anchor_query:
+            if anchor_query.lower() not in (d.get("rel", "") + " " + d.get("name", "")).lower():
+                continue
+        else:
+            if d.get("color_family") not in compat_fams:
+                continue
+            if prefer_dark and resolved_style not in ("cobalt_light", "emerald_fresh") and d.get("polarity") != "dark":
+                continue
+
+        # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
+        low_rel = (d.get("rel", "") + d.get("name", "")).lower()
+        if not anchor_query and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber"):
+            if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")):
+                continue
+
+        fam_bonus = 18.0 if d.get("color_family") == resolved_style else 0.0
+        cov_bonus = 14.0 if (prefer_editable_cover and d.get("cover_editable")) else 0.0
+        m_info = deck_slim_lookup.get(d.get("rel")) or {}
+        slim_mb = float(m_info.get("slim_mb", d.get("mb", 60.0)))
+        cached_bonus = 8.0 if (m_info.get("vault_path") and (ms_root / m_info["vault_path"]).is_file()) else 0.0
+        size_pen = 10.0 if slim_mb > 95.0 else (4.0 if slim_mb > 70.0 else 0.0)
+
+        deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
+        poison_pen = 0.0
+        if any(p in deck_ident for p in ("04-低碳时代", "D007")):
+            aq_low = (anchor_query or "").lower()
+            if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007")):
+                poison_pen = 18.0
+
+        used: set[int] = set()
+        strong_cov = 0
+        for _, canonical_sc in req_pairs:
+            best_s = None
+            best_a = 0.0
+            for s in d.get("slides", []):
+                if s["p"] in used:
+                    continue
+                a = _slide_matches_scene(s, canonical_sc)
+                if a > best_a:
+                    best_a = a
+                    best_s = s
+            if best_s is not None and best_a >= 72.0:
+                used.add(best_s["p"])
+                strong_cov += 1
+
+        dom_delta = _domain_affinity_delta(topic, d)
+        rank_score = (
+            d.get("deck_cool_score", 0.0) * 0.65
+            + strong_cov * 8.5
+            + fam_bonus
+            + cov_bonus
+            + cached_bonus
+            + dom_delta
+            - size_pen
+            - poison_pen
+        )
+        candidates.append((round(rank_score, 1), strong_cov, d))
+
+    if not candidates:
+        raise ValueError(f"No flagship decks matched style={resolved_style!r}, anchor_query={anchor_query!r}")
+    candidates.sort(key=lambda z: (-z[0], -z[1], -z[2].get("total_charts", 0)))
+    _, _, anchor = candidates[0]
+    anchor_size = tuple(round(x) for x in anchor["size_pt"])
+
+    def _title_stem(nm: str) -> str:
+        s = re.sub(r"\.pptx$", "", nm or "", flags=re.I)
+        s = re.sub(r"^\d+[-_.\s]*", "", s)
+        s = re.sub(r"[-_\s]*fonts?$", "", s, flags=re.I)
+        return s.strip().lower()
+
+    anchor_stem = _title_stem(anchor["name"])
+    used_anchor_p: set[int] = set()
+    plan_slides: list[dict[str, Any]] = []
+    donor_decks_used: dict[str, int] = {}
+    prev_topology: str | None = None
+
+    def _rhythm_delta(cand_slide: dict[str, Any]) -> float:
+        if prev_topology != "dense_card_grid":
+            return 0.0
+        topo = _infer_slide_topology(cand_slide)
+        if topo == "dense_card_grid":
+            return -15.0
+        if topo in ("visual_showcase", "compact_focus", "single_chart"):
+            return 7.0
+        return 0.0
+
+    for idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
+        best_a = 0.0
+        best_adj_a = -1e9
+        best_s = None
+        for s in anchor.get("slides", []):
+            if s["p"] in used_anchor_p:
+                continue
+            a = _slide_matches_scene(s, sc)
+            if a <= 0.0:
+                continue
+            adj_a = a + _rhythm_delta(s)
+            if adj_a > best_adj_a:
+                best_adj_a = adj_a
+                best_a = a
+                best_s = s
+
+        need_donor = (
+            mode == "hybrid"
+            and sc not in ("cover", "closing")
+            and (
+                best_s is None
+                or best_adj_a < 78.0
+                or (sc == "comparison_table" and not best_s.get("tables"))
+                or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
+            )
+        )
+
+        chosen_donor = None
+        if need_donor:
+            donor_cands: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+            for dd in bank.get("decks", []):
+                if dd["id"] == anchor["id"]:
+                    continue
+                if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
+                    continue
+                if dd.get("color_family") not in compat_fams or dd.get("polarity") != anchor.get("polarity"):
+                    continue
+                if tuple(round(x) for x in dd.get("size_pt", [0, 0])) != anchor_size:
+                    continue
+                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
+                    continue
+                reuse_bonus = 10.0 if dd["rel"] in donor_decks_used else 0.0
+                exact_fam_bonus = 12.0 if dd["color_family"] == anchor["color_family"] else 0.0
+                donor_dom = _domain_affinity_delta(topic, dd) * 0.6
+                for ds in dd.get("slides", []):
+                    if sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(ds):
+                        continue
+                    da = _slide_matches_scene(ds, sc)
+                    if da <= 0.0:
+                        continue
+                    da_adj = da + _rhythm_delta(ds)
+                    base_cmp = best_adj_a if best_s is not None else 0.0
+                    if da_adj >= max(80.0, base_cmp + 10.0):
+                        if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
+                            continue
+                        # Bonus when 1-slide atomic capsule is directly fetchable (~1-3 MB instead of full deck!)
+                        has_cap_bonus = 8.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
+                        pen = max(0, ds.get("svg_blip", 0) - 2) * 4.0
+                        donor_cands.append((da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom - pen, da, dd, ds))
+            if donor_cands:
+                donor_cands.sort(key=lambda z: -z[0])
+                _, da_raw, dd_win, ds_win = donor_cands[0]
+                chosen_donor = (da_raw, dd_win, ds_win)
+
+        if chosen_donor is not None:
+            da_raw, dd_win, ds_win = chosen_donor
+            donor_decks_used[dd_win["rel"]] = donor_decks_used.get(dd_win["rel"], 0) + 1
+            cap_hit = cap_lookup.get((dd_win["rel"], int(ds_win["p"])))
+            chosen_topo = _infer_slide_topology(ds_win)
+            prev_topology = chosen_topo
+            plan_slides.append({
+                "out_slide": idx,
+                "target_scene": sc,
+                "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                "topology": chosen_topo,
+                "source_role": "donor",
+                "deck_name": dd_win["name"],
+                "rel": dd_win["rel"],
+                "color_family": dd_win["color_family"],
+                "orig_p": int(ds_win["p"]),
+                "orig_scene": ds_win["scene"],
+                "affinity": round(da_raw, 1),
+                "hdr": ds_win.get("hdr", ""),
+                "n_t": ds_win.get("n_t", 0),
+                "charts": len(ds_win.get("charts", [])),
+                "tables": len(ds_win.get("tables", [])),
+                "capsule_path": cap_hit.get("vault_path") if cap_hit else None,
+                "deck_vault_path": (deck_slim_lookup.get(dd_win["rel"]) or {}).get("vault_path"),
+                "warnings": _slide_warnings(ds_win),
+            })
+        elif best_s is not None:
+            used_anchor_p.add(int(best_s["p"]))
+            chosen_topo = _infer_slide_topology(best_s)
+            prev_topology = chosen_topo
+            plan_slides.append({
+                "out_slide": idx,
+                "target_scene": sc,
+                "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                "topology": chosen_topo,
+                "source_role": "anchor",
+                "deck_name": anchor["name"],
+                "rel": anchor["rel"],
+                "color_family": anchor["color_family"],
+                "orig_p": int(best_s["p"]),
+                "orig_scene": best_s["scene"],
+                "affinity": round(best_a, 1),
+                "hdr": best_s.get("hdr", ""),
+                "n_t": best_s.get("n_t", 0),
+                "charts": len(best_s.get("charts", [])),
+                "tables": len(best_s.get("tables", [])),
+                "capsule_path": None,
+                "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
+                "warnings": _slide_warnings(best_s),
+            })
+        else:
+            rem = [
+                s
+                for s in anchor.get("slides", [])
+                if s["p"] not in used_anchor_p
+                and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
+            ]
+            rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
+            if rem:
+                fb = rem[0]
+                used_anchor_p.add(int(fb["p"]))
+                chosen_topo = _infer_slide_topology(fb)
+                prev_topology = chosen_topo
+                plan_slides.append({
+                    "out_slide": idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                    "topology": chosen_topo,
+                    "source_role": "anchor_adapt",
+                    "deck_name": anchor["name"],
+                    "rel": anchor["rel"],
+                    "color_family": anchor["color_family"],
+                    "orig_p": int(fb["p"]),
+                    "orig_scene": fb["scene"],
+                    "affinity": round(float(fb.get("cool_score", 60.0)), 1),
+                    "hdr": fb.get("hdr", ""),
+                    "n_t": fb.get("n_t", 0),
+                    "charts": len(fb.get("charts", [])),
+                    "tables": len(fb.get("tables", [])),
+                    "capsule_path": None,
+                    "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
+                    "warnings": _slide_warnings(fb),
+                })
+
+    anchor_entry = deck_slim_lookup.get(anchor["rel"]) or {}
+    return {
+        "mode": "flagship_3d",
+        "topic": topic,
+        "resolved_style": resolved_style,
+        "style_zh": STYLE_LABELS_ZH.get(resolved_style, resolved_style),
+        "font_profile": STYLE_FONT_PROFILES.get(resolved_style, STYLE_FONT_PROFILES["neon_blue"]),
+        "anchor_deck": {
+            "name": anchor["name"],
+            "rel": anchor["rel"],
+            "color_family": anchor["color_family"],
+            "vault_path": anchor_entry.get("vault_path"),
+            "size_pt": anchor["size_pt"],
+            "deck_cool_score": anchor["deck_cool_score"],
+            "cover_editable": anchor["cover_editable"],
+        },
+        "slides": plan_slides,
+    }
+
+
+def materialize_flagship_plan(
+    plan: dict[str, Any],
+    *,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Download needed Anchor deck & Donor 1-slide capsules from ModelScope vault and return an assembly recipe."""
+    root = _resolve_ms_root(cache_dir)
+    vault = MSCoolVault(cache_dir=root)
+    anchor_vp = plan["anchor_deck"].get("vault_path")
+    if not anchor_vp:
+        man = load_cool_manifest(root)
+        hit = next((d for d in man.get("decks", []) if d.get("orig_rel") == plan["anchor_deck"]["rel"]), None)
+        if not hit:
+            raise FileNotFoundError(f"Anchor deck missing from ModelScope manifest: {plan['anchor_deck']['rel']}")
+        anchor_vp = hit["vault_path"]
+
+    anchor_local = vault.fetch_file(anchor_vp, timeout=240)
+    seq: list[dict[str, Any]] = []
+    for item in plan["slides"]:
+        role = item.get("source_role", "anchor")
+        if role in ("anchor", "anchor_adapt"):
+            seq.append({
+                "src": str(anchor_local),
+                "slide": int(item["orig_p"]),
+                "orig_p": int(item["orig_p"]),
+                "source_role": role,
+                "target_scene": item["target_scene"],
+                "color_family": item.get("color_family"),
+                "note": f"S{item['out_slide']:02d} {item['target_scene']}",
+            })
+        elif item.get("capsule_path"):
+            cap_local = vault.fetch_file(item["capsule_path"], timeout=120)
+            seq.append({
+                "src": str(cap_local),
+                "slide": 1,
+                "orig_p": int(item["orig_p"]),
+                "source_role": "donor",
+                "target_scene": item["target_scene"],
+                "color_family": item.get("color_family"),
+                "note": f"S{item['out_slide']:02d} {item['target_scene']} ({item['deck_name']} P{item['orig_p']})",
+            })
+        elif item.get("deck_vault_path"):
+            d_local = vault.fetch_file(item["deck_vault_path"], timeout=240)
+            seq.append({
+                "src": str(d_local),
+                "slide": int(item["orig_p"]),
+                "orig_p": int(item["orig_p"]),
+                "source_role": "donor",
+                "target_scene": item["target_scene"],
+                "color_family": item.get("color_family"),
+                "note": f"S{item['out_slide']:02d} {item['target_scene']} ({item['deck_name']} P{item['orig_p']})",
+            })
+        else:
+            raise FileNotFoundError(f"Donor slide missing capsule and deck path: {item}")
+
+    return {
+        "mode": "flagship_3d",
+        "topic": plan["topic"],
+        "resolved_style": plan["resolved_style"],
+        "font_profile": plan["font_profile"],
+        "anchor_pptx": str(anchor_local),
+        "anchor_color_family": plan["anchor_deck"].get("color_family"),
+        "bg_mode": "donor",
+        "strip_timing_audio": True,
+        "sequence": seq,
+    }

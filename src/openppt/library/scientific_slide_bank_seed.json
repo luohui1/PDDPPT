@@ -1,0 +1,6289 @@
+{
+  "version": "scientific_slide_bank_v1",
+  "total_files": 19,
+  "total_decks": 19,
+  "decks": [
+    {
+      "id": "templates/国家自然科学申报PPT/1深蓝色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "name": "1深蓝色系-国家自然科学项目申请答辩结题汇报PPT",
+      "rel": "templates/国家自然科学申报PPT/1深蓝色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "mb": 4.0,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 17,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 104.3,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 7,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 82.1,
+          "hdr": "国家自然科学项目",
+          "n_t": 6,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.0,
+          "hdr": "CONTENTS",
+          "n_t": 10,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "一、个人基本情况",
+          "n_t": 22,
+          "u_sum": 283,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 4,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "一、科研综述",
+          "n_t": 10,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 5,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.0,
+          "hdr": "个人基本情况",
+          "n_t": 10,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "0.25",
+          "n_t": 14,
+          "u_sum": 229,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "0.25",
+          "n_t": 14,
+          "u_sum": 255,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.5,
+          "hdr": "0.25",
+          "n_t": 13,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 9,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "0.25",
+          "n_t": 13,
+          "u_sum": 273,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.1,
+          "hdr": "0.25",
+          "n_t": 9,
+          "u_sum": 238,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 99.5,
+          "hdr": "0.25",
+          "n_t": 13,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 12,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 88.4,
+          "hdr": "二、学术影响",
+          "n_t": 9,
+          "u_sum": 234,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 13,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.0,
+          "hdr": "个人基本情况",
+          "n_t": 10,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 14,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.1,
+          "hdr": "三、拟开展的研究工作",
+          "n_t": 10,
+          "u_sum": 270,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 15,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.0,
+          "hdr": "个人基本情况",
+          "n_t": 10,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "四、科研保障平台",
+          "n_t": 25,
+          "u_sum": 290,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 82.1,
+          "hdr": "感谢各位领导专家",
+          "n_t": 6,
+          "u_sum": 59,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/国家自然科学申报PPT/2亮蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "name": "2亮蓝白色系-国家自然科学项目申请答辩结题汇报PPT",
+      "rel": "templates/国家自然科学申报PPT/2亮蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "mb": 8.22,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 17,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 106.2,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 1,
+      "unique_scenes": 6,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "示范高校",
+          "n_t": 10,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 83.9,
+          "hdr": "立项背景和研究思路",
+          "n_t": 7,
+          "u_sum": 40,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "01  国家重大需求",
+          "n_t": 11,
+          "u_sum": 138,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 4,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "01  国家重大需求",
+          "n_t": 14,
+          "u_sum": 244,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 5,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "01  卡脖子问题",
+          "n_t": 8,
+          "u_sum": 142,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "01  忆组类脑类器件研究热点",
+          "n_t": 13,
+          "u_sum": 195,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "01  忆组类脑类器件研究热点",
+          "n_t": 15,
+          "u_sum": 224,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 81.8,
+          "hdr": "立项背景和研究思路",
+          "n_t": 7,
+          "u_sum": 40,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 9,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.0,
+          "hdr": "02  主要创新点",
+          "n_t": 10,
+          "u_sum": 125,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 10,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table",
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "02  ANN/SNN",
+          "n_t": 11,
+          "u_sum": 123,
+          "charts": 0,
+          "tables": 1,
+          "pics": 3
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.1,
+          "hdr": "02  忆阻器件的非线性和可塑性",
+          "n_t": 12,
+          "u_sum": 258,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "02  全忆阻神经网络的构建",
+          "n_t": 19,
+          "u_sum": 197,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 13,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "02  可校准感知神经元的应用",
+          "n_t": 16,
+          "u_sum": 203,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 14,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 74.8,
+          "hdr": "02  研究国际应用成果",
+          "n_t": 5,
+          "u_sum": 173,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 15,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 81.8,
+          "hdr": "立项背景和研究思路",
+          "n_t": 7,
+          "u_sum": 40,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 16,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "03  应用推广和经济社会效益",
+          "n_t": 21,
+          "u_sum": 226,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 17,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "示范高校",
+          "n_t": 10,
+          "u_sum": 103,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/国家自然科学申报PPT/3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "name": "3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT",
+      "rel": "templates/国家自然科学申报PPT/3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "mb": 4.22,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 19,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 113.7,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 2,
+      "unique_scenes": 9,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.5,
+          "hdr": "梯形异质结光催化材料的应用及机理研究",
+          "n_t": 15,
+          "u_sum": 151,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "国家需求",
+          "n_t": 14,
+          "u_sum": 181,
+          "charts": 0,
+          "tables": 0,
+          "pics": 8
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "拟解决的问题",
+          "n_t": 14,
+          "u_sum": 241,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 5,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 6,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "研究思路和技术路线",
+          "n_t": 19,
+          "u_sum": 266,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 7,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table",
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "项目创新",
+          "n_t": 14,
+          "u_sum": 138,
+          "charts": 0,
+          "tables": 1,
+          "pics": 3
+        },
+        {
+          "p": 8,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 9,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 88.0,
+          "hdr": "项目研究团队",
+          "n_t": 10,
+          "u_sum": 180,
+          "charts": 0,
+          "tables": 0,
+          "pics": 8
+        },
+        {
+          "p": 10,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "项目主持人及其骨干",
+          "n_t": 17,
+          "u_sum": 151,
+          "charts": 0,
+          "tables": 0,
+          "pics": 9
+        },
+        {
+          "p": 11,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 89.1,
+          "hdr": "项目团队获得科技项目、论文、专利",
+          "n_t": 9,
+          "u_sum": 344,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 12,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 72.0,
+          "hdr": "项目团队主要研究成果",
+          "n_t": 5,
+          "u_sum": 120,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 13,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 14,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 90.5,
+          "hdr": "项目考核指标",
+          "n_t": 10,
+          "u_sum": 311,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 15,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 16,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 80.4,
+          "hdr": "01",
+          "n_t": 3,
+          "u_sum": 38,
+          "charts": 0,
+          "tables": 1,
+          "pics": 1
+        },
+        {
+          "p": 17,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 98.1,
+          "hdr": "项目基本情况",
+          "n_t": 12,
+          "u_sum": 54,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 18,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 96.8,
+          "hdr": "项目风险分析",
+          "n_t": 11,
+          "u_sum": 238,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 19,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.5,
+          "hdr": "梯形异质结光催化材料的应用及机理研究",
+          "n_t": 15,
+          "u_sum": 147,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/国家自然科学申报PPT/6红色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "name": "6红色系-国家自然科学项目申请答辩结题汇报PPT",
+      "rel": "templates/国家自然科学申报PPT/6红色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+      "mb": 12.83,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 19,
+      "color_family": "crimson_award",
+      "deck_cool_score": 113.4,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 1,
+      "unique_scenes": 10,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "“干细胞研究与器官修复”重点专项 2025 年度项目汇报",
+          "n_t": 14,
+          "u_sum": 161,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "CONTENTS",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 3,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 95.4,
+          "hdr": "一、立项依据与研究现状",
+          "n_t": 11,
+          "u_sum": 265,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 4,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、立项依据与研究现状",
+          "n_t": 16,
+          "u_sum": 422,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "一、立项依据与研究现状",
+          "n_t": 19,
+          "u_sum": 283,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 6,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "项目背景与研究内容",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 7,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、课题分解与研究内容",
+          "n_t": 17,
+          "u_sum": 335,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、课题分解与研究内容",
+          "n_t": 28,
+          "u_sum": 431,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "CONTENTS",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "timeline_roadmap",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、课题分解与进度安排",
+          "n_t": 16,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 11,
+          "scene": "timeline_roadmap",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、课题分解与进度安排",
+          "n_t": 17,
+          "u_sum": 294,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 12,
+          "scene": "timeline_roadmap",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 97.5,
+          "hdr": "三、课题分解与进度安排",
+          "n_t": 10,
+          "u_sum": 304,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 13,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "项目背景与研究内容",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 14,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "代表项目",
+          "n_t": 19,
+          "u_sum": 243,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 15,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "四、课题负责人",
+          "n_t": 18,
+          "u_sum": 222,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.8,
+          "hdr": "四、依托平台",
+          "n_t": 13,
+          "u_sum": 165,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 17,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "项目背景与研究内容",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 18,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 48.2,
+          "hdr": "四、预期成果与风险分析",
+          "n_t": 2,
+          "u_sum": 25,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "“肝细胞研究与器官修复”重点专项 2022 年度项目汇报",
+          "n_t": 14,
+          "u_sum": 151,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        }
+      ]
+    },
+    {
+      "id": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(紫）.pptx",
+      "name": "高性能全固态锂电池(紫）",
+      "rel": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(紫）.pptx",
+      "mb": 12.98,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 18,
+      "color_family": "academic_purple",
+      "deck_cool_score": 107.1,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "广东省科学技术奖",
+          "n_t": 10,
+          "u_sum": 119,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.1,
+          "hdr": "1.1项目背景与研究现状",
+          "n_t": 10,
+          "u_sum": 207,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 90.8,
+          "hdr": "1.2立项依据与研究现状",
+          "n_t": 10,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.5,
+          "hdr": "2.1固态聚合物电解质体系",
+          "n_t": 7,
+          "u_sum": 172,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "2.2研究热点",
+          "n_t": 14,
+          "u_sum": 262,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 8,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 9,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "3.1用后热处理的方法去除电极中的粘结剂",
+          "n_t": 12,
+          "u_sum": 295,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "3.2保持固态电解质的固有离子导电性",
+          "n_t": 8,
+          "u_sum": 188,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 86.3,
+          "hdr": "3.3导电剂的影响",
+          "n_t": 8,
+          "u_sum": 163,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 12,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.1,
+          "hdr": "4.1项目负责人",
+          "n_t": 13,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 10
+        },
+        {
+          "p": 14,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "4.2研究国际应用成果",
+          "n_t": 10,
+          "u_sum": 149,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 15,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.6,
+          "hdr": "5.1研究预期成果",
+          "n_t": 6,
+          "u_sum": 115,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 17,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "5.2风险预测",
+          "n_t": 14,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "感谢各位领导专家敬请批评指正！",
+          "n_t": 9,
+          "u_sum": 107,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(红）.pptx",
+      "name": "高性能全固态锂电池(红）",
+      "rel": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(红）.pptx",
+      "mb": 12.98,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 18,
+      "color_family": "crimson_award",
+      "deck_cool_score": 107.1,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "广东省科学技术奖",
+          "n_t": 10,
+          "u_sum": 119,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.1,
+          "hdr": "1.1项目背景与研究现状",
+          "n_t": 10,
+          "u_sum": 207,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 90.8,
+          "hdr": "1.2立项依据与研究现状",
+          "n_t": 10,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.5,
+          "hdr": "2.1固态聚合物电解质体系",
+          "n_t": 7,
+          "u_sum": 172,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "2.2研究热点",
+          "n_t": 14,
+          "u_sum": 262,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 8,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 9,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "3.1用后热处理的方法去除电极中的粘结剂",
+          "n_t": 12,
+          "u_sum": 295,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "3.2保持固态电解质的固有离子导电性",
+          "n_t": 8,
+          "u_sum": 188,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 86.3,
+          "hdr": "3.3导电剂的影响",
+          "n_t": 8,
+          "u_sum": 163,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 12,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.1,
+          "hdr": "4.1项目负责人",
+          "n_t": 13,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 10
+        },
+        {
+          "p": 14,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "4.2研究国际应用成果",
+          "n_t": 10,
+          "u_sum": 149,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 15,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.6,
+          "hdr": "5.1研究预期成果",
+          "n_t": 6,
+          "u_sum": 115,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 17,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "5.2风险预测",
+          "n_t": 14,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "感谢各位领导专家敬请批评指正！",
+          "n_t": 9,
+          "u_sum": 107,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(蓝）.pptx",
+      "name": "高性能全固态锂电池(蓝）",
+      "rel": "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(蓝）.pptx",
+      "mb": 12.98,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 18,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 107.1,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "广东省科学技术奖",
+          "n_t": 10,
+          "u_sum": 119,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.1,
+          "hdr": "1.1项目背景与研究现状",
+          "n_t": 10,
+          "u_sum": 207,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 90.8,
+          "hdr": "1.2立项依据与研究现状",
+          "n_t": 10,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.5,
+          "hdr": "2.1固态聚合物电解质体系",
+          "n_t": 7,
+          "u_sum": 172,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "2.2研究热点",
+          "n_t": 14,
+          "u_sum": 262,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 8,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 9,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "3.1用后热处理的方法去除电极中的粘结剂",
+          "n_t": 12,
+          "u_sum": 295,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "3.2保持固态电解质的固有离子导电性",
+          "n_t": 8,
+          "u_sum": 188,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 86.3,
+          "hdr": "3.3导电剂的影响",
+          "n_t": 8,
+          "u_sum": 163,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 12,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.1,
+          "hdr": "4.1项目负责人",
+          "n_t": 13,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 10
+        },
+        {
+          "p": 14,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.8,
+          "hdr": "4.2研究国际应用成果",
+          "n_t": 10,
+          "u_sum": 149,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 15,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "项目背景与研究内容",
+          "n_t": 11,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.6,
+          "hdr": "5.1研究预期成果",
+          "n_t": 6,
+          "u_sum": 115,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 17,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "5.2风险预测",
+          "n_t": 14,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "感谢各位领导专家敬请批评指正！",
+          "n_t": 9,
+          "u_sum": 107,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        }
+      ]
+    },
+    {
+      "id": "templates/文献汇报ppt1/B-201绿色左侧导航栏组会文献汇报 PPT 模板.pptx",
+      "name": "B-201绿色左侧导航栏组会文献汇报 PPT 模板",
+      "rel": "templates/文献汇报ppt1/B-201绿色左侧导航栏组会文献汇报 PPT 模板.pptx",
+      "mb": 3.32,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 29,
+      "color_family": "teal_lab",
+      "deck_cool_score": 95.9,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 6,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 77.0,
+          "hdr": "Human hematopoietic stem cell vulner",
+          "n_t": 5,
+          "u_sum": 106,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [],
+          "cool_score": 86.0,
+          "hdr": "目录",
+          "n_t": 14,
+          "u_sum": 42,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.8,
+          "hdr": "1 基本信息",
+          "n_t": 12,
+          "u_sum": 135,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 91.2,
+          "hdr": "造血干细胞",
+          "n_t": 11,
+          "u_sum": 257,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 89.8,
+          "hdr": "2.1研究背景",
+          "n_t": 11,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 6,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "3 研究思路",
+          "n_t": 16,
+          "u_sum": 303,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 189,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 8,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 305,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 9,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 203,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 147,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 208,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 12,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.9,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 135,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 191,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 14,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 171,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 15,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 306,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 16,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 136,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 17,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 115,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 18,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 167,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 19,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果5：抑制铁死亡可恢复由MYSM1缺失导致的HSC丢失",
+          "n_t": 8,
+          "u_sum": 199,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 20,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果5：抑制铁死亡可恢复由MYSM1缺失导致的HSC丢失",
+          "n_t": 8,
+          "u_sum": 304,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 21,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.2,
+          "hdr": "4 研究结果6：MYSM1缺失的HSCs由于保护因子的翻译下调而诱发铁死",
+          "n_t": 10,
+          "u_sum": 357,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 22,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果6：MYSM1缺失的HSCs由于保护因子的翻译下调而诱发铁死",
+          "n_t": 9,
+          "u_sum": 239,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 23,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 8,
+          "u_sum": 243,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 24,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 11,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 25,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 8,
+          "u_sum": 155,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 26,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "5.1 结论",
+          "n_t": 8,
+          "u_sum": 313,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 27,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "5.2 不足之处",
+          "n_t": 19,
+          "u_sum": 190,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 28,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 92.9,
+          "hdr": "6 创新与启发",
+          "n_t": 11,
+          "u_sum": 191,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 74.2,
+          "hdr": "汇报人：XXX",
+          "n_t": 3,
+          "u_sum": 38,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/文献汇报ppt1/B-201蓝色左侧导航栏组会文献汇报 PPT 模板.pptx",
+      "name": "B-201蓝色左侧导航栏组会文献汇报 PPT 模板",
+      "rel": "templates/文献汇报ppt1/B-201蓝色左侧导航栏组会文献汇报 PPT 模板.pptx",
+      "mb": 3.22,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 29,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 95.9,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 6,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 77.0,
+          "hdr": "Human hematopoietic stem cell vulner",
+          "n_t": 5,
+          "u_sum": 106,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [],
+          "cool_score": 86.0,
+          "hdr": "目录",
+          "n_t": 14,
+          "u_sum": 42,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.8,
+          "hdr": "1 基本信息",
+          "n_t": 12,
+          "u_sum": 135,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 91.2,
+          "hdr": "造血干细胞",
+          "n_t": 11,
+          "u_sum": 257,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 89.8,
+          "hdr": "2.1研究背景",
+          "n_t": 11,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 6,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "3 研究思路",
+          "n_t": 16,
+          "u_sum": 303,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 189,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 8,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 305,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 9,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果1：MYSM1缺失损害人类HSC功能",
+          "n_t": 9,
+          "u_sum": 203,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 147,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 11,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 208,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 12,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.9,
+          "hdr": "4 研究结果2：MYSM1缺失导致HSCs蛋白质合成率降低",
+          "n_t": 8,
+          "u_sum": 135,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 191,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 14,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 171,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 15,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果3： MYSM1缺乏情况下HSC的功能受损与铁代谢相关",
+          "n_t": 8,
+          "u_sum": 306,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 16,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 136,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 17,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 115,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 18,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果4： MYSM1缺乏情况下HSCs的丢失由铁死亡所致",
+          "n_t": 8,
+          "u_sum": 167,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 19,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果5：抑制铁死亡可恢复由MYSM1缺失导致的HSC丢失",
+          "n_t": 8,
+          "u_sum": 199,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 20,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果5：抑制铁死亡可恢复由MYSM1缺失导致的HSC丢失",
+          "n_t": 8,
+          "u_sum": 304,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 21,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.2,
+          "hdr": "4 研究结果6：MYSM1缺失的HSCs由于保护因子的翻译下调而诱发铁死",
+          "n_t": 10,
+          "u_sum": 357,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 22,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "4 研究结果6：MYSM1缺失的HSCs由于保护因子的翻译下调而诱发铁死",
+          "n_t": 9,
+          "u_sum": 239,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 23,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 8,
+          "u_sum": 243,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 24,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 11,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 25,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "4 研究结果7：健康HSCs由于低蛋白合成水平而选择性地易受铁死亡影响",
+          "n_t": 8,
+          "u_sum": 155,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 26,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 84.2,
+          "hdr": "5.1 结论",
+          "n_t": 8,
+          "u_sum": 313,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 27,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "5.2 不足之处",
+          "n_t": 19,
+          "u_sum": 190,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 28,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 92.9,
+          "hdr": "6 创新与启发",
+          "n_t": 11,
+          "u_sum": 191,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 74.2,
+          "hdr": "汇报人：XXX",
+          "n_t": 3,
+          "u_sum": 38,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -橙色.pptx",
+      "name": "基于原子力显微镜 -橙色",
+      "rel": "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -橙色.pptx",
+      "mb": 7.63,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 18,
+      "color_family": "warm_academic",
+      "deck_cool_score": 101.4,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 1,
+      "unique_scenes": 6,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 67.8,
+          "hdr": "基于原子力显微镜的三维表面多参数检测技术",
+          "n_t": 4,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 2,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景",
+          "n_t": 13,
+          "u_sum": 194,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 99.4,
+          "hdr": "一、研究背景",
+          "n_t": 11,
+          "u_sum": 180,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 91.9,
+          "hdr": "一、研究背景",
+          "n_t": 10,
+          "u_sum": 271,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 9,
+          "u_sum": 275,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 8,
+          "u_sum": 307,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 7,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 51.7,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 3,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.1,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 12,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 9,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.1,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 8,
+          "u_sum": 201,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 85.6,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 6,
+          "u_sum": 172,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 11,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 97.5,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 11,
+          "u_sum": 262,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 12,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 87.7,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 7,
+          "u_sum": 166,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 13,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.7,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 7,
+          "u_sum": 139,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 14,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.1,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 9,
+          "u_sum": 185,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 15,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 13,
+          "u_sum": 170,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 12,
+          "u_sum": 357,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 17,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 17,
+          "u_sum": 215,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 94.7,
+          "hdr": "三、研究结果",
+          "n_t": 11,
+          "u_sum": 487,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        }
+      ]
+    },
+    {
+      "id": "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -浅蓝色.pptx",
+      "name": "基于原子力显微镜 -浅蓝色",
+      "rel": "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -浅蓝色.pptx",
+      "mb": 7.63,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 18,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 101.4,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 1,
+      "unique_scenes": 6,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 67.8,
+          "hdr": "基于原子力显微镜的三维表面多参数检测技术",
+          "n_t": 4,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 2,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景",
+          "n_t": 13,
+          "u_sum": 194,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 99.4,
+          "hdr": "一、研究背景",
+          "n_t": 11,
+          "u_sum": 180,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 91.9,
+          "hdr": "一、研究背景",
+          "n_t": 10,
+          "u_sum": 271,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 9,
+          "u_sum": 275,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 6,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 92.6,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 8,
+          "u_sum": 307,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 7,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 51.7,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 3,
+          "u_sum": 41,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.1,
+          "hdr": "二、研究内容——典型的扫描探针显微镜技术",
+          "n_t": 12,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 9,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.1,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 8,
+          "u_sum": 201,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 85.6,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 6,
+          "u_sum": 172,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 11,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 97.5,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 11,
+          "u_sum": 262,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 12,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 87.7,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 7,
+          "u_sum": 166,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 13,
+          "scene": "experimental_results",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.7,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 7,
+          "u_sum": 139,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 14,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 89.1,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 9,
+          "u_sum": 185,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 15,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 13,
+          "u_sum": 170,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 12,
+          "u_sum": 357,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 17,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容——倾斜式AFM三维表面形貌测量方法",
+          "n_t": 17,
+          "u_sum": 215,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 94.7,
+          "hdr": "三、研究结果",
+          "n_t": 11,
+          "u_sum": 487,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        }
+      ]
+    },
+    {
+      "id": "templates/自然科学基金科研申报PPT/【蓝粉】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
+      "name": "【蓝粉】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+      "rel": "templates/自然科学基金科研申报PPT/【蓝粉】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
+      "mb": 2.41,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 37,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 111.1,
+      "cover_editable": true,
+      "total_charts": 1,
+      "total_tables": 2,
+      "unique_scenes": 10,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 68.1,
+          "hdr": "国家自然科学基金科研申请汇报答辩PPT模板",
+          "n_t": 5,
+          "u_sum": 66,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "研究背景与科学意义",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究背景与科学意义",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 99.4,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 11,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 21,
+          "u_sum": 289,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 18,
+          "u_sum": 352,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 10,
+          "u_sum": 259,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 8,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 13,
+          "u_sum": 321,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 12,
+          "u_sum": 206,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究内容、目标及拟解决关键科学问题",
+          "n_t": 3,
+          "u_sum": 37,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 12,
+          "u_sum": 285,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 12,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 15,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 95.2,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 8,
+          "u_sum": 190,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 14,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 87.8,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 7,
+          "u_sum": 321,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.6,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 9,
+          "u_sum": 241,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 86.3,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 6,
+          "u_sum": 236,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 17,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究方案与可行性",
+          "n_t": 3,
+          "u_sum": 28,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 17,
+          "u_sum": 204,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 19,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 13,
+          "u_sum": 236,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 20,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 9,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 21,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 89.2,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 8,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 14,
+          "u_sum": 100,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 23,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 92.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 10,
+          "u_sum": 250,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 24,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.6,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 9,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 18
+        },
+        {
+          "p": 25,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.7,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 7,
+          "u_sum": 218,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 26,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究基础与工作条件",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 91.2,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 9,
+          "u_sum": 417,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 28,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 11,
+          "u_sum": 179,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 29,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.5,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 7,
+          "u_sum": 165,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 30,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 89.2,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 8,
+          "u_sum": 288,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 31,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究计划与预期成果",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 32,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 90.5,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 5,
+          "u_sum": 36,
+          "charts": 0,
+          "tables": 2,
+          "pics": 0
+        },
+        {
+          "p": 33,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 28,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 12
+        },
+        {
+          "p": 34,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 10,
+          "u_sum": 365,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 35,
+          "scene": "market_charts",
+          "tags": [
+            "has_chart",
+            "market_charts"
+          ],
+          "cool_score": 100.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 10,
+          "u_sum": 195,
+          "charts": 1,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 36,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 13,
+          "u_sum": 351,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 37,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 68.1,
+          "hdr": "谢谢观看请专家批评指正！",
+          "n_t": 5,
+          "u_sum": 57,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/自然科学基金科研申报PPT/【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
+      "name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+      "rel": "templates/自然科学基金科研申报PPT/【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
+      "mb": 2.41,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 37,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 111.1,
+      "cover_editable": true,
+      "total_charts": 1,
+      "total_tables": 2,
+      "unique_scenes": 10,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 68.1,
+          "hdr": "国家自然科学基金科研申请答辩PPT模板",
+          "n_t": 5,
+          "u_sum": 64,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "研究背景与科学意义",
+          "n_t": 12,
+          "u_sum": 67,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究背景与科学意义",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 99.4,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 11,
+          "u_sum": 223,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 5,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 21,
+          "u_sum": 289,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 18,
+          "u_sum": 352,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 98.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 10,
+          "u_sum": 259,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 8,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 13,
+          "u_sum": 321,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "一、研究背景与科学意义",
+          "n_t": 12,
+          "u_sum": 206,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 10,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究内容、目标及拟解决关键科学问题",
+          "n_t": 3,
+          "u_sum": 37,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 12,
+          "u_sum": 285,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 12,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 15,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 95.2,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 8,
+          "u_sum": 190,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 14,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 87.8,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 7,
+          "u_sum": 321,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.6,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 9,
+          "u_sum": 241,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 16,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 86.3,
+          "hdr": "二、研究内容、目标及拟解决关键科学问题",
+          "n_t": 6,
+          "u_sum": 236,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 17,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究方案与可行性",
+          "n_t": 3,
+          "u_sum": 28,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 17,
+          "u_sum": 204,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 19,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 13,
+          "u_sum": 236,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 20,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.7,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 9,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 21,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 89.2,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 8,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 14,
+          "u_sum": 100,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 23,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 92.0,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 10,
+          "u_sum": 250,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 24,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.6,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 9,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 18
+        },
+        {
+          "p": 25,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.7,
+          "hdr": "三、研究方案与可行性",
+          "n_t": 7,
+          "u_sum": 218,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 26,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究基础与工作条件",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 91.2,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 9,
+          "u_sum": 417,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 28,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 99.4,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 11,
+          "u_sum": 179,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 29,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 90.5,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 7,
+          "u_sum": 165,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 30,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 89.2,
+          "hdr": "四、研究基础与工作条件",
+          "n_t": 8,
+          "u_sum": 288,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 31,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究计划与预期成果",
+          "n_t": 3,
+          "u_sum": 29,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 32,
+          "scene": "comparison_table",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 90.5,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 5,
+          "u_sum": 36,
+          "charts": 0,
+          "tables": 2,
+          "pics": 0
+        },
+        {
+          "p": 33,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 28,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 12
+        },
+        {
+          "p": 34,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 10,
+          "u_sum": 365,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 35,
+          "scene": "market_charts",
+          "tags": [
+            "has_chart",
+            "market_charts"
+          ],
+          "cool_score": 100.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 10,
+          "u_sum": 195,
+          "charts": 1,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 36,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "五、研究计划与预期成果",
+          "n_t": 13,
+          "u_sum": 351,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 37,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 68.1,
+          "hdr": "谢谢观看请专家批评指正！",
+          "n_t": 5,
+          "u_sum": 57,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术动态PPT-37套/学术答辩-08.pptx",
+      "name": "学术答辩-08",
+      "rel": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术动态PPT-37套/学术答辩-08.pptx",
+      "mb": 1.17,
+      "size_pt": [
+        959.9,
+        540.0
+      ],
+      "n_slides": 31,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 90.3,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 7,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 70.9,
+          "hdr": "XX学院XX系  XX级XX班",
+          "n_t": 4,
+          "u_sum": 61,
+          "charts": 0,
+          "tables": 0,
+          "pics": 8
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.3,
+          "hdr": "目录",
+          "n_t": 8,
+          "u_sum": 43,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 76.9,
+          "hdr": "绪论",
+          "n_t": 6,
+          "u_sum": 35,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 4,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 64.6,
+          "hdr": "选题背景",
+          "n_t": 5,
+          "u_sum": 298,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 79.6,
+          "hdr": "研究意义",
+          "n_t": 8,
+          "u_sum": 260,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "国外研究综述",
+          "n_t": 16,
+          "u_sum": 181,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 87.3,
+          "hdr": "国内研究综述",
+          "n_t": 11,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.4,
+          "hdr": "国内研究综述",
+          "n_t": 6,
+          "u_sum": 147,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "理论基础与文献综述",
+          "n_t": 17,
+          "u_sum": 126,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 87.3,
+          "hdr": "主要贡献与创新",
+          "n_t": 11,
+          "u_sum": 222,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 71.3,
+          "hdr": "研究思路与方法",
+          "n_t": 4,
+          "u_sum": 24,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 85.8,
+          "hdr": "研究思路",
+          "n_t": 13,
+          "u_sum": 104,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 70.9,
+          "hdr": "研究方案",
+          "n_t": 7,
+          "u_sum": 40,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 87.2,
+          "hdr": "研究方案可行性",
+          "n_t": 14,
+          "u_sum": 205,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "comparison_table",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 71.3,
+          "hdr": "关键技术与实践难点",
+          "n_t": 4,
+          "u_sum": 23,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 16,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 90.7,
+          "hdr": "关键技术",
+          "n_t": 14,
+          "u_sum": 158,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.4,
+          "hdr": "实践难点",
+          "n_t": 6,
+          "u_sum": 318,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.8,
+          "hdr": "案例分析对比",
+          "n_t": 10,
+          "u_sum": 105,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "tech_architecture",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 71.3,
+          "hdr": "研究成果与应用",
+          "n_t": 4,
+          "u_sum": 19,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 20,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 87.3,
+          "hdr": "研究目标",
+          "n_t": 9,
+          "u_sum": 81,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 21,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "成果形式",
+          "n_t": 12,
+          "u_sum": 88,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.6,
+          "hdr": "应用前景",
+          "n_t": 6,
+          "u_sum": 188,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 23,
+          "scene": "comparison_table",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 71.3,
+          "hdr": "相关建议",
+          "n_t": 4,
+          "u_sum": 18,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 24,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 79.6,
+          "hdr": "案例对比分析",
+          "n_t": 9,
+          "u_sum": 114,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 25,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 84.5,
+          "hdr": "?",
+          "n_t": 6,
+          "u_sum": 121,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 26,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 81.7,
+          "hdr": "相关对策",
+          "n_t": 10,
+          "u_sum": 150,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "patents_awards",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 46.5,
+          "hdr": "论文总结",
+          "n_t": 3,
+          "u_sum": 13,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 28,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 75.4,
+          "hdr": "论文总结",
+          "n_t": 7,
+          "u_sum": 248,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 64.6,
+          "hdr": "成绩与思考",
+          "n_t": 5,
+          "u_sum": 339,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 30,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 59.7,
+          "hdr": "THANKS!",
+          "n_t": 3,
+          "u_sum": 106,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 31,
+          "scene": "closing",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 70.9,
+          "hdr": "XX学院XX系  XX级XX班",
+          "n_t": 4,
+          "u_sum": 59,
+          "charts": 0,
+          "tables": 0,
+          "pics": 8
+        }
+      ]
+    },
+    {
+      "id": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术动态PPT-37套/学术答辩-57.pptx",
+      "name": "学术答辩-57",
+      "rel": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术动态PPT-37套/学术答辩-57.pptx",
+      "mb": 1.76,
+      "size_pt": [
+        720.0,
+        405.0
+      ],
+      "n_slides": 32,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 92.9,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 64.3,
+          "hdr": "毕业论文答辩PPT",
+          "n_t": 3,
+          "u_sum": 40,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.8,
+          "hdr": "1",
+          "n_t": 13,
+          "u_sum": 206,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 3,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 64.6,
+          "hdr": "绪论",
+          "n_t": 6,
+          "u_sum": 35,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 4,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.4,
+          "hdr": "4",
+          "n_t": 6,
+          "u_sum": 162,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "延时符",
+          "n_t": 13,
+          "u_sum": 255,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.6,
+          "hdr": "国内外相关研究综述",
+          "n_t": 9,
+          "u_sum": 220,
+          "charts": 0,
+          "tables": 0,
+          "pics": 5
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 76.8,
+          "hdr": "理论基础与文献综述",
+          "n_t": 7,
+          "u_sum": 120,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 79.6,
+          "hdr": "主要贡献与创新",
+          "n_t": 8,
+          "u_sum": 96,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "研究意义",
+          "n_t": 9,
+          "u_sum": 184,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 10,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "绪论研究方法与研究思路",
+          "n_t": 4,
+          "u_sum": 33,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.8,
+          "hdr": "研究思路",
+          "n_t": 14,
+          "u_sum": 420,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 93.5,
+          "hdr": "采用某某某方案方法",
+          "n_t": 14,
+          "u_sum": 349,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "研究方案可行性说明",
+          "n_t": 13,
+          "u_sum": 279,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "关键技术与实践难点",
+          "n_t": 4,
+          "u_sum": 23,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 52.2,
+          "hdr": "关键技术",
+          "n_t": 3,
+          "u_sum": 49,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "实践难点",
+          "n_t": 17,
+          "u_sum": 212,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 86.6,
+          "hdr": "案例对比分析",
+          "n_t": 8,
+          "u_sum": 134,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 89.2,
+          "hdr": "延时符",
+          "n_t": 8,
+          "u_sum": 136,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "研究成果与应用",
+          "n_t": 4,
+          "u_sum": 21,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 20,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "延时符",
+          "n_t": 18,
+          "u_sum": 95,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 21,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.1,
+          "hdr": "研究最终目标",
+          "n_t": 9,
+          "u_sum": 173,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 82.4,
+          "hdr": "成果形式",
+          "n_t": 8,
+          "u_sum": 56,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 23,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 93.4,
+          "hdr": "应用前景",
+          "n_t": 11,
+          "u_sum": 182,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 24,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 60.4,
+          "hdr": "相关建议",
+          "n_t": 4,
+          "u_sum": 18,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 25,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "案例对比分析",
+          "n_t": 9,
+          "u_sum": 186,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 26,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "问题评估",
+          "n_t": 9,
+          "u_sum": 148,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 87.3,
+          "hdr": "相关对策",
+          "n_t": 9,
+          "u_sum": 84,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 28,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 36.3,
+          "hdr": "论文总结",
+          "n_t": 3,
+          "u_sum": 13,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "研究总结",
+          "n_t": 16,
+          "u_sum": 216,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 30,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "亮点与不足",
+          "n_t": 14,
+          "u_sum": 139,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 31,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 58.3,
+          "hdr": "致谢",
+          "n_t": 3,
+          "u_sum": 126,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 32,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 60.1,
+          "hdr": "铭记师恩  感谢有您",
+          "n_t": 1,
+          "u_sum": 10,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        }
+      ]
+    },
+    {
+      "id": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (32).pptx",
+      "name": "学术答辩静 (32)",
+      "rel": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (32).pptx",
+      "mb": 0.79,
+      "size_pt": [
+        960.5,
+        540.0
+      ],
+      "n_slides": 30,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 95.5,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 80.3,
+          "hdr": "严谨学术风格论文答辩PPT",
+          "n_t": 6,
+          "u_sum": 83,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 75.5,
+          "hdr": "绪 论",
+          "n_t": 5,
+          "u_sum": 37,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 3,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 79.0,
+          "hdr": "１",
+          "n_t": 7,
+          "u_sum": 36,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [],
+          "cool_score": 88.0,
+          "hdr": "1.1 研究背景",
+          "n_t": 10,
+          "u_sum": 138,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "起步于上世纪90初，总共发展不过20余年时间。",
+          "n_t": 16,
+          "u_sum": 183,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.6,
+          "hdr": "学术研究价值",
+          "n_t": 8,
+          "u_sum": 126,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 89.3,
+          "hdr": "刘思强：中小企业企业文化建设初探[J].湖南社会科学，2002(5).",
+          "n_t": 13,
+          "u_sum": 203,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "主形象贯穿",
+          "n_t": 14,
+          "u_sum": 189,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 76.2,
+          "hdr": "2",
+          "n_t": 6,
+          "u_sum": 27,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "2.1 理论框架",
+          "n_t": 16,
+          "u_sum": 159,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "2.2 研究思路",
+          "n_t": 13,
+          "u_sum": 182,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 12,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 70.2,
+          "hdr": "请在这里输入您的文字说明请在这里输入您的文字说明请在这里输入您的文字说明",
+          "n_t": 4,
+          "u_sum": 187,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "2.4 可行性说明",
+          "n_t": 16,
+          "u_sum": 189,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 73.4,
+          "hdr": "3",
+          "n_t": 5,
+          "u_sum": 24,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 15,
+          "scene": "tech_architecture",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "01",
+          "n_t": 16,
+          "u_sum": 168,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 85.6,
+          "hdr": "1",
+          "n_t": 8,
+          "u_sum": 123,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 17,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "73%",
+          "n_t": 17,
+          "u_sum": 148,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 73.4,
+          "hdr": "4",
+          "n_t": 5,
+          "u_sum": 24,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 19,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "分支目标一",
+          "n_t": 14,
+          "u_sum": 112,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 20,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 85.9,
+          "hdr": "设计论文",
+          "n_t": 8,
+          "u_sum": 200,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 21,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.6,
+          "hdr": "企业品牌影响力提升",
+          "n_t": 9,
+          "u_sum": 149,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 79.0,
+          "hdr": "5",
+          "n_t": 7,
+          "u_sum": 33,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 23,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 89.4,
+          "hdr": "添加您的标题",
+          "n_t": 11,
+          "u_sum": 180,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 24,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "22%",
+          "n_t": 14,
+          "u_sum": 192,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 25,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.1,
+          "hdr": "前台接待人员招聘",
+          "n_t": 9,
+          "u_sum": 221,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 26,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 93.5,
+          "hdr": "01",
+          "n_t": 13,
+          "u_sum": 200,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 69.5,
+          "hdr": "收获的成绩",
+          "n_t": 5,
+          "u_sum": 283,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 28,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 34.2,
+          "hdr": "致  谢",
+          "n_t": 2,
+          "u_sum": 61,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 80.3,
+          "hdr": "报告完毕　感谢聆听",
+          "n_t": 6,
+          "u_sum": 51,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 30,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 49.4,
+          "hdr": "备用图标",
+          "n_t": 1,
+          "u_sum": 4,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (7).pptx",
+      "name": "学术答辩静 (7)",
+      "rel": "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (7).pptx",
+      "mb": 1.17,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 31,
+      "color_family": "nsfc_navy",
+      "deck_cool_score": 100.9,
+      "cover_editable": true,
+      "total_charts": 3,
+      "total_tables": 0,
+      "unique_scenes": 8,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 63.2,
+          "hdr": "毕业论文答辩通用PPT模板",
+          "n_t": 5,
+          "u_sum": 80,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "toc",
+          "tags": [],
+          "cool_score": 93.5,
+          "hdr": "目录",
+          "n_t": 17,
+          "u_sum": 231,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 58.3,
+          "hdr": "01",
+          "n_t": 2,
+          "u_sum": 9,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 4,
+          "scene": "patents_awards",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "毕业论文，泛指专科毕业论文、本科毕业论文（学士学位毕业论文）、硕士研究生",
+          "n_t": 9,
+          "u_sum": 456,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 5,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 88.7,
+          "hdr": "课题背景及内容",
+          "n_t": 10,
+          "u_sum": 131,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 6,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "04",
+          "n_t": 9,
+          "u_sum": 159,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 52.1,
+          "hdr": "输入您的标题请在这里输入您的主要叙述内容请在这里输入您的主要叙述内容请在",
+          "n_t": 2,
+          "u_sum": 156,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 8,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "01",
+          "n_t": 9,
+          "u_sum": 159,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 57.6,
+          "hdr": "02",
+          "n_t": 2,
+          "u_sum": 11,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 10,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 75.6,
+          "hdr": "单击此处添加文本，单击此处添加文本，单击此处添加文本，单击此处添加",
+          "n_t": 4,
+          "u_sum": 108,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 85.9,
+          "hdr": "添加标题",
+          "n_t": 9,
+          "u_sum": 137,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 71.6,
+          "hdr": "请在这里输入您的主要叙述内容请在这里输入您的主要叙述内容",
+          "n_t": 5,
+          "u_sum": 121,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 13,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 78.4,
+          "hdr": "此处输入标题",
+          "n_t": 6,
+          "u_sum": 39,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 77.0,
+          "hdr": "单击此处输入标题请在这里输入您的主要叙述内容请在这里输入您的主要叙述内容",
+          "n_t": 5,
+          "u_sum": 153,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 58.3,
+          "hdr": "03",
+          "n_t": 2,
+          "u_sum": 9,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.0,
+          "hdr": "添加文本3",
+          "n_t": 10,
+          "u_sum": 125,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 90.6,
+          "hdr": "添加标题",
+          "n_t": 9,
+          "u_sum": 87,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 91.5,
+          "hdr": "01",
+          "n_t": 11,
+          "u_sum": 157,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "market_charts",
+          "tags": [
+            "has_chart",
+            "market_charts"
+          ],
+          "cool_score": 100.0,
+          "hdr": "67%",
+          "n_t": 7,
+          "u_sum": 112,
+          "charts": 3,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 20,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 41.9,
+          "hdr": "这里输入简单的文字概述里输入简单文字概述这里简单输入简单文字这里输入简单",
+          "n_t": 3,
+          "u_sum": 127,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 21,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 58.3,
+          "hdr": "04",
+          "n_t": 2,
+          "u_sum": 9,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 22,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 100.0,
+          "hdr": "标题",
+          "n_t": 14,
+          "u_sum": 265,
+          "charts": 0,
+          "tables": 0,
+          "pics": 1
+        },
+        {
+          "p": 23,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "步骤 1",
+          "n_t": 13,
+          "u_sum": 205,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 24,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "初步构想",
+          "n_t": 13,
+          "u_sum": 98,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 25,
+          "scene": "experimental_results",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "1,458",
+          "n_t": 17,
+          "u_sum": 164,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 26,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 58.3,
+          "hdr": "05",
+          "n_t": 2,
+          "u_sum": 9,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 27,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 80.3,
+          "hdr": "单击此处添加文本1",
+          "n_t": 8,
+          "u_sum": 63,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 28,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 85.9,
+          "hdr": "请在这里输入您的主要叙述内容请在这里输入您的主要叙述内容",
+          "n_t": 9,
+          "u_sum": 127,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 29,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 86.6,
+          "hdr": "02",
+          "n_t": 9,
+          "u_sum": 159,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 30,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "观点",
+          "n_t": 19,
+          "u_sum": 211,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 31,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 61.1,
+          "hdr": "感谢您的聆听",
+          "n_t": 4,
+          "u_sum": 23,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/重点项目结题答辩PPT/紫色-重点项目结题答辩.pptx",
+      "name": "紫色-重点项目结题答辩",
+      "rel": "templates/重点项目结题答辩PPT/紫色-重点项目结题答辩.pptx",
+      "mb": 14.65,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 20,
+      "color_family": "academic_purple",
+      "deck_cool_score": 100.3,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 3,
+      "unique_scenes": 7,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 74.4,
+          "hdr": "基于仿生设计与物理抗菌机制的三维多孔骨修复材料研发及临床转化",
+          "n_t": 5,
+          "u_sum": 143,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 88.6,
+          "hdr": "CONTENT",
+          "n_t": 12,
+          "u_sum": 49,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "01 项目简介",
+          "n_t": 11,
+          "u_sum": 315,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "01 项目简介",
+          "n_t": 15,
+          "u_sum": 197,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 5,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.7,
+          "hdr": "物理抗菌机制：表面纳米刺突破坏细菌膜结构生物被膜抑制：材料表面能调控抑制",
+          "n_t": 16,
+          "u_sum": 283,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 6,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 37,
+          "u_sum": 326,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 49,
+          "u_sum": 266,
+          "charts": 0,
+          "tables": 0,
+          "pics": 9
+        },
+        {
+          "p": 8,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 25,
+          "u_sum": 272,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.9,
+          "hdr": "已完成全部项目考核目标",
+          "n_t": 2,
+          "u_sum": 25,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 10,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 83.1,
+          "hdr": "03 项目成果展示",
+          "n_t": 9,
+          "u_sum": 345,
+          "charts": 0,
+          "tables": 0,
+          "pics": 7
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 72.7,
+          "hdr": "03 项目成果展示",
+          "n_t": 5,
+          "u_sum": 349,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "03 项目成果展示",
+          "n_t": 9,
+          "u_sum": 419,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 61.8,
+          "hdr": "03 项目成果展示",
+          "n_t": 2,
+          "u_sum": 18,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 72.3,
+          "hdr": "03 项目成果展示",
+          "n_t": 4,
+          "u_sum": 78,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 61.8,
+          "hdr": "03 项目成果展示",
+          "n_t": 2,
+          "u_sum": 16,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.2,
+          "hdr": "04 经费预算",
+          "n_t": 2,
+          "u_sum": 12,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.2,
+          "hdr": "04 经费预算",
+          "n_t": 2,
+          "u_sum": 13,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 81.0,
+          "hdr": "05 研究总结",
+          "n_t": 8,
+          "u_sum": 209,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "关键问题一",
+          "n_t": 14,
+          "u_sum": 243,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 20,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 74.4,
+          "hdr": "敬请各位专家批评指正谢谢",
+          "n_t": 5,
+          "u_sum": 125,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    },
+    {
+      "id": "templates/重点项目结题答辩PPT/红色-重点项目结题答辩.pptx",
+      "name": "红色-重点项目结题答辩",
+      "rel": "templates/重点项目结题答辩PPT/红色-重点项目结题答辩.pptx",
+      "mb": 14.65,
+      "size_pt": [
+        960.0,
+        540.0
+      ],
+      "n_slides": 20,
+      "color_family": "crimson_award",
+      "deck_cool_score": 100.3,
+      "cover_editable": true,
+      "total_charts": 0,
+      "total_tables": 3,
+      "unique_scenes": 7,
+      "slides": [
+        {
+          "p": 1,
+          "scene": "cover",
+          "tags": [],
+          "cool_score": 74.4,
+          "hdr": "基于仿生设计与物理抗菌机制的三维多孔骨修复材料研发及临床转化",
+          "n_t": 5,
+          "u_sum": 143,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 2,
+          "scene": "comparison_table",
+          "tags": [],
+          "cool_score": 88.6,
+          "hdr": "CONTENT",
+          "n_t": 12,
+          "u_sum": 49,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 3,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 91.9,
+          "hdr": "01 项目简介",
+          "n_t": 11,
+          "u_sum": 315,
+          "charts": 0,
+          "tables": 0,
+          "pics": 4
+        },
+        {
+          "p": 4,
+          "scene": "pain_points",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 100.0,
+          "hdr": "01 项目简介",
+          "n_t": 15,
+          "u_sum": 197,
+          "charts": 0,
+          "tables": 0,
+          "pics": 2
+        },
+        {
+          "p": 5,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 96.7,
+          "hdr": "物理抗菌机制：表面纳米刺突破坏细菌膜结构生物被膜抑制：材料表面能调控抑制",
+          "n_t": 16,
+          "u_sum": 283,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 6,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 37,
+          "u_sum": 326,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 7,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 49,
+          "u_sum": 266,
+          "charts": 0,
+          "tables": 0,
+          "pics": 9
+        },
+        {
+          "p": 8,
+          "scene": "process_workflow",
+          "tags": [],
+          "cool_score": 94.0,
+          "hdr": "01 项目简介",
+          "n_t": 25,
+          "u_sum": 272,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 9,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.9,
+          "hdr": "已完成全部项目考核目标",
+          "n_t": 2,
+          "u_sum": 25,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 10,
+          "scene": "process_workflow",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 83.1,
+          "hdr": "03 项目成果展示",
+          "n_t": 9,
+          "u_sum": 345,
+          "charts": 0,
+          "tables": 0,
+          "pics": 7
+        },
+        {
+          "p": 11,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 72.7,
+          "hdr": "03 项目成果展示",
+          "n_t": 5,
+          "u_sum": 349,
+          "charts": 0,
+          "tables": 0,
+          "pics": 6
+        },
+        {
+          "p": 12,
+          "scene": "general_layout",
+          "tags": [
+            "has_pics"
+          ],
+          "cool_score": 87.0,
+          "hdr": "03 项目成果展示",
+          "n_t": 9,
+          "u_sum": 419,
+          "charts": 0,
+          "tables": 0,
+          "pics": 3
+        },
+        {
+          "p": 13,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 61.8,
+          "hdr": "03 项目成果展示",
+          "n_t": 2,
+          "u_sum": 18,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 14,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 72.3,
+          "hdr": "03 项目成果展示",
+          "n_t": 4,
+          "u_sum": 78,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 15,
+          "scene": "section_divider",
+          "tags": [],
+          "cool_score": 61.8,
+          "hdr": "03 项目成果展示",
+          "n_t": 2,
+          "u_sum": 16,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 16,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.2,
+          "hdr": "04 经费预算",
+          "n_t": 2,
+          "u_sum": 12,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 17,
+          "scene": "section_divider",
+          "tags": [
+            "has_table",
+            "comparison_table"
+          ],
+          "cool_score": 70.2,
+          "hdr": "04 经费预算",
+          "n_t": 2,
+          "u_sum": 13,
+          "charts": 0,
+          "tables": 1,
+          "pics": 0
+        },
+        {
+          "p": 18,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 81.0,
+          "hdr": "05 研究总结",
+          "n_t": 8,
+          "u_sum": 209,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 19,
+          "scene": "general_layout",
+          "tags": [],
+          "cool_score": 92.1,
+          "hdr": "关键问题一",
+          "n_t": 14,
+          "u_sum": 243,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        },
+        {
+          "p": 20,
+          "scene": "closing",
+          "tags": [],
+          "cool_score": 74.4,
+          "hdr": "敬请各位专家批评指正谢谢",
+          "n_t": 5,
+          "u_sum": 125,
+          "charts": 0,
+          "tables": 0,
+          "pics": 0
+        }
+      ]
+    }
+  ]
+}

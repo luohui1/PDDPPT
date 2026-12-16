@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openppt"
+version = "0.1.0"
+description = "Corpus-distilled dual-flagship native editable PPTX generation engine"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+keywords = ["pptx", "powerpoint", "ooxml", "ai-agent", "agent-skill", "presentation"]
+dependencies = [
+  "lxml>=5.0",
+  "numpy>=1.26",
+  "openpyxl>=3.1",
+  "Pillow>=10.0",
+  "pydantic>=2.6",
+  "python-pptx>=1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/luohui1/openppt"
+Repository = "https://github.com/luohui1/openppt"
+Issues = "https://github.com/luohui1/openppt/issues"
+
+[project.optional-dependencies]
+render = ["PyMuPDF>=1.24"]
+vault = ["huggingface_hub>=0.24", "modelscope>=1.14", "python-dotenv>=1.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+openppt = "openppt.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+openppt = [
+  "library/*.json",
+  "library/motifs/*.json",
+  "library/motifs/*.xml",
+  "library/shells/*.json",
+  "library/shells/*.xml",
+  "scripts/*.ps1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

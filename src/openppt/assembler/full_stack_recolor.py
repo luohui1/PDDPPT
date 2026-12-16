@@ -1,0 +1,673 @@
+"""4-layer Cosine-Feathered Selective Hue-Band PPTX Recoloring Engine (vectorized float32 HSV)."""
+from __future__ import annotations
+
+import colorsys
+import io
+import os
+from pathlib import Path
+import posixpath
+import re
+import shutil
+import tempfile
+import time
+from typing import Any, Optional, Set, Tuple
+import zipfile
+
+from lxml import etree as ET
+import numpy as np
+from PIL import Image
+
+SOURCE_BANDS: dict[str, tuple[float, float, float, float]] = {
+    # (h_min, h_max, h_center, feather_deg) — protects warm gold/amber highlights (20..60 deg)
+    "blue": (166.0, 276.0, 214.0, 18.0),
+    "green": (76.0, 176.0, 138.0, 18.0),
+    "violet": (240.0, 330.0, 278.0, 18.0),
+    "crimson": (330.0, 382.0, 356.0, 15.0),
+    "all_cool": (78.0, 315.0, 205.0, 18.0),
+}
+
+ALL_RECOLOR_PRESETS: dict[str, dict[str, Any]] = {
+    "neon_blue": {
+        "label": "深蓝电光赛博 3D (neon_blue)",
+        "target_hue": 214.0,
+        "spread": 0.58,
+        "sat_scale": 1.02,
+        "val_scale": 1.00,
+        "dark_desat": 0.0,
+    },
+    "emerald_cyber": {
+        "label": "翠绿双碳电光 3D (emerald_cyber)",
+        "target_hue": 154.0,
+        "spread": 0.52,
+        "sat_scale": 0.94,
+        "val_scale": 0.98,
+        "dark_desat": 0.18,
+        "hi_val_damp": 0.14,
+    },
+    "cyan_biotech": {
+        "label": "深青蓝海洋生科 3D (cyan_biotech)",
+        "target_hue": 182.0,
+        "spread": 0.50,
+        "sat_scale": 0.98,
+        "val_scale": 1.00,
+        "dark_desat": 0.10,
+    },
+    "violet_cyber": {
+        "label": "蓝紫星际量子 3D (violet_cyber)",
+        "target_hue": 268.0,
+        "spread": 0.55,
+        "sat_scale": 0.92,
+        "val_scale": 0.98,
+        "dark_desat": 0.15,
+    },
+    "black_gold": {
+        "label": "曜石黑金重工 3D (black_gold)",
+        "target_hue": 41.0,
+        "spread": 0.24,
+        "sat_scale": 0.85,
+        "val_scale": 0.96,
+        "dark_desat": 0.84,
+    },
+    "crimson_red": {
+        "label": "赤金国赛红旅 3D (crimson_red)",
+        "target_hue": 356.0,
+        "spread": 0.28,
+        "sat_scale": 0.88,
+        "val_scale": 0.95,
+        "dark_desat": 0.42,
+    },
+    "nsfc_navy": {
+        "label": "科研基金深蓝学术 (nsfc_navy)",
+        "target_hue": 216.0,
+        "spread": 0.54,
+        "sat_scale": 0.96,
+        "val_scale": 0.98,
+        "dark_desat": 0.05,
+    },
+    "crimson_award": {
+        "label": "科研成果朱红殿堂 (crimson_award)",
+        "target_hue": 355.0,
+        "spread": 0.30,
+        "sat_scale": 0.92,
+        "val_scale": 0.96,
+        "dark_desat": 0.25,
+    },
+    "teal_lab": {
+        "label": "生科临床青绿 (teal_lab)",
+        "target_hue": 176.0,
+        "spread": 0.50,
+        "sat_scale": 0.94,
+        "val_scale": 0.98,
+        "dark_desat": 0.10,
+    },
+    "academic_purple": {
+        "label": "前沿交叉研紫 (academic_purple)",
+        "target_hue": 266.0,
+        "spread": 0.50,
+        "sat_scale": 0.90,
+        "val_scale": 0.98,
+        "dark_desat": 0.12,
+    },
+}
+
+_XML_HEX_RE = re.compile(r'(<a:srgbClr\b[^>]*\bval=")([0-9A-Fa-f]{6})(")')
+_SVG_HEX_RE = re.compile(r"(#[0-9A-Fa-f]{6})\b")
+
+
+def _hue_band_weight(h_deg: np.ndarray, h_min: float, h_max: float, feather: float) -> Tuple[np.ndarray, np.ndarray]:
+    h_center = 0.5 * (h_min + h_max)
+    half_w = 0.5 * (h_max - h_min)
+    delta = ((h_deg - h_center + 180.0) % 360.0) - 180.0
+    abs_d = np.abs(delta)
+
+    w = np.zeros_like(h_deg, dtype=np.float32)
+    inside = abs_d <= half_w
+    w[inside] = 1.0
+    if feather > 0:
+        trans = (~inside) & (abs_d <= half_w + feather)
+        t = (abs_d[trans] - half_w) / feather
+        w[trans] = 0.5 * (1.0 + np.cos(np.pi * t))
+    return w, delta
+
+
+def transform_rgb_array(rgb_u8: np.ndarray, preset: dict[str, Any], src_band_name: str = "blue") -> np.ndarray:
+    h_min, h_max, _, feather = SOURCE_BANDS[src_band_name]
+    target_hue = float(preset["target_hue"])
+    spread = float(preset.get("spread", 0.55))
+    sat_scale = float(preset.get("sat_scale", 1.0))
+    val_scale = float(preset.get("val_scale", 1.0))
+    dark_desat = float(preset.get("dark_desat", 0.0))
+
+    rgb = rgb_u8.astype(np.float32) / 255.0
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    maxc = np.maximum(np.maximum(r, g), b)
+    minc = np.minimum(np.minimum(r, g), b)
+    diff = maxc - minc
+
+    s = np.where(maxc > 1e-6, diff / np.maximum(maxc, 1e-6), 0.0)
+    v = maxc
+    safe_diff = np.where(diff > 1e-6, diff, 1.0)
+    rc = (maxc - r) / safe_diff
+    gc = (maxc - g) / safe_diff
+    bc = (maxc - b) / safe_diff
+
+    h = np.zeros_like(maxc)
+    mask_d = diff > 1e-6
+    h = np.where(mask_d & (r == maxc), bc - gc, h)
+    h = np.where(mask_d & (g == maxc), 2.0 + rc - bc, h)
+    h = np.where(mask_d & (b == maxc), 4.0 + gc - rc, h)
+    h = ((h / 6.0) % 1.0) * 360.0
+
+    w_hue, delta = _hue_band_weight(h, h_min, h_max, feather)
+    w_sat = np.clip((s - 0.05) / 0.14, 0.0, 1.0)
+    w = w_hue * w_sat
+
+    new_h = (target_hue + np.clip(delta, -60.0, 60.0) * spread) % 360.0
+    h_rad_orig = np.radians(h)
+    h_rad_new = np.radians(new_h)
+    vx = (1.0 - w) * np.cos(h_rad_orig) + w * np.cos(h_rad_new)
+    vy = (1.0 - w) * np.sin(h_rad_orig) + w * np.sin(h_rad_new)
+    h_blend = (np.degrees(np.arctan2(vy, vx)) % 360.0) / 360.0
+
+    dark_factor = np.clip((0.55 - v) / 0.45, 0.0, 1.0) * dark_desat
+    eff_sat_mult = sat_scale * (1.0 - dark_factor)
+    new_s = np.clip(s * ((1.0 - w) + w * eff_sat_mult), 0.0, 1.0)
+
+    hi_val_damp = float(preset.get("hi_val_damp", 0.0))
+    bright_factor = np.clip((v - 0.55) / 0.45, 0.0, 1.0) * hi_val_damp
+    eff_val_mult = val_scale * (1.0 - bright_factor)
+    new_v = np.clip(v * ((1.0 - w) + w * eff_val_mult), 0.0, 1.0)
+
+    hi = np.floor(h_blend * 6.0).astype(np.int32) % 6
+    f = (h_blend * 6.0) - np.floor(h_blend * 6.0)
+    p = new_v * (1.0 - new_s)
+    q = new_v * (1.0 - f * new_s)
+    t = new_v * (1.0 - (1.0 - f) * new_s)
+
+    out_r = np.select([hi == 0, hi == 1, hi == 2, hi == 3, hi == 4, hi == 5], [new_v, q, p, p, t, new_v])
+    out_g = np.select([hi == 0, hi == 1, hi == 2, hi == 3, hi == 4, hi == 5], [t, new_v, new_v, q, p, p])
+    out_b = np.select([hi == 0, hi == 1, hi == 2, hi == 3, hi == 4, hi == 5], [p, p, t, new_v, new_v, q])
+    return np.clip(np.stack([out_r, out_g, out_b], axis=-1) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+
+
+def transform_hex_color(hex_val: str, preset: dict[str, Any], src_band_name: str = "blue") -> str:
+    h_clean = hex_val.strip().lstrip("#").upper()
+    if len(h_clean) != 6:
+        return hex_val
+    r, g, b = int(h_clean[0:2], 16) / 255.0, int(h_clean[2:4], 16) / 255.0, int(h_clean[4:6], 16) / 255.0
+    hh, s, v = colorsys.rgb_to_hsv(r, g, b)
+    h_deg = hh * 360.0
+    if s < 0.06:
+        return h_clean
+    h_min, h_max, h_center, feather = SOURCE_BANDS[src_band_name]
+    delta = ((h_deg - h_center + 180.0) % 360.0) - 180.0
+    abs_d = abs(delta)
+    half_w = 0.5 * (h_max - h_min)
+    if abs_d > half_w + feather:
+        return h_clean
+    w = 1.0 if abs_d <= half_w else 0.5 * (1.0 + np.cos(np.pi * (abs_d - half_w) / feather))
+    w *= min(1.0, max(0.0, (s - 0.05) / 0.14))
+
+    new_h_deg = (float(preset["target_hue"]) + max(-60.0, min(60.0, delta)) * float(preset.get("spread", 0.55))) % 360.0
+    dark_factor = max(0.0, min(1.0, (0.55 - v) / 0.45)) * float(preset.get("dark_desat", 0.0))
+    new_s = max(0.0, min(1.0, s * ((1.0 - w) + w * float(preset.get("sat_scale", 1.0)) * (1.0 - dark_factor))))
+    bright_factor = max(0.0, min(1.0, (v - 0.55) / 0.45)) * float(preset.get("hi_val_damp", 0.0))
+    new_v = max(0.0, min(1.0, v * ((1.0 - w) + w * float(preset.get("val_scale", 1.0)) * (1.0 - bright_factor))))
+
+    nr, ng, nb = colorsys.hsv_to_rgb((new_h_deg % 360.0) / 360.0, new_s, new_v)
+    return f"{int(round(nr*255)):02X}{int(round(ng*255)):02X}{int(round(nb*255)):02X}"
+
+
+def recolor_xml_bytes(xml_bytes: bytes, preset: dict[str, Any], src_band_name: str = "blue") -> Tuple[bytes, int]:
+    text = xml_bytes.decode("utf-8", errors="ignore")
+    changed = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal changed
+        old_h = m.group(2).upper()
+        new_h = transform_hex_color(old_h, preset, src_band_name)
+        if new_h != old_h:
+            changed += 1
+        return f"{m.group(1)}{new_h}{m.group(3)}"
+
+    out = _XML_HEX_RE.sub(_repl, text)
+    return out.encode("utf-8"), changed
+
+
+def recolor_media_blob(
+    partname: str,
+    blob: bytes,
+    preset: dict[str, Any],
+    src_band_name: str = "blue",
+) -> Tuple[bytes, bool]:
+    low = partname.lower()
+    if low.endswith(".svg"):
+        try:
+            txt = blob.decode("utf-8")
+            changed = False
+
+            def _srepl(m: re.Match[str]) -> str:
+                nonlocal changed
+                oh = m.group(1)[1:].upper()
+                nh = transform_hex_color(oh, preset, src_band_name)
+                if nh != oh:
+                    changed = True
+                return "#" + nh
+
+            ntxt = _SVG_HEX_RE.sub(_srepl, txt)
+            return (ntxt.encode("utf-8"), True) if changed else (blob, False)
+        except Exception:
+            return blob, False
+
+    if not low.endswith((".png", ".jpg", ".jpeg")):
+        return blob, False
+
+    try:
+        im = Image.open(io.BytesIO(blob))
+        fmt = (im.format or ("PNG" if low.endswith(".png") else "JPEG")).upper()
+        dpi = im.info.get("dpi")
+        has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+        if has_alpha:
+            rgba = np.array(im.convert("RGBA"), dtype=np.uint8)
+            new_rgb = transform_rgb_array(rgba[..., :3], preset, src_band_name)
+            if np.array_equal(new_rgb, rgba[..., :3]):
+                return blob, False
+            out_rgba = np.concatenate([new_rgb, rgba[..., 3:4]], axis=-1)
+            out_im = Image.fromarray(out_rgba)
+            buf = io.BytesIO()
+            kw: dict[str, Any] = {"compress_level": 6}
+            if dpi:
+                kw["dpi"] = dpi
+            out_im.save(buf, format="PNG", **kw)
+            return buf.getvalue(), True
+
+        rgb = np.array(im.convert("RGB"), dtype=np.uint8)
+        new_rgb = transform_rgb_array(rgb, preset, src_band_name)
+        if np.array_equal(new_rgb, rgb):
+            return blob, False
+        out_im = Image.fromarray(new_rgb)
+        buf = io.BytesIO()
+        if fmt == "PNG":
+            kw = {"compress_level": 6}
+            if dpi:
+                kw["dpi"] = dpi
+            out_im.save(buf, format="PNG", **kw)
+        else:
+            kw = {"quality": 92, "optimize": True}
+            if dpi:
+                kw["dpi"] = dpi
+            out_im.save(buf, format="JPEG", **kw)
+        return buf.getvalue(), True
+    except Exception:
+        return blob, False
+
+
+def infer_source_band(color_family: str | None) -> str:
+    fam = (color_family or "").lower()
+    if any(k in fam for k in ("emerald", "green", "teal")):
+        return "green"
+    if any(k in fam for k in ("violet", "purple")):
+        return "violet"
+    if any(k in fam for k in ("crimson", "red")):
+        return "crimson"
+    if "all" in fam:
+        return "all_cool"
+    return "blue"
+
+
+def recolor_pptx_full_stack(
+    src_pptx: str | Path,
+    out_pptx: str | Path,
+    to_style: str = "emerald_cyber",
+    from_band: str = "blue",
+    only_slides: Optional[Set[int]] = None,
+    exclude_media_names: Optional[Set[str]] = None,
+) -> dict[str, Any]:
+    """Losslessly recolor XML, theme, charts, and media parts across a `.pptx`."""
+    if to_style not in ALL_RECOLOR_PRESETS:
+        raise ValueError(f"Unknown preset {to_style!r}; valid={list(ALL_RECOLOR_PRESETS)}")
+    if from_band not in SOURCE_BANDS:
+        raise ValueError(f"Unknown band {from_band!r}; valid={list(SOURCE_BANDS)}")
+
+    t0 = time.time()
+    preset = ALL_RECOLOR_PRESETS[to_style]
+    excl = {x.lower() for x in (exclude_media_names or set())}
+    allowed_xml_prefixes = (
+        "ppt/theme/",
+        "ppt/slides/",
+        "ppt/slideLayouts/",
+        "ppt/slideMasters/",
+        "ppt/charts/",
+        "ppt/tableStyles.xml",
+    )
+    target_media: Optional[Set[str]] = None
+    target_charts: Optional[Set[str]] = None
+
+    with zipfile.ZipFile(str(src_pptx), "r") as zin:
+        if only_slides is not None:
+            used_by_target: Set[str] = set()
+            used_by_other: Set[str] = set()
+            for name in zin.namelist():
+                m = re.match(r"^ppt/slides/_rels/slide(\d+)\.xml\.rels$", name)
+                if not m:
+                    continue
+                s_no = int(m.group(1))
+                rel_txt = zin.read(name).decode("utf-8", errors="ignore")
+                for tgt in re.findall(r'Target="\.\./([^"]+)"', rel_txt):
+                    full_p = "ppt/" + tgt
+                    (used_by_target if s_no in only_slides else used_by_other).add(full_p)
+            target_media = {p for p in used_by_target if p.startswith("ppt/media/") and p not in used_by_other}
+            target_charts = {p for p in used_by_target if p.startswith("ppt/charts/")}
+
+        xml_parts = 0
+        xml_colors = 0
+        media_recolored = 0
+        media_total = 0
+        Path(out_pptx).parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(str(out_pptx), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                name = item.filename
+                data = zin.read(name)
+                if name.endswith(".xml") and name.startswith(allowed_xml_prefixes):
+                    do_xml = True
+                    if only_slides is not None:
+                        if name.startswith(("ppt/theme/", "ppt/slideLayouts/", "ppt/slideMasters/")):
+                            do_xml = False
+                        elif name.startswith("ppt/slides/slide"):
+                            sm = re.match(r"^ppt/slides/slide(\d+)\.xml$", name)
+                            do_xml = bool(sm and int(sm.group(1)) in only_slides)
+                        elif name.startswith("ppt/charts/") and target_charts is not None:
+                            do_xml = name in target_charts
+                    if do_xml:
+                        new_data, cnt = recolor_xml_bytes(data, preset, from_band)
+                        if cnt > 0:
+                            xml_parts += 1
+                            xml_colors += cnt
+                            data = new_data
+                elif name.startswith("ppt/media/"):
+                    media_total += 1
+                    if os.path.basename(name).lower() not in excl and (target_media is None or name in target_media):
+                        new_blob, chg = recolor_media_blob(name, data, preset, from_band)
+                        if chg:
+                            media_recolored += 1
+                            data = new_blob
+                zout.writestr(item, data)
+
+    return {
+        "src_pptx": str(src_pptx),
+        "out_pptx": str(out_pptx),
+        "from_band": from_band,
+        "to_style": to_style,
+        "xml_parts_touched": xml_parts,
+        "xml_colors_shifted": xml_colors,
+        "media_recolored": media_recolored,
+        "media_total": media_total,
+        "elapsed_sec": round(time.time() - t0, 2),
+        "size_mb": round(Path(out_pptx).stat().st_size / (1024 * 1024), 2),
+    }
+
+
+def _resolve_slide_rel_target(target: str) -> str:
+    if target.startswith("/"):
+        return target.lstrip("/")
+    return posixpath.normpath(posixpath.join("ppt/slides", target))
+
+
+def _accumulate_xml_hue_hist(xml_bytes: bytes, hist: np.ndarray) -> None:
+    text = xml_bytes.decode("utf-8", errors="ignore")
+    for _, hex6, _ in _XML_HEX_RE.findall(text):
+        r = int(hex6[0:2], 16) / 255.0
+        g = int(hex6[2:4], 16) / 255.0
+        b = int(hex6[4:6], 16) / 255.0
+        hh, s, v = colorsys.rgb_to_hsv(r, g, b)
+        h_deg = hh * 360.0
+        if s >= 0.22 and (0.16 <= v <= 0.96 or (v > 0.96 and s >= 0.45)) and not (22.0 <= h_deg <= 58.0):
+            hist[int(round(h_deg)) % 360] += s * v * 12.0
+
+
+def _accumulate_media_hue_hist(partname: str, blob: bytes, hist: np.ndarray) -> None:
+    low = partname.lower()
+    if low.endswith(".svg"):
+        try:
+            txt = blob.decode("utf-8", errors="ignore")
+            for hx in _SVG_HEX_RE.findall(txt):
+                hex6 = hx[1:]
+                r = int(hex6[0:2], 16) / 255.0
+                g = int(hex6[2:4], 16) / 255.0
+                b = int(hex6[4:6], 16) / 255.0
+                hh, s, v = colorsys.rgb_to_hsv(r, g, b)
+                h_deg = hh * 360.0
+                if s >= 0.22 and 0.16 <= v <= 0.96 and not (22.0 <= h_deg <= 58.0):
+                    hist[int(round(h_deg)) % 360] += s * v * 12.0
+        except Exception:
+            pass
+        return
+
+    if not low.endswith((".png", ".jpg", ".jpeg")):
+        return
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            if max(im.size) < 32:
+                return
+            work = im.copy()
+            work.thumbnail((128, 128), Image.Resampling.BILINEAR)
+            has_alpha = work.mode in ("RGBA", "LA", "PA") or (work.mode == "P" and "transparency" in work.info)
+            if has_alpha:
+                rgba = np.array(work.convert("RGBA"), dtype=np.float32)
+                rgb = rgba[..., :3] / 255.0
+                alpha_ok = rgba[..., 3] >= 32.0
+            else:
+                rgb = np.array(work.convert("RGB"), dtype=np.float32) / 255.0
+                alpha_ok = np.ones(rgb.shape[:2], dtype=bool)
+    except Exception:
+        return
+
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    maxc = np.maximum(np.maximum(r, g), b)
+    minc = np.minimum(np.minimum(r, g), b)
+    diff = maxc - minc
+    s = np.where(maxc > 1e-6, diff / np.maximum(maxc, 1e-6), 0.0)
+    v = maxc
+    safe_diff = np.where(diff > 1e-6, diff, 1.0)
+    rc = (maxc - r) / safe_diff
+    gc = (maxc - g) / safe_diff
+    bc = (maxc - b) / safe_diff
+    h = np.zeros_like(maxc)
+    mask_d = diff > 1e-6
+    h = np.where(mask_d & (r == maxc), bc - gc, h)
+    h = np.where(mask_d & (g == maxc), 2.0 + rc - bc, h)
+    h = np.where(mask_d & (b == maxc), 4.0 + gc - rc, h)
+    h_deg = ((h / 6.0) % 1.0) * 360.0
+
+    valid = alpha_ok & (s >= 0.22) & (v >= 0.16) & (v <= 0.96) & ~((h_deg >= 22.0) & (h_deg <= 58.0))
+    if not np.any(valid):
+        return
+    h_bins = np.mod(np.round(h_deg[valid]).astype(np.int32), 360)
+    weights = (s[valid] * v[valid]).astype(np.float64)
+    total_w = float(weights.sum())
+    if total_w <= 1e-6:
+        return
+    weights = weights * min(1.0, 200.0 / total_w)
+    hist += np.bincount(h_bins, weights=weights, minlength=360)
+
+
+def _weighted_circular_median_deg(hist: np.ndarray) -> Optional[float]:
+    if float(hist.sum()) <= 1e-6:
+        return None
+    degs = np.arange(360, dtype=np.float64)
+    diff_mat = np.abs(((degs[:, None] - degs[None, :] + 180.0) % 360.0) - 180.0)
+    losses = diff_mat @ hist
+    return float(np.argmin(losses))
+
+
+def align_donor_slides_to_anchor_hue(
+    pptx_path: str | Path,
+    out_pptx: str | Path,
+    sequence: list[dict[str, Any]],
+    *,
+    min_hue_diff_deg: float = 14.0,
+) -> dict[str, Any]:
+    """Shift off-hue donor slides, exclusive charts, and exclusive media toward anchor body hue."""
+    src_p = Path(pptx_path)
+    out_p = Path(out_pptx)
+
+    with zipfile.ZipFile(str(src_p), "r") as zin:
+        zip_items = [(item, zin.read(item.filename)) for item in zin.infolist()]
+    zmap: dict[str, bytes] = {item.filename: data for item, data in zip_items if not item.is_dir()}
+
+    slide_media: dict[int, set[str]] = {}
+    media_to_slides: dict[str, set[int]] = {}
+    chart_to_slides: dict[str, set[int]] = {}
+
+    for part_name, blob in zmap.items():
+        m = re.match(r"^ppt/slides/_rels/slide(\d+)\.xml\.rels$", part_name)
+        if not m:
+            continue
+        s_no = int(m.group(1))
+        try:
+            rels_root = ET.fromstring(blob)
+        except Exception:
+            continue
+        for rel in rels_root:
+            if rel.get("TargetMode") == "External":
+                continue
+            tgt = _resolve_slide_rel_target(rel.get("Target", ""))
+            if tgt.startswith("ppt/media/"):
+                slide_media.setdefault(s_no, set()).add(tgt)
+                media_to_slides.setdefault(tgt, set()).add(s_no)
+            elif tgt.startswith("ppt/charts/") and tgt.endswith(".xml"):
+                chart_to_slides.setdefault(tgt, set()).add(s_no)
+
+    anchor_all_slides: set[int] = set()
+    anchor_body_slides: list[int] = []
+    donor_slides: list[int] = []
+
+    for slide_idx, entry in enumerate(sequence, start=1):
+        role = entry.get("source_role")
+        t_scene = entry.get("target_scene", "")
+        if role in ("anchor", "anchor_adapt"):
+            anchor_all_slides.add(slide_idx)
+            if t_scene not in ("cover", "toc", "section_divider", "closing"):
+                anchor_body_slides.append(slide_idx)
+        elif role == "donor":
+            donor_slides.append(slide_idx)
+
+    donor_slide_set = set(donor_slides)
+    anchor_hist = np.zeros(360, dtype=np.float64)
+    seen_anchor_media: set[str] = set()
+    for s_idx in anchor_body_slides:
+        s_part = f"ppt/slides/slide{s_idx}.xml"
+        if s_part in zmap:
+            _accumulate_xml_hue_hist(zmap[s_part], anchor_hist)
+        for m_part in slide_media.get(s_idx, ()):
+            if m_part in seen_anchor_media or m_part not in zmap:
+                continue
+            if len(zmap[m_part]) < 600_000 and not (media_to_slides.get(m_part, set()) & donor_slide_set):
+                seen_anchor_media.add(m_part)
+                _accumulate_media_hue_hist(m_part, zmap[m_part], anchor_hist)
+
+    anchor_hue = _weighted_circular_median_deg(anchor_hist)
+    if anchor_hue is None:
+        for s_idx in anchor_body_slides:
+            for m_part in slide_media.get(s_idx, ()):
+                if m_part in seen_anchor_media or m_part not in zmap:
+                    continue
+                if len(zmap[m_part]) < 800_000:
+                    seen_anchor_media.add(m_part)
+                    _accumulate_media_hue_hist(m_part, zmap[m_part], anchor_hist)
+        anchor_hue = _weighted_circular_median_deg(anchor_hist)
+
+    if anchor_hue is None:
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if src_p.resolve() != out_p.resolve():
+            shutil.copy2(str(src_p), str(out_p))
+        return {"aligned_slides": [], "anchor_hue": None}
+
+    donor_targets: dict[int, tuple[float, float]] = {}
+    for s_idx in donor_slides:
+        d_hist = np.zeros(360, dtype=np.float64)
+        s_part = f"ppt/slides/slide{s_idx}.xml"
+        if s_part in zmap:
+            _accumulate_xml_hue_hist(zmap[s_part], d_hist)
+        for m_part in slide_media.get(s_idx, ()):
+            if m_part not in zmap:
+                continue
+            refs = media_to_slides.get(m_part, set())
+            if not (refs & anchor_all_slides) and len(zmap[m_part]) < 600_000:
+                _accumulate_media_hue_hist(m_part, zmap[m_part], d_hist)
+        d_hue = _weighted_circular_median_deg(d_hist)
+        if d_hue is None:
+            continue
+        diff = abs(((d_hue - anchor_hue + 180.0) % 360.0) - 180.0)
+        if diff >= min_hue_diff_deg:
+            donor_targets[s_idx] = (d_hue, diff)
+
+    aligned_info: list[dict[str, Any]] = []
+    if donor_targets:
+        preset = {
+            "target_hue": anchor_hue,
+            "spread": 0.52,
+            "sat_scale": 0.98,
+            "val_scale": 1.0,
+            "dark_desat": 0.08,
+        }
+        aligned_set = set(donor_targets.keys())
+        recolored_parts: set[str] = set()
+
+        for s_idx in sorted(aligned_set):
+            s_part = f"ppt/slides/slide{s_idx}.xml"
+            xml_cnt = 0
+            if s_part in zmap and s_part not in recolored_parts:
+                new_xml, xml_cnt = recolor_xml_bytes(zmap[s_part], preset, "all_cool")
+                if xml_cnt > 0:
+                    zmap[s_part] = new_xml
+                recolored_parts.add(s_part)
+
+            m_cnt = 0
+            for m_part in sorted(slide_media.get(s_idx, ())):
+                if m_part in recolored_parts or m_part not in zmap:
+                    continue
+                if media_to_slides.get(m_part) == {s_idx} and len(zmap[m_part]) < 512 * 1024:
+                    new_blob, chg = recolor_media_blob(m_part, zmap[m_part], preset, "all_cool")
+                    if chg:
+                        zmap[m_part] = new_blob
+                        m_cnt += 1
+                    recolored_parts.add(m_part)
+
+            d_hue, diff = donor_targets[s_idx]
+            aligned_info.append({
+                "slide": s_idx,
+                "donor_hue": round(d_hue, 1),
+                "target_hue": round(anchor_hue, 1),
+                "hue_diff": round(diff, 1),
+                "xml_colors_shifted": xml_cnt,
+                "media_recolored": m_cnt,
+            })
+
+        for c_part, refs in sorted(chart_to_slides.items()):
+            if refs and refs.issubset(aligned_set) and c_part in zmap and c_part not in recolored_parts:
+                new_c, c_cnt = recolor_xml_bytes(zmap[c_part], preset, "all_cool")
+                if c_cnt > 0:
+                    zmap[c_part] = new_c
+                recolored_parts.add(c_part)
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".openppt_align_", suffix=".pptx", dir=str(out_p.parent))
+    os.close(fd)
+    tmp_p = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(str(tmp_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item, orig_data in zip_items:
+                if item.is_dir():
+                    zout.writestr(item, orig_data)
+                else:
+                    zout.writestr(item, zmap.get(item.filename, orig_data))
+        os.replace(str(tmp_p), str(out_p))
+    finally:
+        if tmp_p.exists():
+            tmp_p.unlink(missing_ok=True)
+
+    return {
+        "anchor_hue": round(anchor_hue, 1),
+        "aligned_slides": aligned_info,
+    }

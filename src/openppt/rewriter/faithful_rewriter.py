@@ -1,0 +1,2001 @@
+"""Lossless in-place OOXML rewriter for assembled template decks and comprehensive post-audit."""
+from __future__ import annotations
+
+import copy
+import io
+import json
+from pathlib import Path
+import posixpath
+import re
+from typing import Any, Optional
+import zipfile
+
+from lxml import etree as ET
+import openpyxl
+from PIL import Image
+
+from ..engines.charts_tables import VIEW3D_CHART_TYPES, build_standalone_chart_parts
+from ..ir import resolve_peak_callout, validate_chart_data
+from ..ooxml.package import A_NS, C_NS, CT_NS, P_NS, R_NS, REL_NS
+from ..ooxml.primitives import attach_text_body, inject_picture_box, make_shape_sp
+from ..ooxml.typography import measure_text, substitute_cjk_or_latin_font
+from ..palettes import best_text_on, get_palette, wcag_contrast
+from ..privacy.sanitizer import audit_pptx_privacy, sanitize_pptx_zmap
+from ..visuals.domain_artists import render_hud_edge_flare_rgba
+from ..visuals.visual_compositor import composite_replacement_image
+from ..visuals.visual_constraints import verify_visual_assets
+from .slot_contract import _iter_tree_world, _rels_path, _resolve_rel, _slide_paths_and_size, cjk_units, extract_slot_contract
+
+EMU_PER_PT = 12700.0
+ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+
+# Symbol and theme-reference font tokens left untouched
+THEME_OR_SYMBOL_FONTS: set[str] = {
+    "+mj-ea",
+    "+mn-ea",
+    "+mj-lt",
+    "+mn-lt",
+    "Wingdings",
+    "Wingdings 2",
+    "Wingdings 3",
+    "Webdings",
+    "Symbol",
+    "Arial Unicode MS",
+}
+
+FORBIDDEN_BODY_DISPLAY_FONTS: set[str] = {
+    "优设标题黑",
+    "创客贴金刚体",
+    "演示镇魂行楷",
+    "演示夏行楷",
+    "得意黑",
+}
+
+# Alias map converting legacy / PostScript names into GDI-registered families
+FONT_ALIAS_MAP: dict[str, str] = {
+    "YouSheBiaoTiHei": "优设标题黑",
+    "SlideTownsoul": "演示镇魂行楷",
+    "Slidexiaxing": "演示夏行楷",
+    "CKTKingKong": "创客贴金刚体",
+    "TencentSans": "腾讯体 W7",
+    "Alibaba PuHuiTi": "阿里巴巴普惠体 R",
+    "OPPOSans": "OPPOSans R",
+    "思源黑体 CN": "Source Han Sans CN",
+    "思源黑体 CN Regular": "Source Han Sans CN",
+    "思源黑体 CN Normal": "Source Han Sans CN",
+    "思源黑体 CN Medium": "Source Han Sans CN Medium",
+    "思源黑体 CN Bold": "Source Han Sans CN Bold",
+    "思源黑体 CN Heavy": "Source Han Sans CN Heavy",
+    "思源黑体 CN Light": "HarmonyOS Sans SC Light",
+    "思源宋体 CN": "Source Han Serif CN",
+    "思源宋体 CN Regular": "Source Han Serif CN",
+    "思源宋体 CN Medium": "Source Han Serif CN Medium",
+    "思源宋体 CN Bold": "Source Han Serif CN Bold",
+    "思源宋体 CN Heavy": "Source Han Serif SC Heavy",
+}
+
+# Installed Windows / Linux / macOS fonts accepted verbatim without substitution
+VERIFIED_WIN_FONTS: set[str] = {
+    "优设标题黑",
+    "演示镇魂行楷",
+    "演示夏行楷",
+    "演示新手书",
+    "演示流云楷",
+    "演示春风楷",
+    "演示悠然小楷",
+    "演示光芒体",
+    "创客贴金刚体",
+    "腾讯体 W7",
+    "腾讯字体",
+    "字体圈欣意冠黑体",
+    "字体圈欣意冠黑体2.0",
+    "三极行楷简体-粗",
+    "云峰飞云体",
+    "猫啃网风雅宋",
+    "方正姚体",
+    "HarmonyOS Sans SC",
+    "HarmonyOS Sans SC Thin",
+    "HarmonyOS Sans SC Light",
+    "HarmonyOS Sans SC Medium",
+    "HarmonyOS Sans SC Semibold",
+    "HarmonyOS Sans SC Bold",
+    "HarmonyOS Sans SC Black",
+    "鸿蒙黑体",
+    "鸿蒙黑体 Medium",
+    "鸿蒙黑体 Bold",
+    "鸿蒙黑体 Black",
+    "OPPOSans R",
+    "OPPOSans M",
+    "OPPOSans B",
+    "OPPOSans H",
+    "Alibaba PuHuiTi R",
+    "Alibaba PuHuiTi M",
+    "阿里巴巴普惠体 R",
+    "阿里巴巴普惠体 M",
+    "阿里巴巴普惠体 B",
+    "阿里巴巴普惠体 L",
+    "梦源黑体 CN W14",
+    "梦源黑体 CN W15",
+    "梦源黑体 CN W18",
+    "梦源黑体 CN W20",
+    "梦源黑体 CN W21",
+    "梦源黑体 CN W27",
+    "梦源宋体 CN W27",
+    "Source Han Sans CN",
+    "Source Han Sans CN Light",
+    "Source Han Sans CN Medium",
+    "Source Han Sans CN Bold",
+    "Source Han Sans CN Heavy",
+    "Source Han Serif CN",
+    "Source Han Serif CN Medium",
+    "Source Han Serif CN Bold",
+    "Source Han Serif CN Heavy",
+    "Source Han Serif SC Heavy",
+    "Noto Sans SC",
+    "Noto Sans SC Light",
+    "Noto Sans SC Medium",
+    "Noto Sans SC Bold",
+    "Noto Sans SC Black",
+    "Noto Serif SC",
+    "Noto Serif SC Medium",
+    "Noto Serif SC SemiBold",
+    "Noto Serif SC Bold",
+    "Noto Serif SC Black",
+    "Microsoft YaHei",
+    "微软雅黑",
+    "微软雅黑 Light",
+    "SimHei",
+    "黑体",
+    "SimSun",
+    "宋体",
+    "KaiTi",
+    "楷体",
+    "FangSong",
+    "仿宋",
+    "DengXian",
+    "等线",
+    "Bahnschrift",
+    "Bahnschrift SemiBold",
+    "Bebas Neue",
+    "Roboto",
+    "Roboto Light",
+    "Roboto Medium",
+    "Roboto Bold",
+    "Roboto Black",
+    "Georgia",
+    "Arial",
+    "Calibri",
+    "Consolas",
+    "Times New Roman",
+    "PingFang SC",
+    "WenQuanYi Micro Hei",
+    "Noto Sans CJK SC",
+}
+
+FORBIDDEN_PATTERNS: tuple[str, ...] = (
+    "点击添加",
+    "单击此处",
+    "请输入",
+    "这里输入",
+    "更换文字",
+    "添加小标题",
+    "添加文本",
+    "添加内容",
+    "文字是您思想的提炼",
+    "请在此处输入",
+    "半刻不晚",
+    "寻创设计",
+    "慧灵办公",
+    "广西民族大学",
+    "熊猫办公",
+    "摄图网",
+    "千图网",
+    "千库网",
+    "包图网",
+    "稻壳儿",
+    "优品PPT",
+    "第一PPT",
+    "某某科技",
+    "某某大学",
+    "某某学院",
+    "汇报人：XXX",
+    "指导老师：XXX",
+    "YOUR LOGO",
+    "Lorem ipsum",
+    "ipsum dolor",
+    "consectetur adipiscing",
+    "LOGO HERE",
+    "{{title}}",
+    "{{body}}",
+    "{{badge}}",
+)
+
+MASTER_WATERMARK_RE = re.compile(
+    r"(熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|51ppt|tudou|iban|sheji99|半刻不晚|寻创设计)",
+    re.IGNORECASE,
+)
+
+
+def _strip_middle_dots(text: str) -> str:
+    return text.replace("\u00b7", " ").replace("・", " ")
+
+
+def _map_font_alias(name: Optional[str]) -> str:
+    s = str(name or "").strip()
+    return FONT_ALIAS_MAP.get(s, s)
+
+
+def _coerce_font_profile(raw_profile: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Normalize either rich `STYLE_FONT_PROFILES` or shorthand `{title, body, latin}` into unified schema."""
+    p = dict(raw_profile or {})
+    body_ea = _map_font_alias(p.get("body_ea") or p.get("body") or "HarmonyOS Sans SC")
+    body_lat = _map_font_alias(p.get("body_latin") or p.get("latin") or p.get("num") or body_ea)
+    body_bold_ea = _map_font_alias(p.get("body_bold_ea") or p.get("heading_ea") or ("HarmonyOS Sans SC Medium" if body_ea == "HarmonyOS Sans SC" else body_ea))
+    display_ea = _map_font_alias(p.get("display_ea") or p.get("title") or "优设标题黑")
+    display_lat = _map_font_alias(p.get("display_latin") or p.get("title_latin") or display_ea)
+    heading_ea = _map_font_alias(p.get("heading_ea") or body_bold_ea)
+    heading_lat = _map_font_alias(p.get("heading_latin") or body_lat)
+    hero_brush = _map_font_alias(p.get("hero_brush_ea") or "演示镇魂行楷")
+    return {
+        "display_ea": display_ea,
+        "display_latin": display_lat,
+        "heading_ea": heading_ea,
+        "heading_latin": heading_lat,
+        "body_bold_ea": body_bold_ea,
+        "body_ea": body_ea,
+        "body_latin": body_lat,
+        "hero_brush_ea": hero_brush,
+        "display_min_pt": float(p.get("display_min_pt", 26.0)),
+    }
+
+
+def _set_typeface(rpr: ET._Element, ea_font: str, latin_font: str) -> None:
+    """Set `<a:latin>`, `<a:ea>`, and `<a:cs>` in strict OOXML `<a:rPr>` child order."""
+    for tname in ("latin", "ea", "cs"):
+        el = rpr.find(f"{{{A_NS}}}{tname}")
+        if el is not None:
+            rpr.remove(el)
+    insert_before = {
+        f"{{{A_NS}}}sym",
+        f"{{{A_NS}}}hlinkClick",
+        f"{{{A_NS}}}hlinkMouseOver",
+        f"{{{A_NS}}}rtl",
+        f"{{{A_NS}}}extLst",
+    }
+    pos = len(rpr)
+    for i, ch in enumerate(rpr):
+        if ch.tag in insert_before:
+            pos = i
+            break
+    for off, (tname, face) in enumerate((("latin", latin_font), ("ea", ea_font), ("cs", latin_font))):
+        el = ET.Element(f"{{{A_NS}}}{tname}")
+        el.set("typeface", face)
+        rpr.insert(pos + off, el)
+
+
+def _pick_font_for_run(
+    pt: float,
+    is_bold: bool,
+    orig_font: str,
+    font_profile: dict[str, Any],
+    *,
+    text_u: float = 0.0,
+    is_sentence: bool = False,
+) -> tuple[str, str]:
+    """Select size/weight/brush-aware `(ea_font, latin_font)` pair from verified GDI fonts."""
+    fp = _coerce_font_profile(font_profile)
+    display_floor = float(fp.get("display_min_pt", 28.0))
+    if pt < display_floor and (text_u > 10.5 or (is_sentence and pt < 21.0)):
+        ea = fp["body_bold_ea"] if is_bold else fp["body_ea"]
+        lat = fp["body_latin"]
+        if ea in FORBIDDEN_BODY_DISPLAY_FONTS:
+            ea = "HarmonyOS Sans SC Medium" if is_bold else "HarmonyOS Sans SC"
+        if lat in FORBIDDEN_BODY_DISPLAY_FONTS:
+            lat = "HarmonyOS Sans SC"
+        return (ea, lat)
+
+    low = (orig_font or "").lower()
+
+    is_brush = any(
+        k in orig_font
+        for k in ("新手书", "手书", "行楷", "镇魂", "流云", "春风", "夏行", "飞云", "飞龙", "悠然", "狂草", "毛笔")
+    )
+    if is_brush:
+        return (fp["hero_brush_ea"], fp["display_latin"])
+
+    is_heavy = any(k in low for k in ("heavy", "black", "粗", "金刚", "标题", "冠黑", "奥运", "w27"))
+    is_medium = any(k in low for k in ("medium", "bold", "semibold", "w7", "w21", "旗黑", "雅宋"))
+    if pt >= float(fp["display_min_pt"]) or (pt >= 20.0 and (is_heavy or is_bold)):
+        return (fp["display_ea"], fp["display_latin"])
+    if is_bold or pt >= 17.5 or is_medium:
+        return (fp["heading_ea"] if pt >= 17.5 else fp["body_bold_ea"], fp["heading_latin"] if pt >= 17.5 else fp["body_latin"])
+    return (fp["body_ea"], fp["body_latin"])
+
+
+def _normalize_rpr(
+    rpr: ET._Element,
+    font_profile: dict[str, Any],
+    *,
+    sz_override: Optional[float] = None,
+    bold_override: Optional[bool] = None,
+    spc_override: Optional[int] = None,
+    color_override: Optional[str] = None,
+    font_ea_override: Optional[str] = None,
+    font_latin_override: Optional[str] = None,
+    min_pt_floor: Optional[float] = None,
+    scale_factor: float = 1.0,
+    fallback_pt: float = 14.0,
+    text_u: float = 0.0,
+    is_sentence: bool = False,
+) -> None:
+    if sz_override is not None:
+        rpr.set("sz", str(int(round(max(6.0, float(sz_override)) * 100))))
+    else:
+        cur_sz = rpr.get("sz")
+        if cur_sz and cur_sz.isdigit() and scale_factor < 0.999:
+            orig_pt = int(cur_sz) / 100.0
+            scaled_pt = orig_pt * scale_factor
+            if min_pt_floor is not None:
+                floor_pt = min(orig_pt, float(min_pt_floor))
+                scaled_pt = max(floor_pt, scaled_pt)
+            rpr.set("sz", str(int(round(scaled_pt * 100))))
+
+    if bold_override is not None:
+        rpr.set("b", "1" if bold_override else "0")
+    if spc_override is not None:
+        rpr.set("spc", str(int(spc_override)))
+
+    if color_override is not None:
+        hex_c = str(color_override).strip().lstrip("#").upper()
+        if re.fullmatch(r"[0-9A-Fa-f]{6}", hex_c):
+            for fill_tag in ("solidFill", "gradFill", "noFill", "pattFill", "blipFill"):
+                old = rpr.find(f"{{{A_NS}}}{fill_tag}")
+                if old is not None:
+                    rpr.remove(old)
+            sf = ET.Element(f"{{{A_NS}}}solidFill")
+            ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hex_c)
+            rpr.insert(0, sf)
+
+    ea_el = rpr.find(f"{{{A_NS}}}ea")
+    lat_el = rpr.find(f"{{{A_NS}}}latin")
+    orig_ea = ea_el.get("typeface", "") if ea_el is not None else ""
+    orig_lat = lat_el.get("typeface", "") if lat_el is not None else ""
+    orig_any = orig_ea or orig_lat
+    if orig_any in THEME_OR_SYMBOL_FONTS and not font_ea_override and not font_latin_override:
+        return
+
+    cur_sz_str = rpr.get("sz")
+    eff_pt = int(cur_sz_str) / 100.0 if cur_sz_str and cur_sz_str.isdigit() else fallback_pt
+    if (text_u > 10.5 or (is_sentence and eff_pt < 21.0)) and eff_pt < 19.0:
+        rpr.attrib.pop("i", None)
+    eff_bold = rpr.get("b") in ("1", "true")
+    picked_ea, picked_lat = _pick_font_for_run(
+        eff_pt,
+        eff_bold,
+        orig_any,
+        font_profile,
+        text_u=text_u,
+        is_sentence=is_sentence,
+    )
+
+    final_ea = _map_font_alias(font_ea_override) if font_ea_override else picked_ea
+    if font_latin_override:
+        final_lat = _map_font_alias(font_latin_override)
+    elif font_ea_override and font_ea_override in VERIFIED_WIN_FONTS:
+        final_lat = final_ea
+    else:
+        final_lat = picked_lat
+    _set_typeface(rpr, final_ea, final_lat)
+
+
+def _set_paragraph_text_preserve_style(
+    p_el: ET._Element,
+    text: str,
+    *,
+    font_profile: dict[str, str],
+    sz_override: Optional[float] = None,
+    bold_override: Optional[bool] = None,
+    spc_override: Optional[int] = None,
+    color_override: Optional[str] = None,
+    algn_override: Optional[str] = None,
+    line_spc_pct: Optional[int] = None,
+    min_pt_floor: Optional[float] = None,
+    template_rPr: Optional[ET._Element] = None,
+    font_ea_override: Optional[str] = None,
+    font_latin_override: Optional[str] = None,
+    scale_factor: float = 1.0,
+) -> None:
+    clean_text = _strip_middle_dots(text)
+    text_u = cjk_units(clean_text)
+    is_sentence = any(ch in clean_text for ch in "。，；：、！？,;")
+
+    # Capture fallback default size & bold from paragraph's defRPr when runs omit sz
+    ppr_existing = p_el.find(f"{{{A_NS}}}pPr")
+    def_rpr = ppr_existing.find(f"{{{A_NS}}}defRPr") if ppr_existing is not None else None
+    def_pt = 14.0
+    if def_rpr is not None and def_rpr.get("sz", "").isdigit():
+        def_pt = int(def_rpr.get("sz", "1400")) / 100.0
+
+    eff_line_spc_pct = line_spc_pct
+    if eff_line_spc_pct is None and text_u >= 15.0 and def_pt <= 18.0 and (sz_override is None or float(sz_override) <= 18.0):
+        old_ls = ppr_existing.find(f"{{{A_NS}}}lnSpc") if ppr_existing is not None else None
+        spc_pct_el = old_ls.find(f"{{{A_NS}}}spcPct") if old_ls is not None else None
+        cur_spc_val = int(spc_pct_el.get("val", "0")) if spc_pct_el is not None and (spc_pct_el.get("val") or "").isdigit() else 0
+        if cur_spc_val < 120000:
+            eff_line_spc_pct = 128
+
+    if algn_override is not None or eff_line_spc_pct is not None:
+        ppr = ppr_existing
+        if ppr is None:
+            ppr = ET.Element(f"{{{A_NS}}}pPr")
+            p_el.insert(0, ppr)
+        if algn_override is not None:
+            ppr.set("algn", str(algn_override))
+        if eff_line_spc_pct is not None:
+            old_ls = ppr.find(f"{{{A_NS}}}lnSpc")
+            if old_ls is not None:
+                ppr.remove(old_ls)
+            ls = ET.Element(f"{{{A_NS}}}lnSpc")
+            ET.SubElement(ls, f"{{{A_NS}}}spcPct", val=str(int(eff_line_spc_pct) * 1000))
+            ppr.insert(0, ls)
+
+    # Capture style from existing first run if template_rPr wasn't given
+    run_rpr = None
+    first_r = p_el.find(f"{{{A_NS}}}r")
+    if first_r is not None and first_r.find(f"{{{A_NS}}}rPr") is not None:
+        run_rpr = copy.deepcopy(first_r.find(f"{{{A_NS}}}rPr"))
+    elif template_rPr is not None:
+        run_rpr = copy.deepcopy(template_rPr)
+    elif def_rpr is not None:
+        run_rpr = copy.deepcopy(def_rpr)
+        run_rpr.tag = f"{{{A_NS}}}rPr"
+    else:
+        run_rpr = ET.Element(f"{{{A_NS}}}rPr", lang="zh-CN", dirty="0")
+
+    _normalize_rpr(
+        run_rpr,
+        font_profile,
+        sz_override=sz_override,
+        bold_override=bold_override,
+        spc_override=spc_override,
+        color_override=color_override,
+        font_ea_override=font_ea_override,
+        font_latin_override=font_latin_override,
+        min_pt_floor=min_pt_floor,
+        scale_factor=scale_factor,
+        fallback_pt=def_pt,
+        text_u=text_u,
+        is_sentence=is_sentence,
+    )
+
+    # Normalize <a:defRPr> so paragraph-level fallback fonts also stay verified
+    if def_rpr is not None:
+        _normalize_rpr(
+            def_rpr,
+            font_profile,
+            font_ea_override=font_ea_override,
+            font_latin_override=font_latin_override,
+            fallback_pt=def_pt,
+            text_u=text_u,
+            is_sentence=is_sentence,
+        )
+
+    # Remove old runs, breaks, fields while retaining <a:pPr> & <a:endParaRPr>
+    end_para = p_el.find(f"{{{A_NS}}}endParaRPr")
+    for ch in list(p_el):
+        if ch.tag.split("}")[-1] in ("r", "br", "fld"):
+            p_el.remove(ch)
+
+    if end_para is not None:
+        _normalize_rpr(
+            end_para,
+            font_profile,
+            sz_override=sz_override,
+            bold_override=bold_override,
+            color_override=color_override,
+            font_ea_override=font_ea_override,
+            font_latin_override=font_latin_override,
+            min_pt_floor=min_pt_floor,
+            scale_factor=scale_factor,
+            fallback_pt=def_pt,
+            text_u=text_u,
+            is_sentence=is_sentence,
+        )
+
+    lines = clean_text.split("\n")
+    insert_idx = 1 if p_el.find(f"{{{A_NS}}}pPr") is not None else 0
+    for li, line_str in enumerate(lines):
+        if li > 0:
+            br = ET.Element(f"{{{A_NS}}}br")
+            br.append(copy.deepcopy(run_rpr))
+            p_el.insert(insert_idx, br)
+            insert_idx += 1
+        r_el = ET.Element(f"{{{A_NS}}}r")
+        r_el.append(copy.deepcopy(run_rpr))
+        t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+        t_el.text = line_str
+        p_el.insert(insert_idx, r_el)
+        insert_idx += 1
+
+
+def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
+    xf = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+    if xf is None:
+        return
+    off = xf.find(f"{{{A_NS}}}off")
+    ext = xf.find(f"{{{A_NS}}}ext")
+    if off is not None:
+        off.set("x", str(int(round(int(off.get("x", "0")) + dx * EMU_PER_PT))))
+        off.set("y", str(int(round(int(off.get("y", "0")) + dy * EMU_PER_PT))))
+    if ext is not None:
+        ext.set("cx", str(max(int(EMU_PER_PT), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT)))))
+        ext.set("cy", str(max(int(EMU_PER_PT), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT)))))
+
+
+def apply_slot_spec(
+    sp: ET._Element,
+    spec: Any,
+    font_profile: dict[str, str],
+    *,
+    default_min_body_pt: float = 9.5,
+) -> bool:
+    """Apply a rewrite spec (`str`, `list[str]`, `dict[int, str]`, or rich style dict) to `<p:sp>`.
+
+    Returns True if shape was updated/removed.
+    """
+    txBody = sp.find(f"{{{P_NS}}}txBody")
+    if txBody is None:
+        return False
+
+    opts: dict[str, Any] = {}
+    if isinstance(spec, dict):
+        opts = spec
+        t_val = spec.get("t", None)
+    else:
+        t_val = spec
+
+    if opts.get("hide"):
+        parent = sp.getparent()
+        if parent is not None:
+            parent.remove(sp)
+        return True
+
+    dx = float(opts.get("dx", 0.0))
+    dy = float(opts.get("dy", 0.0))
+    dw = float(opts.get("dw", 0.0))
+    dh = float(opts.get("dh", 0.0))
+    if any((dx, dy, dw, dh)):
+        _nudge_shape_box(sp, dx=dx, dy=dy, dw=dw, dh=dh)
+
+    bodyPr = txBody.find(f"{{{A_NS}}}bodyPr")
+    if bodyPr is not None:
+        if "wrap" in opts:
+            bodyPr.set("wrap", "square" if opts["wrap"] else "none")
+        if "margin_lr" in opts:
+            m_emu = str(int(round(float(opts["margin_lr"]) * EMU_PER_PT)))
+            bodyPr.set("lIns", m_emu)
+            bodyPr.set("rIns", m_emu)
+        if "anchor" in opts:
+            bodyPr.set("anchor", str(opts["anchor"]))
+        nf = bodyPr.find(f"{{{A_NS}}}normAutofit")
+        if nf is not None and opts.get("clear_autofit", True):
+            bodyPr.remove(nf)
+
+    if t_val is None:
+        return True
+
+    all_ps = txBody.findall(f"{{{A_NS}}}p")
+    if not all_ps:
+        return False
+
+    non_empty_ps = [p for p in all_ps if "".join(t.text or "" for t in p.findall(f".//{{{A_NS}}}t")).strip()]
+    target_ps = non_empty_ps if non_empty_ps else [all_ps[0]]
+    orig_full = "\n".join(
+        "".join(t.text or "" for t in p.findall(f".//{{{A_NS}}}t")).strip()
+        for p in target_ps
+    )
+    orig_u = cjk_units(orig_full)
+
+    # Proportional gentle auto-fit guard only when no explicit `sz` override was supplied
+    auto_scale = 1.0
+    if opts.get("sz") is None and orig_u >= 1.8:
+        new_full = (
+            "\n".join(str(x) for x in t_val)
+            if isinstance(t_val, list)
+            else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
+        )
+        new_u = cjk_units(new_full)
+        if new_u > 1.12 * orig_u:
+            auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+
+    tmpl_rPr = None
+    for p in target_ps:
+        r0 = p.find(f"{{{A_NS}}}r")
+        if r0 is not None and r0.find(f"{{{A_NS}}}rPr") is not None:
+            tmpl_rPr = copy.deepcopy(r0.find(f"{{{A_NS}}}rPr"))
+            break
+
+    kwargs: dict[str, Any] = dict(
+        font_profile=font_profile,
+        sz_override=opts.get("sz"),
+        bold_override=opts.get("b"),
+        spc_override=opts.get("spc"),
+        color_override=opts.get("col"),
+        algn_override=opts.get("algn"),
+        line_spc_pct=opts.get("line_pct"),
+        min_pt_floor=opts.get("min_pt", default_min_body_pt),
+        template_rPr=tmpl_rPr,
+        font_ea_override=opts.get("font_ea"),
+        font_latin_override=opts.get("font_latin"),
+        scale_factor=auto_scale,
+    )
+
+    if isinstance(t_val, str):
+        if t_val == "":
+            for p in all_ps:
+                _set_paragraph_text_preserve_style(p, "", **kwargs)
+            return True
+        _set_paragraph_text_preserve_style(target_ps[0], t_val, **kwargs)
+        for extra in all_ps:
+            if extra is not target_ps[0]:
+                txBody.remove(extra)
+    elif isinstance(t_val, list):
+        for i, txt in enumerate(t_val):
+            if i < len(target_ps):
+                _set_paragraph_text_preserve_style(target_ps[i], str(txt), **kwargs)
+            else:
+                new_p = copy.deepcopy(target_ps[-1])
+                txBody.append(new_p)
+                target_ps.append(new_p)
+                _set_paragraph_text_preserve_style(new_p, str(txt), **kwargs)
+        keep_set = set(target_ps[: len(t_val)])
+        for p in list(txBody.findall(f"{{{A_NS}}}p")):
+            if p not in keep_set and len(txBody.findall(f"{{{A_NS}}}p")) > max(1, len(t_val)):
+                if opts.get("keep_empty_spacers"):
+                    txt_p = "".join(t.text or "" for t in p.findall(f".//{{{A_NS}}}t")).strip()
+                    if not txt_p:
+                        continue
+                txBody.remove(p)
+    elif isinstance(t_val, dict):
+        for k_idx, txt in t_val.items():
+            idx = int(k_idx)
+            if 0 <= idx < len(all_ps):
+                _set_paragraph_text_preserve_style(all_ps[idx], str(txt), **kwargs)
+    return True
+
+
+def update_table_in_place(
+    tbl_frame: ET._Element,
+    tbl_spec: Any,
+    font_profile: dict[str, str],
+    *,
+    default_min_body_pt: float = 9.0,
+) -> bool:
+    """Update `<a:tbl>` cells in place while preserving fills, borders, anchors, and spans."""
+    tbl = tbl_frame.find(f".//{{{A_NS}}}tbl")
+    if tbl is None:
+        return False
+    rows = tbl.findall(f"{{{A_NS}}}tr")
+    grid_cols = tbl.findall(f"./{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol")
+    col_widths_pt = [int(gc.get("w", "1270000")) / EMU_PER_PT for gc in grid_cols]
+
+    cell_map: dict[tuple[int, int], Any] = {}
+    trim_rows: Optional[int] = None
+    default_col_override: Optional[str] = None
+    default_sz_override: Optional[float] = None
+    if isinstance(tbl_spec, dict):
+        if "trim_rows" in tbl_spec:
+            tr_val = tbl_spec["trim_rows"]
+            if tr_val is True and isinstance(tbl_spec.get("cells"), list):
+                trim_rows = len(tbl_spec["cells"])
+            elif isinstance(tr_val, int):
+                trim_rows = tr_val
+        default_col_override = tbl_spec.get("col")
+        default_sz_override = tbl_spec.get("sz")
+        raw_cells = tbl_spec.get("cells", tbl_spec)
+        if isinstance(raw_cells, list):
+            for ri, row_vals in enumerate(raw_cells):
+                if isinstance(row_vals, list):
+                    for ci, val in enumerate(row_vals):
+                        if val is not None:
+                            cell_map[(ri, ci)] = val
+        elif isinstance(raw_cells, dict):
+            for k, val in raw_cells.items():
+                if isinstance(k, tuple):
+                    cell_map[(int(k[0]), int(k[1]))] = val
+                elif isinstance(k, str) and "," in k:
+                    a, b = k.split(",", 1)
+                    cell_map[(int(a.strip()), int(b.strip()))] = val
+    elif isinstance(tbl_spec, list):
+        for ri, row_vals in enumerate(tbl_spec):
+            if isinstance(row_vals, list):
+                for ci, val in enumerate(row_vals):
+                    if val is not None:
+                        cell_map[(ri, ci)] = val
+
+    for (ri, ci), spec in cell_map.items():
+        if ri < 0 or ri >= len(rows):
+            continue
+        tcs = rows[ri].findall(f"{{{A_NS}}}tc")
+        if ci < 0 or ci >= len(tcs):
+            continue
+        tc = tcs[ci]
+        txBody = tc.find(f"{{{A_NS}}}txBody")
+        if txBody is None:
+            continue
+        opts = spec if isinstance(spec, dict) else {"t": spec}
+        t_val = opts.get("t")
+        if t_val is None:
+            continue
+        ps = txBody.findall(f"{{{A_NS}}}p")
+        if not ps:
+            ps = [ET.SubElement(txBody, f"{{{A_NS}}}p")]
+        orig_cell_txt = "".join(t.text or "" for p_i in ps for t in p_i.findall(f".//{{{A_NS}}}t")).strip()
+        orig_u = cjk_units(orig_cell_txt)
+        new_u = cjk_units(str(t_val))
+        cell_scale = 1.0
+        if opts.get("sz") is None and default_sz_override is None:
+            if orig_u >= 1.5 and new_u > 1.15 * orig_u:
+                cell_scale = min(cell_scale, max(0.75, (1.08 * orig_u / new_u) ** 0.7))
+            if ci < len(col_widths_pt) and col_widths_pt[ci] > 20.0 and new_u * 10.5 > col_widths_pt[ci] * 1.15:
+                cell_scale = min(cell_scale, max(0.75, (col_widths_pt[ci] * 1.1) / max(1.0, new_u * 10.5)))
+
+        _set_paragraph_text_preserve_style(
+            ps[0],
+            str(t_val),
+            font_profile=font_profile,
+            sz_override=opts.get("sz", default_sz_override),
+            bold_override=opts.get("b"),
+            color_override=opts.get("col", default_col_override),
+            algn_override=opts.get("algn"),
+            min_pt_floor=opts.get("min_pt", default_min_body_pt),
+            scale_factor=cell_scale,
+        )
+        for extra in ps[1:]:
+            txBody.remove(extra)
+
+    if trim_rows is not None and 1 <= trim_rows < len(rows):
+        for r_extra in rows[trim_rows:]:
+            tbl.remove(r_extra)
+    return True
+
+
+def _update_chart_cache(ref_container: Optional[ET._Element], values: list[Any], *, is_numeric: bool) -> None:
+    if ref_container is None:
+        return
+    # Handle strRef / multiLvlStrRef / numRef
+    ml_ref = ref_container.find(f"{{{C_NS}}}multiLvlStrRef")
+    if ml_ref is not None and not is_numeric:
+        parent = ml_ref.getparent()
+        f_el = ml_ref.find(f"{{{C_NS}}}f")
+        sr = ET.Element(f"{{{C_NS}}}strRef")
+        if f_el is not None:
+            sr.append(copy.deepcopy(f_el))
+        parent.replace(ml_ref, sr)
+        target = sr
+    else:
+        target = ref_container.find(f"{{{C_NS}}}numRef" if is_numeric else f"{{{C_NS}}}strRef")
+        if target is None:
+            target = ref_container.find(f"{{{C_NS}}}strRef" if is_numeric else f"{{{C_NS}}}numRef")
+        if target is None:
+            return
+    cache_tag = f"{{{C_NS}}}numCache" if target.tag.endswith("numRef") else f"{{{C_NS}}}strCache"
+    cache = target.find(cache_tag)
+    if cache is None:
+        cache = ET.SubElement(target, cache_tag)
+    for child in list(cache):
+        if child.tag in (f"{{{C_NS}}}ptCount", f"{{{C_NS}}}pt"):
+            cache.remove(child)
+    ET.SubElement(cache, f"{{{C_NS}}}ptCount", val=str(len(values)))
+    for i, val in enumerate(values):
+        pt = ET.SubElement(cache, f"{{{C_NS}}}pt", idx=str(i))
+        v_el = ET.SubElement(pt, f"{{{C_NS}}}v")
+        v_el.text = str(val)
+
+
+def update_chart_in_place(
+    zmap: dict[str, bytes],
+    chart_part: str,
+    xlsx_part: Optional[str],
+    chart_spec: dict[str, Any],
+    font_profile: dict[str, str],
+    *,
+    is_dark_stage: bool = False,
+    palette_name: Optional[str] = None,
+    ct_defaults: Optional[dict[str, str]] = None,
+) -> bool:
+    """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place."""
+    if chart_part not in zmap:
+        return False
+
+    if chart_spec.get("chart_type") and str(chart_spec.get("chart_type")) != "auto":
+        issues = validate_chart_data(chart_spec)
+        if issues:
+            raise ValueError("; ".join(item["detail"] for item in issues))
+        raw_ser = chart_spec.get("series")
+        spec_series: list[dict[str, Any]] = []
+        if isinstance(raw_ser, dict):
+            spec_series = [{"name": str(k), "values": list(v)} for k, v in raw_ser.items()]
+        elif isinstance(raw_ser, list):
+            for s in raw_ser:
+                if isinstance(s, dict):
+                    spec_series.append({"name": str(s.get("name", "Series")), "values": list(s.get("values", []))})
+        eff_mode = "flagship_3d" if is_dark_stage else "scientific"
+        eff_pal_name = str(palette_name or ("neon_blue" if is_dark_stage else "nsfc_navy"))
+        pal = get_palette(eff_pal_name, mode=eff_mode)
+        fp_coerced = _coerce_font_profile(font_profile)
+        chart_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC")
+        raw_pc = chart_spec.get("peak_callout", "")
+        clean_pc: str | bool = raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or ""))
+        c_payload = {
+            "chart_type": chart_spec.get("chart_type"),
+            "title": _strip_middle_dots(str(chart_spec.get("title") or "")),
+            "unit": _strip_middle_dots(str(chart_spec.get("unit") or "")),
+            "categories": [_strip_middle_dots(str(c)) for c in (chart_spec.get("categories") or [])],
+            "series": spec_series,
+            "peak_callout": clean_pc,
+            "show_pedestal": bool(chart_spec.get("show_pedestal", True)),
+            "colors": list(chart_spec.get("colors") or []),
+            "compact_labels": chart_spec.get("compact_labels"),
+            "hide_data_labels": bool(chart_spec.get("hide_data_labels", False)),
+            "num_fmt": str(chart_spec.get("num_fmt") or ""),
+        }
+        chart_bytes, xlsx_bytes = build_standalone_chart_parts(c_payload, pal, chart_font, xlsx_rel_id="rId1")
+
+        target_xlsx = xlsx_part
+        if not target_xlsx:
+            base_stem = Path(chart_part).stem
+            cand = f"ppt/embeddings/{base_stem}_data.xlsx"
+            idx_x = 1
+            while cand in zmap:
+                idx_x += 1
+                cand = f"ppt/embeddings/{base_stem}_data_{idx_x}.xlsx"
+            target_xlsx = cand
+
+        zmap[chart_part] = chart_bytes
+        zmap[target_xlsx] = xlsx_bytes
+        c_rels_p = _rels_path(chart_part)
+        rel_tgt = posixpath.relpath(target_xlsx, posixpath.dirname(chart_part))
+        rels_root = ET.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
+        ET.SubElement(
+            rels_root,
+            f"{{{REL_NS}}}Relationship",
+            Id="rId1",
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
+            Target=rel_tgt,
+        )
+        zmap[c_rels_p] = ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+        if ct_defaults is not None:
+            ct_defaults.setdefault(
+                "xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+            ct_defaults.setdefault(
+                "rels",
+                "application/vnd.openxmlformats-package.relationships+xml",
+            )
+        return True
+
+    if chart_spec.get("categories") is not None or chart_spec.get("series") is not None:
+        if chart_spec.get("categories") is not None and chart_spec.get("series") is not None:
+            issues = validate_chart_data(chart_spec)
+            if issues:
+                raise ValueError("; ".join(item["detail"] for item in issues))
+
+    root = ET.fromstring(zmap[chart_part])
+
+    # Purge legacy Excel callout <c:extLst> debris before label/color updates
+    for parent_tag in ("dLbls", "dLbl", "ser", "plotArea"):
+        for p_node in root.findall(f".//{{{C_NS}}}{parent_tag}"):
+            for ext_el in list(p_node.findall(f"{{{C_NS}}}extLst")):
+                p_node.remove(ext_el)
+    for ext_el in list(root.findall(f".//{{{C_NS}}}extLst")):
+        ext_xml = ET.tostring(ext_el, encoding="unicode")
+        if any(tok in ext_xml for tok in ("callout", "spPr", "wedgeRectCallout")):
+            parent = ext_el.getparent()
+            if parent is not None:
+                parent.remove(ext_el)
+
+    # Title + Unit
+    unit_s = _strip_middle_dots(str(chart_spec.get("unit") or "").strip())
+    if chart_spec.get("title") or unit_s:
+        t_nodes = root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}p")
+        if t_nodes:
+            raw_title = _strip_middle_dots(str(chart_spec.get("title") or "").strip())
+            if not raw_title:
+                raw_title = "".join(t.text or "" for t in t_nodes[0].findall(f".//{{{A_NS}}}t")).strip() or "核心数据趋势"
+            if unit_s and f"({unit_s.lower()})" not in raw_title.lower() and unit_s.lower() not in raw_title.lower():
+                raw_title = f"{raw_title} ({unit_s})"
+            _set_paragraph_text_preserve_style(
+                t_nodes[0],
+                raw_title,
+                font_profile=font_profile,
+                min_pt_floor=10.5,
+            )
+            parent_tb = t_nodes[0].getparent()
+            if parent_tb is not None:
+                for extra in t_nodes[1:]:
+                    parent_tb.remove(extra)
+
+    cats = chart_spec.get("categories")
+    raw_series = chart_spec.get("series")
+    norm_series: list[dict[str, Any]] = []
+    if isinstance(raw_series, dict):
+        for s_name, s_vals in raw_series.items():
+            norm_series.append({"name": str(s_name), "values": list(s_vals)})
+    elif isinstance(raw_series, list):
+        for item in raw_series:
+            if isinstance(item, dict):
+                norm_series.append({"name": str(item.get("name", "")), "values": list(item.get("values", []))})
+
+    ser_nodes = root.findall(f".//{{{C_NS}}}ser")
+    if norm_series and ser_nodes:
+        keep_n = min(len(ser_nodes), len(norm_series))
+        for si, s_node in enumerate(ser_nodes):
+            if si >= keep_n:
+                parent = s_node.getparent()
+                if parent is not None:
+                    parent.remove(s_node)
+                continue
+            s_spec = norm_series[si]
+            if s_spec.get("name"):
+                tx_node = s_node.find(f"{{{C_NS}}}tx")
+                if tx_node is not None:
+                    if tx_node.find(f"{{{C_NS}}}strRef") is not None:
+                        _update_chart_cache(tx_node, [s_spec["name"]], is_numeric=False)
+                    else:
+                        v_el = tx_node.find(f"{{{C_NS}}}v")
+                        if v_el is not None:
+                            v_el.text = _strip_middle_dots(s_spec["name"])
+            if cats is not None:
+                _update_chart_cache(s_node.find(f"{{{C_NS}}}cat"), [_strip_middle_dots(str(c)) for c in cats], is_numeric=False)
+                _update_chart_cache(s_node.find(f"{{{C_NS}}}xVal"), [_strip_middle_dots(str(c)) for c in cats], is_numeric=False)
+            vals = s_spec.get("values")
+            if vals is not None:
+                _update_chart_cache(s_node.find(f"{{{C_NS}}}val"), vals, is_numeric=True)
+                _update_chart_cache(s_node.find(f"{{{C_NS}}}yVal"), vals, is_numeric=True)
+
+    num_fmt = chart_spec.get("num_fmt")
+    if num_fmt:
+        for nf_el in root.findall(f".//{{{C_NS}}}numFmt"):
+            nf_el.set("formatCode", str(num_fmt))
+            nf_el.set("sourceLinked", "0")
+
+    is_circular = (
+        root.find(f".//{{{C_NS}}}pieChart") is not None
+        or root.find(f".//{{{C_NS}}}doughnutChart") is not None
+    )
+    if chart_spec.get("hide_data_labels"):
+        for dl in root.findall(f".//{{{C_NS}}}dLbls"):
+            for ch in list(dl):
+                dl.remove(ch)
+            ET.SubElement(dl, f"{{{C_NS}}}delete", val="1")
+    elif chart_spec.get("compact_labels", is_circular):
+        dl_flags = (
+            ("showLegendKey", "0"),
+            ("showVal", "0"),
+            ("showCatName", "1"),
+            ("showSerName", "0"),
+            ("showPercent", "1"),
+        )
+        after_tags = {
+            f"{{{C_NS}}}showBubbleSize",
+            f"{{{C_NS}}}separator",
+            f"{{{C_NS}}}showLeaderLines",
+            f"{{{C_NS}}}leaderLines",
+            f"{{{C_NS}}}extLst",
+        }
+        for dl in root.findall(f".//{{{C_NS}}}dLbls"):
+            del_el = dl.find(f"{{{C_NS}}}delete")
+            if del_el is not None:
+                dl.remove(del_el)
+            for tag_k, _ in dl_flags:
+                old = dl.find(f"{{{C_NS}}}{tag_k}")
+                if old is not None:
+                    dl.remove(old)
+            ins_pos = len(dl)
+            for idx_ch, ch in enumerate(list(dl)):
+                if ch.tag in after_tags:
+                    ins_pos = idx_ch
+                    break
+            for off_k, (tag_k, val_s) in enumerate(dl_flags):
+                dl.insert(ins_pos + off_k, ET.Element(f"{{{C_NS}}}{tag_k}", val=val_s))
+
+    slice_colors = chart_spec.get("colors")
+    if is_dark_stage and not slice_colors and ser_nodes:
+        has_dark_ser = False
+        for s_node in ser_nodes:
+            sp_targets = []
+            s_sp = s_node.find(f"{{{C_NS}}}spPr")
+            if s_sp is not None:
+                sp_targets.append(s_sp)
+            for dp in s_node.findall(f"{{{C_NS}}}dPt"):
+                dp_sp = dp.find(f"{{{C_NS}}}spPr")
+                if dp_sp is not None:
+                    sp_targets.append(dp_sp)
+            for sp_pr in sp_targets:
+                for clr in sp_pr.findall(f".//{{{A_NS}}}srgbClr"):
+                    hx = (clr.get("val") or "").strip().lstrip("#")
+                    if re.fullmatch(r"[0-9A-Fa-f]{6}", hx):
+                        rv, gv, bv = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+                        if max(rv, gv, bv) / 255.0 < 0.36:
+                            has_dark_ser = True
+                            break
+                if has_dark_ser:
+                    break
+            if has_dark_ser:
+                break
+        if has_dark_ser:
+            slice_colors = ["00E5FF", "38BDF8", "F59E0B", "10B981", "818CF8", "F472B6"]
+
+    if isinstance(slice_colors, list) and slice_colors and ser_nodes:
+        clean_hexes = [str(c).strip().lstrip("#").upper() for c in slice_colors if re.fullmatch(r"[0-9A-Fa-f]{6}", str(c).strip().lstrip("#"))]
+        if is_circular and clean_hexes:
+            s0 = ser_nodes[0]
+            existing_dpts = {
+                int(dp.find(f"{{{C_NS}}}idx").get("val")): dp
+                for dp in s0.findall(f"{{{C_NS}}}dPt")
+                if dp.find(f"{{{C_NS}}}idx") is not None and (dp.find(f"{{{C_NS}}}idx").get("val") or "").isdigit()
+            }
+            for pi, hx in enumerate(clean_hexes):
+                dp = existing_dpts.get(pi)
+                if dp is None:
+                    dp = ET.Element(f"{{{C_NS}}}dPt")
+                    ET.SubElement(dp, f"{{{C_NS}}}idx", val=str(pi))
+                    ins_at = len(s0)
+                    for idx_c, ch in enumerate(list(s0)):
+                        if ch.tag in (f"{{{C_NS}}}dLbls", f"{{{C_NS}}}cat", f"{{{C_NS}}}val"):
+                            ins_at = idx_c
+                            break
+                    s0.insert(ins_at, dp)
+                old_sp = dp.find(f"{{{C_NS}}}spPr")
+                if old_sp is not None:
+                    dp.remove(old_sp)
+                sp_pr = ET.SubElement(dp, f"{{{C_NS}}}spPr")
+                sf = ET.SubElement(sp_pr, f"{{{A_NS}}}solidFill")
+                ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hx)
+                ln = ET.SubElement(sp_pr, f"{{{A_NS}}}ln", w="19050")
+                ET.SubElement(ln, f"{{{A_NS}}}noFill")
+        elif clean_hexes:
+            for si, s_node in enumerate(ser_nodes):
+                hx = clean_hexes[si % len(clean_hexes)]
+                old_sp = s_node.find(f"{{{C_NS}}}spPr")
+                had_ln = old_sp is not None and old_sp.find(f"{{{A_NS}}}ln") is not None and old_sp.find(f"{{{A_NS}}}solidFill") is None
+                if old_sp is not None:
+                    s_node.remove(old_sp)
+                sp_pr = ET.Element(f"{{{C_NS}}}spPr")
+                if had_ln:
+                    ln_el = ET.SubElement(sp_pr, f"{{{A_NS}}}ln", w="28575")
+                    sf = ET.SubElement(ln_el, f"{{{A_NS}}}solidFill")
+                    ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hx)
+                else:
+                    sf = ET.SubElement(sp_pr, f"{{{A_NS}}}solidFill")
+                    ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hx)
+                ins_s = len(s_node)
+                for idx_c, ch in enumerate(list(s_node)):
+                    if ch.tag in (f"{{{C_NS}}}invertIfNegative", f"{{{C_NS}}}dPt", f"{{{C_NS}}}dLbls", f"{{{C_NS}}}cat", f"{{{C_NS}}}val"):
+                        ins_s = idx_c
+                        break
+                s_node.insert(ins_s, sp_pr)
+
+    if is_dark_stage:
+        safe_label_fonts = {
+            "HarmonyOS Sans SC",
+            "HarmonyOS Sans SC Medium",
+            "OPPOSans R",
+            "OPPOSans M",
+            "OPPOSans B",
+            "Microsoft YaHei",
+            "Arial",
+            "Bahnschrift",
+        }
+        fp_coerced = _coerce_font_profile(font_profile)
+        label_font = str(fp_coerced.get("body_bold_ea") or "HarmonyOS Sans SC Medium")
+        rpr_nodes = root.findall(f".//{{{C_NS}}}dLbls//{{{A_NS}}}defRPr") + root.findall(f".//{{{C_NS}}}dLbl//{{{A_NS}}}rPr")
+        for rpr_n in rpr_nodes:
+            sf = rpr_n.find(f"{{{A_NS}}}solidFill")
+            if sf is not None:
+                sc_el = sf.find(f"{{{A_NS}}}schemeClr")
+                sr_el = sf.find(f"{{{A_NS}}}srgbClr")
+                needs_bright = sc_el is not None and (sc_el.get("val") or "").lower() in ("tx1", "dk1")
+                if not needs_bright and sr_el is not None:
+                    hx = (sr_el.get("val") or "").strip().lstrip("#")
+                    if re.fullmatch(r"[0-9A-Fa-f]{6}", hx):
+                        rv, gv, bv = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+                        if max(rv, gv, bv) / 255.0 < 0.48:
+                            needs_bright = True
+                if needs_bright:
+                    for ch_sf in list(sf):
+                        sf.remove(ch_sf)
+                    ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val="F8FAFC")
+            elif not any(
+                rpr_n.find(f"{{{A_NS}}}{ft}") is not None
+                for ft in ("noFill", "gradFill", "blipFill", "pattFill", "grpFill")
+            ):
+                sf_new = ET.Element(f"{{{A_NS}}}solidFill")
+                ET.SubElement(sf_new, f"{{{A_NS}}}srgbClr", val="F8FAFC")
+                ins_r = 1 if rpr_n.find(f"{{{A_NS}}}ln") is not None else 0
+                rpr_n.insert(ins_r, sf_new)
+
+            for tag_n in ("latin", "ea", "cs"):
+                for f_el in rpr_n.findall(f"{{{A_NS}}}{tag_n}"):
+                    tf = (f_el.get("typeface") or "").strip()
+                    if tf and tf not in safe_label_fonts:
+                        f_el.set("typeface", label_font)
+                        f_el.attrib.pop("panose", None)
+                        f_el.attrib.pop("charset", None)
+
+    zmap[chart_part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    # Synchronize linked .xlsx sheet so opening Data in PowerPoint stays consistent
+    if xlsx_part and xlsx_part in zmap and (cats or norm_series):
+        wb = openpyxl.load_workbook(io.BytesIO(zmap[xlsx_part]))
+        ws = wb.active
+        n_rows = len(cats) if cats else max((len(s["values"]) for s in norm_series), default=0)
+        if cats and norm_series:
+            # A full replacement can be smaller than the donor's data range.
+            # ws.cell(..., value=None) only retrieves the cell, leaving old data intact.
+            for merged in list(ws.merged_cells.ranges):
+                if merged.min_row <= n_rows + 1 and merged.min_col <= len(norm_series) + 1:
+                    ws.unmerge_cells(str(merged))
+            for row in ws.iter_rows():
+                for cell in row:
+                    if cell.value is not None:
+                        cell.value = None
+        if cats:
+            ws.cell(row=1, column=1, value="Category")
+            for ri, c_label in enumerate(cats, start=2):
+                ws.cell(row=ri, column=1, value=_strip_middle_dots(str(c_label)))
+        for si, s_spec in enumerate(norm_series, start=2):
+            ws.cell(row=1, column=si, value=_strip_middle_dots(s_spec.get("name") or f"Series {si - 1}"))
+            for ri, v in enumerate(s_spec.get("values", [])[:n_rows], start=2):
+                ws.cell(row=ri, column=si, value=v)
+        bio = io.BytesIO()
+        wb.save(bio)
+        zmap[xlsx_part] = bio.getvalue()
+    return True
+
+
+def replace_picture_in_place(
+    pic_el: ET._Element,
+    src_img_path: str | Path,
+    zmap: dict[str, bytes],
+    sl_rels: ET._Element,
+    slide_part: str,
+    box_pt: tuple[float, float, float, float],
+    counter_ref: list[int],
+    *,
+    fit_mode: str = "cover",
+    ct_defaults: dict[str, str],
+    blend_mode: str = "auto",
+    is_dark_stage: bool = True,
+    slide_size_pt: tuple[float, float] = (960.0, 540.0),
+    accent_rgb: tuple[int, int, int] = (0, 212, 255),
+) -> bool:
+    """Replace a `<p:pic>` media asset cleanly, stripping `extLst`/`tile` overrides and compositing stage blend."""
+    img_p = Path(src_img_path)
+    if not img_p.is_file():
+        return False
+
+    blip = pic_el.find(f".//{{{A_NS}}}blip")
+    if blip is None:
+        return False
+
+    old_rid = blip.get(f"{{{R_NS}}}embed")
+    if blend_mode != "raw":
+        pic_xf = pic_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+        if pic_xf is not None:
+            for attr_k in ("rot", "flipH", "flipV"):
+                pic_xf.attrib.pop(attr_k, None)
+    ln_el = pic_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln")
+    has_visible_frame = bool(
+        ln_el is not None
+        and ln_el.find(f"{{{A_NS}}}noFill") is None
+        and (
+            ln_el.find(f"{{{A_NS}}}solidFill") is not None
+            or ln_el.find(f"{{{A_NS}}}gradFill") is not None
+        )
+    )
+
+    with Image.open(img_p) as im:
+        blob, ext = composite_replacement_image(
+            im,
+            box_pt,
+            slide_size_pt,
+            blend_mode=blend_mode,
+            is_dark_stage=is_dark_stage,
+            accent_rgb=accent_rgb,
+            has_visible_frame=has_visible_frame,
+            fit_mode=fit_mode,
+        )
+    if ext == "png":
+        ct_defaults.setdefault("png", "image/png")
+    else:
+        ct_defaults.setdefault("jpg", "image/jpeg")
+
+    # Strip all extLst / duotone / clrChange / grayscl overrides on <a:blip>
+    strip_blip_tags = {
+        f"{{{A_NS}}}extLst",
+        f"{{{A_NS}}}duotone",
+        f"{{{A_NS}}}clrChange",
+        f"{{{A_NS}}}grayscl",
+    }
+    for ch in list(blip):
+        if ch.tag in strip_blip_tags:
+            blip.remove(ch)
+
+    # Ensure <p:blipFill> uses crisp stretch fill instead of tiled wallpaper
+    blip_fill = pic_el.find(f"{{{P_NS}}}blipFill")
+    if blip_fill is not None:
+        # The new bitmap already fits this frame. Do not crop it a second time.
+        for tag in ("srcRect", "tile", "stretch"):
+            for child in blip_fill.findall(f"{{{A_NS}}}{tag}"):
+                blip_fill.remove(child)
+        st = ET.SubElement(blip_fill, f"{{{A_NS}}}stretch")
+        ET.SubElement(st, f"{{{A_NS}}}fillRect")
+
+    # Allocate isolated media part so shared background images on other slides are never clobbered
+    while True:
+        idx = counter_ref[0]
+        counter_ref[0] += 1
+        media_part = f"ppt/media/openppt_rw_{idx}.{ext}"
+        if media_part not in zmap:
+            break
+    zmap[media_part] = blob
+
+    used_rids = {r.get("Id") for r in sl_rels}
+    rk = 1
+    while f"rId{rk}" in used_rids:
+        rk += 1
+    new_rid = f"rId{rk}"
+    rel = ET.SubElement(sl_rels, f"{{{REL_NS}}}Relationship")
+    rel.set("Id", new_rid)
+    rel.set("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image")
+    rel.set("Target", posixpath.relpath(media_part, posixpath.dirname(slide_part)))
+    blip.set(f"{{{R_NS}}}embed", new_rid)
+
+    if old_rid and old_rid != new_rid:
+        sl_root = pic_el.getroottree().getroot()
+        still_used = False
+        if sl_root is not None:
+            rel_keys = (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id")
+            for node in sl_root.iter():
+                if any(node.get(ak) == old_rid for ak in rel_keys):
+                    still_used = True
+                    break
+        if not still_used:
+            for rel_el in list(sl_rels):
+                if rel_el.get("Id") == old_rid:
+                    sl_rels.remove(rel_el)
+    return True
+
+
+def _scrub_dangling_tags_in_package(zmap: dict[str, bytes]) -> int:
+    """Remove dangling `<p:tags r:id="..."/>` (and empty `<p:custDataLst>`) missing from `.rels`."""
+    removed = 0
+    for part_name, blob in list(zmap.items()):
+        if not (
+            part_name.endswith(".xml")
+            and part_name.startswith(("ppt/slides/slide", "ppt/slideLayouts/slideLayout", "ppt/slideMasters/slideMaster"))
+        ):
+            continue
+        rels_p = _rels_path(part_name)
+        valid_rids: set[str] = set()
+        if rels_p in zmap:
+            valid_rids = {r.get("Id") or "" for r in ET.fromstring(zmap[rels_p])}
+        root = ET.fromstring(blob)
+        changed = False
+        for tag_el in list(root.findall(f".//{{{P_NS}}}tags")):
+            rid = tag_el.get(f"{{{R_NS}}}id") or ""
+            if rid not in valid_rids and tag_el.getparent() is not None:
+                tag_el.getparent().remove(tag_el)
+                removed += 1
+                changed = True
+        for cdl in list(root.findall(f".//{{{P_NS}}}custDataLst")):
+            if len(cdl) == 0 and cdl.getparent() is not None:
+                cdl.getparent().remove(cdl)
+                changed = True
+        if changed:
+            zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+    return removed
+
+
+def _scrub_master_watermarks(zmap: dict[str, bytes]) -> int:
+    scrubbed = 0
+    for part_name, blob in list(zmap.items()):
+        if not (
+            (part_name.startswith("ppt/slideMasters/") or part_name.startswith("ppt/slideLayouts/"))
+            and part_name.endswith(".xml")
+        ):
+            continue
+        root = ET.fromstring(blob)
+        sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if sp_tree is None:
+            continue
+        changed = False
+        for sp in list(sp_tree.findall(f".//{{{P_NS}}}sp")):
+            if sp.find(f".//{{{P_NS}}}ph") is not None:
+                continue
+            txt = "".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")).strip()
+            if txt and MASTER_WATERMARK_RE.search(txt):
+                parent = sp.getparent()
+                if parent is not None:
+                    parent.remove(sp)
+                    scrubbed += 1
+                    changed = True
+        if changed:
+            zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+    return scrubbed
+
+
+def _extract_embedded_fonts(zmap: dict[str, bytes]) -> set[str]:
+    """Return embedded font typefaces declared in `ppt/presentation.xml` backed by `.fntdata` parts."""
+    has_fnt = any(n.endswith(".fntdata") for n in zmap)
+    if not has_fnt or "ppt/presentation.xml" not in zmap:
+        return set()
+    pres = ET.fromstring(zmap["ppt/presentation.xml"])
+    found: set[str] = set()
+    for ef in pres.findall(f".//{{{P_NS}}}embeddedFont"):
+        f_el = ef.find(f"{{{P_NS}}}font")
+        if f_el is not None and f_el.get("typeface"):
+            found.add(f_el.get("typeface", "").strip())
+    return found
+
+
+def normalize_package_fonts(
+    zmap: dict[str, bytes],
+    font_profile: dict[str, Any],
+    embedded_fonts: Optional[set[str]] = None,
+) -> int:
+    """Normalize theme fontScheme and all remaining unverified fonts across slides, masters, layouts, and charts."""
+    fp = _coerce_font_profile(font_profile)
+    allowed = VERIFIED_WIN_FONTS | THEME_OR_SYMBOL_FONTS | (embedded_fonts or set())
+    changed_parts = 0
+
+    for part_name, blob in list(zmap.items()):
+        if not part_name.endswith(".xml"):
+            continue
+        if part_name.startswith("ppt/theme/theme"):
+            root = ET.fromstring(blob)
+            touched = False
+            for grp_tag, ea_k, lat_k in (
+                ("majorFont", "display_ea", "display_latin"),
+                ("minorFont", "body_ea", "body_latin"),
+            ):
+                grp = root.find(f".//{{{A_NS}}}{grp_tag}")
+                if grp is None:
+                    continue
+                ea_val, lat_val = fp[ea_k], fp[lat_k]
+                for tn, fv in (("latin", lat_val), ("ea", ea_val), ("cs", lat_val)):
+                    el = grp.find(f"{{{A_NS}}}{tn}")
+                    if el is not None:
+                        el.set("typeface", fv)
+                        touched = True
+                for f_el in grp.findall(f"{{{A_NS}}}font"):
+                    if f_el.get("script") in ("Hans", "Hant"):
+                        f_el.set("typeface", ea_val)
+                        touched = True
+            if touched:
+                zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                changed_parts += 1
+        elif part_name.startswith((
+            "ppt/slides/slide",
+            "ppt/slideLayouts/slideLayout",
+            "ppt/slideMasters/slideMaster",
+            "ppt/charts/",
+        )):
+            root = ET.fromstring(blob)
+            touched = False
+            for tag_name in ("rPr", "defRPr", "endParaRPr"):
+                for rpr in root.findall(f".//{{{A_NS}}}{tag_name}"):
+                    ea_el = rpr.find(f"{{{A_NS}}}ea")
+                    lat_el = rpr.find(f"{{{A_NS}}}latin")
+                    cs_el = rpr.find(f"{{{A_NS}}}cs")
+                    if ea_el is None and lat_el is None and cs_el is None:
+                        continue
+                    orig_ea = ea_el.get("typeface", "").strip() if ea_el is not None else ""
+                    orig_lat = lat_el.get("typeface", "").strip() if lat_el is not None else ""
+                    orig_any = orig_ea or orig_lat
+                    if not orig_any or orig_any in THEME_OR_SYMBOL_FONTS:
+                        continue
+                    # Map alias names if any; replace unverified names with hierarchy-matched font
+                    mapped_ea = _map_font_alias(orig_ea) if orig_ea else ""
+                    mapped_lat = _map_font_alias(orig_lat) if orig_lat else ""
+                    ea_ok = (not orig_ea) or (mapped_ea in allowed)
+                    lat_ok = (not orig_lat) or (mapped_lat in allowed)
+                    if ea_ok and lat_ok and mapped_ea == orig_ea and mapped_lat == orig_lat:
+                        continue
+                    sz_str = rpr.get("sz")
+                    pt = int(sz_str) / 100.0 if sz_str and sz_str.isdigit() else 12.0
+                    is_bold = rpr.get("b") in ("1", "true")
+                    picked_ea, picked_lat = _pick_font_for_run(pt, is_bold, orig_any, fp)
+                    final_ea = mapped_ea if (orig_ea and mapped_ea in allowed) else picked_ea
+                    final_lat = mapped_lat if (orig_lat and mapped_lat in allowed) else picked_lat
+                    _set_typeface(rpr, final_ea, final_lat)
+                    touched = True
+            if touched:
+                zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                changed_parts += 1
+
+    return changed_parts
+
+
+def _hex_luminance(hex_val: str) -> Optional[float]:
+    hx = (hex_val or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", hx):
+        return None
+    r = int(hx[0:2], 16) / 255.0
+    g = int(hx[2:4], 16) / 255.0
+    b = int(hx[4:6], 16) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _detect_slide_dark_stage(
+    sl_root: ET._Element,
+    font_profile: dict[str, Any],
+    slide_size_pt: tuple[float, float],
+) -> bool:
+    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
+    if c_sld is not None:
+        bg_el = c_sld.find(f"{{{P_NS}}}bg")
+        if bg_el is not None:
+            bg_lums = [
+                lum
+                for clr in bg_el.findall(f".//{{{A_NS}}}srgbClr")
+                if (lum := _hex_luminance(clr.get("val", ""))) is not None
+            ]
+            if bg_lums:
+                return (sum(bg_lums) / len(bg_lums)) < 0.35
+
+        sp_tree = c_sld.find(f"{{{P_NS}}}spTree")
+        if sp_tree is not None:
+            slide_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+            for ln, el, box in _iter_tree_world(sp_tree):
+                if ln == "sp" and (box[2] * box[3]) >= slide_area * 0.45:
+                    sp_pr = el.find(f"{{{P_NS}}}spPr")
+                    if sp_pr is not None:
+                        bd_lums = [
+                            lum
+                            for clr in sp_pr.findall(f".//{{{A_NS}}}srgbClr")
+                            if (lum := _hex_luminance(clr.get("val", ""))) is not None
+                        ]
+                        if bd_lums:
+                            mean_l = sum(bd_lums) / len(bd_lums)
+                            if mean_l < 0.35:
+                                return True
+                            if mean_l > 0.65:
+                                return False
+
+    run_lums: list[float] = []
+    for rpr in sl_root.findall(f".//{{{A_NS}}}rPr"):
+        sf = rpr.find(f"{{{A_NS}}}solidFill")
+        if sf is not None:
+            clr = sf.find(f"{{{A_NS}}}srgbClr")
+            if clr is not None:
+                lum = _hex_luminance(clr.get("val", ""))
+                if lum is not None:
+                    run_lums.append(lum)
+    if run_lums:
+        bright_n = sum(1 for lum in run_lums if lum > 0.72)
+        dark_n = sum(1 for lum in run_lums if lum < 0.35)
+        if bright_n > len(run_lums) * 0.5:
+            return True
+        if dark_n > len(run_lums) * 0.5:
+            return False
+
+    return font_profile.get("display_ea") in ("优设标题黑", "Noto Serif SC", "Source Han Serif SC Heavy")
+
+
+def rewrite_deck_in_place(
+    src_pptx: str | Path,
+    rewrite_spec: dict[str, Any] | str | Path,
+    out_pptx: str | Path | None = None,
+) -> dict[str, Any]:
+    """Faithfully rewrite an assembled deck according to `rewrite_spec.json` and post-audit it."""
+    if isinstance(rewrite_spec, (str, Path)):
+        spec = json.loads(Path(rewrite_spec).read_text(encoding="utf-8"))
+    else:
+        spec = dict(rewrite_spec)
+
+    src_p = Path(src_pptx).resolve()
+    dest_p = Path(out_pptx or spec.get("out_pptx") or src_pptx).resolve()
+    font_profile = _coerce_font_profile(spec.get("font_profile"))
+
+    with zipfile.ZipFile(str(src_p), "r") as zin:
+        zmap = {n: zin.read(n) for n in zin.namelist() if not n.endswith("/")}
+
+    embedded_fonts = _extract_embedded_fonts(zmap)
+    if spec.get("scrub_master_watermarks", True):
+        _scrub_master_watermarks(zmap)
+    _scrub_dangling_tags_in_package(zmap)
+
+    slide_parts, slide_size_pt = _slide_paths_and_size(zmap)
+
+    # Expand sync_groups and detected donor brands from contract when provided
+    contract_hint = spec.get("contract")
+    per_slide_specs: dict[int, dict[str, Any]] = {}
+    raw_slides = spec.get("slides", {})
+    if isinstance(raw_slides, dict):
+        for sk, sv in raw_slides.items():
+            per_slide_specs[int(sk)] = copy.deepcopy(sv)
+    elif isinstance(raw_slides, list):
+        for item in raw_slides:
+            per_slide_specs[int(item["slide"])] = copy.deepcopy(item)
+
+    c_data = None
+    if contract_hint:
+        c_data = (
+            json.loads(Path(contract_hint).read_text(encoding="utf-8"))
+            if isinstance(contract_hint, (str, Path))
+            else contract_hint
+        )
+
+    sync_map = spec.get("sync_groups", {})
+    if sync_map and c_data:
+        grp_lookup = {g["group_id"]: g for g in c_data.get("sync_groups", [])}
+        for gid, new_val in sync_map.items():
+            if gid not in grp_lookup:
+                continue
+            for occ in grp_lookup[gid].get("occurrences", []):
+                s_num = int(occ["slide"])
+                sl_dict = per_slide_specs.setdefault(s_num, {})
+                sl_slots = sl_dict.setdefault("slots", {})
+                sl_slots.setdefault(occ["slot_id"], new_val)
+
+    merged_extra_forbidden = [str(x) for x in (spec.get("extra_forbidden") or []) if str(x).strip()]
+    if isinstance(c_data, dict):
+        user_written_texts: list[str] = [str(v) for v in (sync_map or {}).values()]
+        for sv in per_slide_specs.values():
+            for sl_val in (sv.get("slots") or {}).values():
+                if isinstance(sl_val, dict):
+                    user_written_texts.append(str(sl_val.get("text") or ""))
+                else:
+                    user_written_texts.append(str(sl_val or ""))
+        joined_user_texts = "\n".join(user_written_texts)
+        for brand in c_data.get("detected_donor_brands") or []:
+            b_str = str(brand).strip()
+            if not b_str or b_str.startswith("logo:") or len(b_str) < 3:
+                continue
+            if b_str not in joined_user_texts and b_str not in merged_extra_forbidden:
+                merged_extra_forbidden.append(b_str)
+
+    # Track [Content_Types].xml extensions
+    ct_root = ET.fromstring(zmap["[Content_Types].xml"])
+    ct_defaults: dict[str, str] = {}
+    for el in ct_root:
+        if el.tag.split("}")[-1] == "Default":
+            ct_defaults[(el.get("Extension") or "").lower()] = el.get("ContentType") or ""
+
+    resolved_style_hint = (
+        spec.get("style")
+        or (c_data.get("resolved_style") if isinstance(c_data, dict) else None)
+    )
+    eff_visual_mode = str(spec.get("mode") or "")
+    if eff_visual_mode not in ("flagship_3d", "scientific"):
+        rs_low = str(resolved_style_hint or "").lower()
+        if any(k in rs_low for k in ("nsfc", "scientific", "academic", "crimson_award", "teal_lab")):
+            eff_visual_mode = "scientific"
+        elif resolved_style_hint or font_profile.get("display_ea") in ("优设标题黑", "Noto Serif SC", "Source Han Serif SC Heavy", "创客贴金刚体", "OPPOSans H"):
+            eff_visual_mode = "flagship_3d"
+        else:
+            eff_visual_mode = "scientific"
+
+    pic_counter = [1]
+    stats = {"slots_updated": 0, "slots_hidden": 0, "charts_updated": 0, "tables_updated": 0, "pics_replaced": 0, "pics_hidden": 0}
+    chart_data_errors: list[dict[str, Any]] = []
+    fp_coerced = _coerce_font_profile(font_profile)
+    callout_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC Medium")
+
+    for s_idx, sp_part in enumerate(slide_parts, start=1):
+        sl_spec = per_slide_specs.get(s_idx)
+        if not sl_spec:
+            continue
+        sl_root = ET.fromstring(zmap[sp_part])
+        sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if sp_tree is None:
+            continue
+        slide_is_dark = _detect_slide_dark_stage(sl_root, font_profile, slide_size_pt)
+        pal_for_slide = get_palette(
+            str(resolved_style_hint or ("neon_blue" if slide_is_dark else "nsfc_navy")),
+            mode="flagship_3d" if slide_is_dark else "scientific",
+        )
+        max_sp_id = max(
+            (int(c.get("id", "0")) for c in sp_tree.findall(f".//{{{P_NS}}}cNvPr") if (c.get("id") or "").isdigit()),
+            default=100,
+        )
+
+        rels_p = _rels_path(sp_part)
+        sl_rels = ET.fromstring(zmap[rels_p]) if rels_p in zmap else ET.Element(f"{{{REL_NS}}}Relationships")
+        r_map = {r.get("Id") or "": _resolve_rel(sp_part, r.get("Target", "")) for r in sl_rels if r.get("TargetMode") != "External"}
+
+        sp_items: list[tuple[str, ET._Element]] = []
+        pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
+        chart_items: list[tuple[str, Optional[str]]] = []
+        chart_frames: list[ET._Element] = []
+        chart_boxes: list[tuple[float, float, float, float]] = []
+        table_items: list[ET._Element] = []
+
+        slot_i = 0
+        for ln, el, box in _iter_tree_world(sp_tree):
+            if ln == "sp":
+                tx_body = el.find(f"{{{P_NS}}}txBody")
+                if tx_body is None:
+                    continue
+                txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip()
+                if not txt:
+                    continue
+                sid = f"s{s_idx:02d}_t{slot_i:02d}"
+                sp_items.append((sid, el))
+                slot_i += 1
+            elif ln == "pic":
+                pic_items.append((el, box))
+            elif ln == "graphicFrame":
+                ch_ref = el.find(f".//{{{C_NS}}}chart")
+                if ch_ref is not None:
+                    c_part = r_map.get(ch_ref.get(f"{{{R_NS}}}id", ""), "")
+                    x_part = None
+                    if c_part and _rels_path(c_part) in zmap:
+                        for cr in ET.fromstring(zmap[_rels_path(c_part)]):
+                            tgt = _resolve_rel(c_part, cr.get("Target", ""))
+                            if tgt.endswith(".xlsx"):
+                                x_part = tgt
+                                break
+                    chart_items.append((c_part, x_part))
+                    chart_frames.append(el)
+                    chart_boxes.append(box)
+                if el.find(f".//{{{A_NS}}}tbl") is not None:
+                    table_items.append(el)
+
+        # 1. Hide specified slots/pics cleanly BEFORE slot edits, or collect to remove after
+        hide_slot_ids = {str(x) for x in sl_spec.get("hide_slots", [])}
+        to_remove_els: list[ET._Element] = []
+
+        slot_specs_raw = sl_spec.get("slots", {})
+        by_key: dict[str, Any] = {str(k): v for k, v in slot_specs_raw.items()}
+        for idx, (sid, sp_el) in enumerate(sp_items):
+            if sid in hide_slot_ids or str(idx) in hide_slot_ids:
+                to_remove_els.append(sp_el)
+                stats["slots_hidden"] += 1
+                continue
+            sp_val = by_key.get(sid)
+            if sp_val is None:
+                sp_val = by_key.get(str(idx))
+            if sp_val is not None:
+                if apply_slot_spec(sp_el, sp_val, font_profile):
+                    stats["slots_updated"] += 1
+
+        # 2. Pictures replace & hide
+        hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])}
+        pic_specs = {int(k): v for k, v in sl_spec.get("pics", {}).items()}
+        for pi, (pic_el, p_box) in enumerate(pic_items):
+            if pi in hide_pic_ids:
+                to_remove_els.append(pic_el)
+                stats["pics_hidden"] += 1
+                continue
+            if pi in pic_specs:
+                pv = pic_specs[pi]
+                if isinstance(pv, dict) and pv.get("hide"):
+                    to_remove_els.append(pic_el)
+                    stats["pics_hidden"] += 1
+                else:
+                    src_img = pv.get("src", "") if isinstance(pv, dict) else str(pv)
+                    fit_m = pv.get("fit", "cover") if isinstance(pv, dict) else "cover"
+                    kind_m = str((pv.get("kind") or pv.get("asset_kind") or "")).strip().lower() if isinstance(pv, dict) else ""
+                    raw_blend = (pv.get("blend") or pv.get("blend_mode") or "auto") if isinstance(pv, dict) else "auto"
+                    blend_m = (
+                        "ui_device_frame"
+                        if (raw_blend == "auto" and kind_m in ("ui_screenshot", "screenshot", "app_ui"))
+                        else raw_blend
+                    )
+                    acc_raw = pv.get("accent_rgb") if isinstance(pv, dict) else None
+                    acc_rgb = (
+                        (int(acc_raw[0]), int(acc_raw[1]), int(acc_raw[2]))
+                        if isinstance(acc_raw, (list, tuple)) and len(acc_raw) == 3
+                        else (0, 212, 255)
+                    )
+                    if replace_picture_in_place(
+                        pic_el,
+                        src_img,
+                        zmap,
+                        sl_rels,
+                        sp_part,
+                        p_box,
+                        pic_counter,
+                        fit_mode=fit_m,
+                        ct_defaults=ct_defaults,
+                        blend_mode=blend_m,
+                        is_dark_stage=slide_is_dark,
+                        slide_size_pt=slide_size_pt,
+                        accent_rgb=acc_rgb,
+                    ):
+                        stats["pics_replaced"] += 1
+
+        hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
+        hidden_tables = {int(i) for i in sl_spec.get("hide_tables", [])}
+        to_remove_els.extend(chart_frames[i] for i in hidden_charts)
+        to_remove_els.extend(table_items[i] for i in hidden_tables)
+        # Release only relationships owned exclusively by deleted shapes. The
+        # package reachability pass then prunes their charts, XLSX and images.
+        removed_ids = {v for shape in to_remove_els for node in shape.iter()
+                       for k, v in node.attrib.items() if k.startswith(f"{{{R_NS}}}")}
+        for el_rm in to_remove_els:
+            parent = el_rm.getparent()
+            if parent is not None:
+                parent.remove(el_rm)
+        if removed_ids:
+            removed_ids.difference_update(v for node in sl_root.iter() for k, v in node.attrib.items()
+                                          if k.startswith(f"{{{R_NS}}}"))
+            for rel in list(sl_rels):
+                if rel.get("Id") in removed_ids:
+                    sl_rels.remove(rel)
+
+        # 3. Native tables
+        tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}
+        for ti, tbl_el in enumerate(table_items):
+            if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(tbl_el, tbl_specs[ti], font_profile):
+                stats["tables_updated"] += 1
+
+        # 4. Native Excel charts (+ 3D holographic pedestal & peak callout badge)
+        ch_specs = {int(k): v for k, v in sl_spec.get("charts", {}).items()}
+        for ci, (c_part, x_part) in enumerate(chart_items):
+            if ci in hidden_charts or ci not in ch_specs:
+                continue
+            c_spec_i = ch_specs[ci]
+            if isinstance(c_spec_i, dict) and (
+                c_spec_i.get("chart_type") not in (None, "", "auto")
+                or c_spec_i.get("categories") is not None
+                or c_spec_i.get("series") is not None
+            ):
+                if c_spec_i.get("categories") is not None or c_spec_i.get("series") is not None:
+                    c_issues = validate_chart_data(c_spec_i)
+                    if c_issues:
+                        chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
+                        continue
+            if update_chart_in_place(
+                zmap,
+                c_part,
+                x_part,
+                c_spec_i,
+                font_profile,
+                is_dark_stage=slide_is_dark,
+                palette_name=resolved_style_hint,
+                ct_defaults=ct_defaults,
+            ):
+                stats["charts_updated"] += 1
+                if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
+                    cx_pt, cy_pt, cw_pt, ch_pt = chart_boxes[ci]
+                    cx_in, cy_in, cw_in, ch_in = cx_pt / 72.0, cy_pt / 72.0, cw_pt / 72.0, ch_pt / 72.0
+                    eff_ct = str(c_spec_i.get("chart_type") or "").strip().lower()
+                    if (
+                        eff_ct in VIEW3D_CHART_TYPES
+                        and slide_is_dark
+                        and bool(c_spec_i.get("show_pedestal", True))
+                        and cw_in >= 1.5
+                        and ch_in >= 1.0
+                    ):
+                        ped_png = render_hud_edge_flare_rgba(pal_for_slide, size=(720, 36))
+                        ped_h = 0.08
+                        ped_w = round(max(1.8, cw_in * 0.72), 3)
+                        ped_x = round(cx_in + (cw_in - ped_w) * 0.5, 4)
+                        ped_y = round(cy_in + ch_in - 0.04, 4)
+                        anchor_node = chart_frames[ci]
+                        while anchor_node.getparent() is not None and anchor_node.getparent() is not sp_tree:
+                            anchor_node = anchor_node.getparent()
+                        ins_idx = list(sp_tree).index(anchor_node) if anchor_node.getparent() is sp_tree else len(sp_tree)
+                        max_sp_id += 1
+                        inject_picture_box(
+                            sp_tree,
+                            sl_rels,
+                            zmap,
+                            max_sp_id,
+                            f"openppt_chart_pedestal_{ci}",
+                            ped_png,
+                            ped_x,
+                            ped_y,
+                            ped_w,
+                            ped_h,
+                            prst="rect",
+                            corner_radius_in=None,
+                            preserve_rgba=True,
+                            insert_at=ins_idx,
+                            media_prefix="chped",
+                        )
+                        ct_defaults.setdefault("png", "image/png")
+
+                    raw_ser_c = c_spec_i.get("series")
+                    ser_for_pc = (
+                        [{"name": str(k), "values": list(v)} for k, v in raw_ser_c.items()]
+                        if isinstance(raw_ser_c, dict)
+                        else (raw_ser_c or [])
+                    )
+                    callout_txt = resolve_peak_callout(
+                        c_spec_i.get("peak_callout"),
+                        c_spec_i.get("categories"),
+                        ser_for_pc,
+                        str(c_spec_i.get("unit") or ""),
+                    )
+                    if callout_txt and cw_in >= 1.6 and ch_in >= 1.0:
+                        res_f, _ = substitute_cjk_or_latin_font(callout_font)
+                        m_txt = measure_text(callout_txt, res_f, 10.5, 4.0, 0.34, bold=True, margin_in=0.0, leading=1.15)
+                        badge_w = round(max(1.20, min(min(3.6, cw_in * 0.45), m_txt["max_width_pt"] / 72.0 + 0.36)), 3)
+                        badge_h = 0.32
+                        badge_x = round(cx_in + cw_in - badge_w - 0.14, 4)
+                        badge_y = round(max(0.25, cy_in + 0.06), 4)
+                        badge_fg = (
+                            pal_for_slide.highlight
+                            if wcag_contrast(pal_for_slide.highlight, pal_for_slide.card_bg) >= 4.5
+                            else ("FFFFFF" if slide_is_dark else best_text_on(pal_for_slide.card_bg, light_hex="FFFFFF", dark_hex=pal_for_slide.primary))
+                        )
+                        max_sp_id += 1
+                        badge_sp = make_shape_sp(
+                            max_sp_id,
+                            f"openppt_chart_peak_callout_{ci}",
+                            badge_x,
+                            badge_y,
+                            badge_w,
+                            badge_h,
+                            prst="roundRect",
+                            corner_radius_in=0.16,
+                            solid_hex=pal_for_slide.card_bg,
+                            solid_alpha=0.95 if slide_is_dark else 0.98,
+                            border_hex=pal_for_slide.highlight,
+                            border_pt=1.25,
+                            border_alpha=0.95,
+                            glow_hex=pal_for_slide.highlight if slide_is_dark else None,
+                            glow_rad_pt=6.0,
+                            glow_alpha=0.35,
+                        )
+                        attach_text_body(
+                            badge_sp,
+                            [callout_txt],
+                            font_family=callout_font,
+                            font_pt=10.0,
+                            min_font_pt=8.0,
+                            bold=True,
+                            color_hex=badge_fg,
+                            align="ctr",
+                            anchor="ctr",
+                            l_ins_in=0.08,
+                            r_ins_in=0.08,
+                            t_ins_in=0.02,
+                            b_ins_in=0.02,
+                            box_in=(badge_w, badge_h),
+                            leading=1.15,
+                            space_after_pt=0.0,
+                        )
+                        sp_tree.append(badge_sp)
+
+        zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+        zmap[rels_p] = ET.tostring(sl_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    # Refresh Default Content_Types cleanly BEFORE Override elements per ECMA-376
+    existing_exts = {(el.get("Extension") or "").lower() for el in ct_root if el.tag.split("}")[-1] == "Default"}
+    for ext_k, ct_v in sorted(ct_defaults.items()):
+        if ext_k and ext_k not in existing_exts:
+            d_el = ET.Element(f"{{{CT_NS}}}Default", Extension=ext_k, ContentType=ct_v)
+            ct_root.insert(0, d_el)
+    zmap["[Content_Types].xml"] = ET.tostring(ct_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    stats["font_parts_normalized"] = normalize_package_fonts(zmap, font_profile, embedded_fonts=embedded_fonts)
+    stats["privacy_sanitize"] = sanitize_pptx_zmap(
+        zmap,
+        title=str(spec.get("title") or "OpenPPT Presentation"),
+    )
+
+    dest_p.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(str(dest_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for k, v in zmap.items():
+            zout.writestr(k, v)
+
+    audit = audit_faithful_pptx(dest_p, extra_forbidden=merged_extra_forbidden)
+    c_for_visual = c_data if isinstance(c_data, dict) else extract_slot_contract(src_p)
+    visual_audit = verify_visual_assets(spec, c_for_visual, mode=eff_visual_mode)
+    audit["visual_audit"] = visual_audit
+    audit["visual_issues"] = int(visual_audit.get("visual_issues", 0))
+    audit["chart_issues"] = chart_data_errors
+    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors)
+    if not bool(spec.get("allow_visual_warnings", False)):
+        audit["hard_issues"] = int(audit.get("hard_issues", 0)) + audit["visual_issues"]
+    return {
+        "out_pptx": str(dest_p),
+        "slides": len(slide_parts),
+        **stats,
+        "visual_audit": visual_audit,
+        "audit": audit,
+    }
+
+
+def audit_faithful_pptx(
+    pptx_path: str | Path,
+    *,
+    extra_forbidden: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Audit rewritten PPTX for template leaks, middle dots, timing/audio debris, and OOXML health."""
+    p = Path(pptx_path)
+    patterns = list(FORBIDDEN_PATTERNS) + [str(x) for x in (extra_forbidden or []) if str(x).strip()]
+    leaks: list[dict[str, Any]] = []
+    middle_dots = 0
+    timing_nodes = 0
+    audio_parts = 0
+    empty_ext_lsts = 0
+    unmapped_rids = 0
+
+    with zipfile.ZipFile(str(p), "r") as z:
+        zmap = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
+
+    embedded_fonts = _extract_embedded_fonts(zmap)
+    allowed_fonts = VERIFIED_WIN_FONTS | THEME_OR_SYMBOL_FONTS | embedded_fonts
+    unverified_fonts: set[str] = set()
+
+    audio_parts = sum(1 for k in zmap if k.lower().endswith((".mp3", ".wav", ".m4a", ".mp4")))
+    slide_parts, _ = _slide_paths_and_size(zmap)
+
+    for s_idx, sp_part in enumerate(slide_parts, start=1):
+        root = ET.fromstring(zmap[sp_part])
+        timing_nodes += len(root.findall(f".//{{{P_NS}}}timing"))
+        empty_ext_lsts += sum(1 for ex in root.findall(f".//{{{A_NS}}}extLst") if len(ex) == 0)
+
+        for ft_tag in ("ea", "latin"):
+            for f_el in root.findall(f".//{{{A_NS}}}{ft_tag}"):
+                tf = (f_el.get("typeface") or "").strip()
+                if tf and tf not in allowed_fonts:
+                    unverified_fonts.add(tf)
+
+        rels_p = _rels_path(sp_part)
+        rids: set[str] = set()
+        if rels_p in zmap:
+            rids = {r.get("Id") or "" for r in ET.fromstring(zmap[rels_p])}
+        for node in root.iter():
+            for ak, av in node.attrib.items():
+                if ak in (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id") and av not in rids:
+                    unmapped_rids += 1
+
+        texts = ["".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")) for sp in root.findall(f".//{{{P_NS}}}sp")]
+        full_s = "\n".join(texts)
+        middle_dots += full_s.count("\u00b7") + full_s.count("・")
+        for pat in patterns:
+            if pat.lower() in full_s.lower():
+                leaks.append({"slide": s_idx, "pattern": pat})
+
+    for ch_part, blob in zmap.items():
+        if ch_part.startswith(("ppt/charts/", "ppt/theme/theme")) and ch_part.endswith(".xml"):
+            c_root = ET.fromstring(blob)
+            for ft_tag in ("ea", "latin"):
+                for f_el in c_root.findall(f".//{{{A_NS}}}{ft_tag}"):
+                    tf = (f_el.get("typeface") or "").strip()
+                    if tf and tf not in allowed_fonts:
+                        unverified_fonts.add(tf)
+
+    # Verify layout and master relationship integrity so COM never hits 0x80070570
+    for aux_part, blob in zmap.items():
+        if not (
+            aux_part.endswith(".xml")
+            and aux_part.startswith(("ppt/slideLayouts/slideLayout", "ppt/slideMasters/slideMaster"))
+        ):
+            continue
+        aux_root = ET.fromstring(blob)
+        aux_rels_p = _rels_path(aux_part)
+        aux_rids = {r.get("Id") or "" for r in ET.fromstring(zmap[aux_rels_p])} if aux_rels_p in zmap else set()
+        for node in aux_root.iter():
+            for ak, av in node.attrib.items():
+                if ak in (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id") and av not in aux_rids:
+                    unmapped_rids += 1
+
+    sorted_unverified = sorted(unverified_fonts)
+    priv = audit_pptx_privacy(p)
+    privacy_issues = int(priv.get("privacy_issues", 0))
+    return {
+        "slides": len(slide_parts),
+        "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
+        "leaks": leaks,
+        "leak_count": len(leaks),
+        "middle_dots": middle_dots,
+        "timing_nodes": timing_nodes,
+        "audio_parts": audio_parts,
+        "empty_ext_lsts": empty_ext_lsts,
+        "unmapped_rids": unmapped_rids,
+        "unverified_fonts": sorted_unverified,
+        "privacy": priv,
+        "privacy_issues": privacy_issues,
+        "hard_issues": len(leaks) + middle_dots + timing_nodes + audio_parts + unmapped_rids + len(sorted_unverified) + privacy_issues,
+    }

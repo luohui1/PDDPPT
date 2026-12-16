@@ -1,0 +1,436 @@
+"""CLI entry point for OpenPPT."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from .assembler import (
+    ALL_RECOLOR_PRESETS,
+    align_donor_slides_to_anchor_hue,
+    auto_build_harmonize_spec,
+    compose_pure_ooxml,
+    harmonize_assembled_shell,
+    infer_source_band,
+    recolor_pptx_full_stack,
+)
+from .critic.auditor import audit_and_repair_package
+from .critic.renderer import render_pptx_to_pngs
+from .distiller import run_distillation
+from .engines.composer import build_deck
+from .ir import CHART_TYPES_ALL, OpenPPTBrief
+from .mcp_server import serve_stdio
+from .ooxml.package import Package
+from .palettes import PALETTES, get_palette
+from .privacy import audit_pptx_privacy, sanitize_pptx_file, sanitize_vault_directory
+from .rewriter import audit_faithful_pptx, extract_slot_contract, rewrite_deck_in_place
+from .rewriter.semantic_autobinder import resolve_recolor_from_band
+from .scene_bank import (
+    materialize_flagship_plan,
+    materialize_scientific_plan,
+    plan_flagship_deck,
+    plan_scientific_deck,
+)
+from .studio import create_studio_server
+from .visuals import compile_visual_constraints, verify_visual_assets
+from .vault.fonts import (
+    ensure_profile_fonts_ready,
+    ensure_windows_user_fonts_registered,
+    sync_public_vault_fonts,
+    verify_font_pack,
+)
+
+
+def _cmd_schema(_: argparse.Namespace) -> int:
+    out = {
+        "modes": ["scientific", "flagship_3d"],
+        "scientific_palettes": [k for k, v in PALETTES.items() if v.mode == "scientific"],
+        "flagship_3d_palettes": [k for k, v in PALETTES.items() if v.mode == "flagship_3d"],
+        "archetypes": [
+            "cover", "toc", "section", "bento_cards", "process_flow",
+            "roadmap_diagram", "evidence_split", "versus_comparison",
+            "data_chart", "comparison_table", "timeline", "closing",
+        ],
+        "chart_types": list(CHART_TYPES_ALL),
+        "schema": OpenPPTBrief.model_json_schema(),
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    brief_path = Path(args.brief)
+    raw = json.loads(brief_path.read_text(encoding="utf-8"))
+    for slide in raw.get("slides") or raw.get("pages") or []:
+        for owner in [slide, *(slide.get("units") or slide.get("cards") or slide.get("items") or slide.get("steps") or [])]:
+            if isinstance(owner, dict) and owner.get("screenshot"):
+                owner["screenshot"] = str((brief_path.parent / owner["screenshot"]).resolve())
+    out_pptx = Path(args.output)
+    _, report = build_deck(raw, out_path=out_pptx, use_templates=not args.no_templates)
+
+    if args.render_dir:
+        render_res = render_pptx_to_pngs(out_pptx, Path(args.render_dir))
+        report["render"] = render_res
+    if args.report:
+        rp = Path(args.report)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(json.dumps({
+        "output": str(out_pptx.resolve()),
+        "engine": report.get("engine", "vector_v2"),
+        "unplaced": report["audit"].get("unplaced", []),
+        "slide_count": report["slide_count"],
+        "palette": report["palette"],
+        "hard_issues": report["audit"]["hard_issues"],
+        "avg_vector_shapes_per_slide": report["audit"].get("craft_metrics", {}).get("avg_vector_shapes_per_slide"),
+        "render_status": report.get("render", {}).get("status"),
+    }, ensure_ascii=False, indent=2))
+    return 0 if report["audit"]["hard_issues"] == 0 else 2
+
+
+def _cmd_assemble(args: argparse.Namespace) -> int:
+    scenes = [s.strip() for s in args.scenes.split(",") if s.strip()] if args.scenes else None
+    chapters = [c.strip() for c in args.chapters.split(",") if c.strip()] if args.chapters else None
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+
+    if not getattr(args, "skip_fonts", False):
+        try:
+            ensure_profile_fonts_ready(cache_dir=cache_dir)
+        except Exception:
+            pass
+
+    if args.mode == "flagship_3d":
+        plan = plan_flagship_deck(
+            args.topic,
+            style=args.style,
+            scenes=scenes,
+            anchor_query=args.anchor_query,
+            cache_dir=cache_dir,
+        )
+        recipe = materialize_flagship_plan(plan, cache_dir=cache_dir)
+    else:
+        pal = "nsfc_navy" if args.style == "auto" else args.style
+        plan = plan_scientific_deck(
+            args.topic,
+            palette=pal,
+            scenes=scenes,
+            anchor_query=args.anchor_query,
+            cache_dir=cache_dir,
+        )
+        recipe = materialize_scientific_plan(plan, cache_dir=cache_dir)
+
+    out_p = Path(args.output)
+    recipe["out_pptx"] = str(out_p)
+    comp_stats = compose_pure_ooxml(recipe, out_p)
+
+    h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=args.mode)
+    harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
+
+    hue_stats = None
+    if args.mode == "flagship_3d":
+        hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
+
+    resolved_style = plan.get("resolved_style") or args.style
+    anchor_fam = recipe.get("anchor_color_family") or ""
+    recol_stats = None
+    from_band = resolve_recolor_from_band(
+        resolved_style,
+        anchor_fam if args.style != "auto" else None,
+        (hue_stats or {}).get("anchor_hue"),
+    )
+    if resolved_style in ALL_RECOLOR_PRESETS and from_band is not None:
+        tmp_recol = out_p.with_name(f"{out_p.stem}.recol_tmp{out_p.suffix}")
+        try:
+            recol_stats = recolor_pptx_full_stack(
+                out_p,
+                tmp_recol,
+                to_style=resolved_style,
+                from_band=from_band,
+            )
+            tmp_recol.replace(out_p)
+        finally:
+            if tmp_recol.exists():
+                tmp_recol.unlink()
+
+    contract = extract_slot_contract(out_p)
+    contract["topic"] = args.topic
+    contract["font_profile"] = plan.get("font_profile")
+    contract["anchor_deck"] = plan.get("anchor_deck")
+    contract["resolved_style"] = resolved_style
+    contract["slide_scenes"] = [
+        {
+            "slide": int(s["out_slide"]),
+            "target_scene": s["target_scene"],
+            "deck_name": s.get("deck_name") or s.get("deck_title", ""),
+            "orig_p": int(s["orig_p"]),
+        }
+        for s in plan["slides"]
+    ]
+    eff_anchor_hue = None if recol_stats is not None else (hue_stats or {}).get("anchor_hue")
+    contract["visual_prompts"] = compile_visual_constraints(
+        contract,
+        topic=args.topic,
+        mode=args.mode,
+        style=resolved_style,
+        anchor_hue=eff_anchor_hue,
+    )
+    c_path = Path(args.contract)
+    c_path.parent.mkdir(parents=True, exist_ok=True)
+    c_path.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if args.plan_out:
+        pp = Path(args.plan_out)
+        pp.parent.mkdir(parents=True, exist_ok=True)
+        pp.write_text(json.dumps({"plan": plan, "recipe": recipe}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    charts_total = sum(len(sl.get("charts", [])) for sl in contract["slides"])
+    tables_total = sum(len(sl.get("tables", [])) for sl in contract["slides"])
+    photos_total = sum(
+        1
+        for sl in contract["slides"]
+        for pic in sl.get("replaceable_pics", [])
+        if pic.get("role") == "content_photo"
+    )
+    print(json.dumps({
+        "out_pptx": str(out_p.resolve()),
+        "contract": str(c_path.resolve()),
+        "anchor_deck": plan["anchor_deck"]["name"],
+        "resolved_style": resolved_style,
+        "slide_count": contract["slide_count"],
+        "sync_group_count": len(contract["sync_groups"]),
+        "charts_total": charts_total,
+        "tables_total": tables_total,
+        "content_photos_total": photos_total,
+        "visual_prompts_count": len(contract["visual_prompts"]),
+        "compose": comp_stats,
+        "harmonize": harm_stats,
+        "hue_align": hue_stats,
+        "recolor": recol_stats,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_rewrite(args: argparse.Namespace) -> int:
+    spec_input: str | Path | dict[str, Any] = args.spec
+    contract_arg = getattr(args, "contract", None)
+    skip_vv = getattr(args, "skip_visual_verify", False)
+    if contract_arg or skip_vv:
+        spec_obj = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+        if contract_arg:
+            spec_obj["contract"] = contract_arg
+        if skip_vv:
+            spec_obj["allow_visual_warnings"] = True
+        spec_input = spec_obj
+    res = rewrite_deck_in_place(args.pptx, spec_input, args.output)
+    if args.report:
+        rp = Path(args.report)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["audit"]["hard_issues"] == 0 else 2
+
+
+def _cmd_visual_verify(args: argparse.Namespace) -> int:
+    res = verify_visual_assets(
+        args.spec,
+        contract=args.contract,
+        mode=args.mode,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if int(res.get("visual_issues", 0)) == 0 else 2
+
+
+def _cmd_recolor(args: argparse.Namespace) -> int:
+    band = "blue" if args.from_band == "auto" else args.from_band
+    res = recolor_pptx_full_stack(args.pptx, args.output, to_style=args.to_style, from_band=band)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    p = Path(args.pptx)
+    pkg = Package(p.read_bytes())
+    pal = get_palette(args.palette, mode=args.mode)
+    _, report = audit_and_repair_package(pkg, pal, auto_repair=False)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report["hard_issues"] == 0 else 2
+
+
+def _cmd_render(args: argparse.Namespace) -> int:
+    res = render_pptx_to_pngs(Path(args.pptx), Path(args.output_dir))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_distill(args: argparse.Namespace) -> int:
+    res = run_distillation(
+        hf_limit=args.hf_limit,
+        ms_capsule_limit=args.ms_limit,
+        ms_deck_limit=args.ms_deck_limit,
+        local_dir=Path(args.local_dir) if args.local_dir else None,
+        download_fonts=not args.no_fonts,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_fonts(args: argparse.Namespace) -> int:
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    synced_files: list[str] = []
+    if getattr(args, "sync", False):
+        synced = sync_public_vault_fonts(cache_dir=cache_dir, all_fonts=True)
+        synced_files = [p.name for p in synced]
+    res = ensure_windows_user_fonts_registered(cache_dir=cache_dir)
+    if synced_files:
+        res["synced_count"] = len(synced_files)
+        res["synced_files"] = synced_files
+    rc = 0
+    if getattr(args, "verify", False) or getattr(args, "sync", False):
+        ver = verify_font_pack(cache_dir=cache_dir, check_all=True)
+        res["verification"] = ver
+        rc = 0 if ver["complete"] else 2
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return rc
+
+
+def _cmd_sanitize(args: argparse.Namespace) -> int:
+    target = Path(args.target)
+    if args.vault:
+        res = sanitize_vault_directory(target, out_folder=args.output)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("files_failed", 0) == 0 else 2
+
+    if target.is_dir():
+        files = sorted(target.rglob("*.pptx"))
+        out_root = Path(args.output) if args.output else None
+        results: list[dict[str, Any]] = []
+        total_issues = 0
+        for fp in files:
+            dest = (out_root / fp.relative_to(target)) if out_root is not None else fp
+            st = sanitize_pptx_file(fp, dest, scrub_slide_pii=args.scrub_slide_pii)
+            au = audit_pptx_privacy(dest)
+            total_issues += int(au.get("privacy_issues", 0))
+            results.append({"file": str(dest), "privacy_issues": au["privacy_issues"], "stats": st})
+        print(json.dumps({"files": len(results), "total_privacy_issues": total_issues, "results": results}, ensure_ascii=False, indent=2))
+        return 0 if total_issues == 0 else 2
+
+    dest = Path(args.output) if args.output else target
+    st = sanitize_pptx_file(target, dest, scrub_slide_pii=args.scrub_slide_pii)
+    au = audit_pptx_privacy(dest)
+    print(json.dumps({"file": str(dest), "stats": st, "audit": au}, ensure_ascii=False, indent=2))
+    return 0 if int(au.get("privacy_issues", 0)) == 0 else 2
+
+
+def _cmd_studio(args: argparse.Namespace) -> int:
+    srv = create_studio_server(host=args.host, port=args.port)
+    print(f"OpenPPT Studio listening on http://{args.host}:{args.port}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="openppt", description="OpenPPT dual-flagship native PPTX engine")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_schema = sub.add_parser("schema", help="Print compact OpenPPT-IR JSON schema & palettes")
+    p_schema.set_defaults(func=_cmd_schema)
+
+    p_build = sub.add_parser("build", help="Compile brief.json into native editable .pptx")
+    p_build.add_argument("brief", help="Path to OpenPPTBrief JSON file")
+    p_build.add_argument("-o", "--output", required=True, help="Output .pptx file path")
+    p_build.add_argument("--no-templates", action="store_true", help="Disable cached vault templates and use vector fallback")
+    p_build.add_argument("--render-dir", default=None, help="Optional PNG output directory")
+    p_build.add_argument("--report", default=None, help="Optional build report JSON path")
+    p_build.set_defaults(func=_cmd_build)
+
+    p_assemble = sub.add_parser("assemble", help="Assemble cross-deck template scaffold + extract slot_contract.json")
+    p_assemble.add_argument("--topic", required=True, help="Presentation topic for semantic deck/scene selection")
+    p_assemble.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
+    p_assemble.add_argument("--style", "--palette", dest="style", default="auto", help="Preset style or palette (default auto)")
+    p_assemble.add_argument("--scenes", default=None, help="Comma-separated scene list")
+    p_assemble.add_argument("--chapters", default=None, help="Comma-separated top nav chapter labels")
+    p_assemble.add_argument("--anchor-query", default=None, help="Optional substring to prefer an anchor deck")
+    p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
+    p_assemble.add_argument("-o", "--output", required=True, help="Output assembled .pptx path")
+    p_assemble.add_argument("--contract", required=True, help="Output slot_contract.json path")
+    p_assemble.add_argument("--plan-out", default=None, help="Optional path to save selected plan & recipe JSON")
+    p_assemble.add_argument("--skip-fonts", action="store_true", help="Skip automatic missing-font pack check")
+    p_assemble.set_defaults(func=_cmd_assemble)
+
+    p_rewrite = sub.add_parser("rewrite", help="Faithfully rewrite an assembled deck via rewrite_spec.json and audit")
+    p_rewrite.add_argument("pptx", help="Input assembled .pptx file")
+    p_rewrite.add_argument("--spec", required=True, help="Path to rewrite_spec.json")
+    p_rewrite.add_argument("-o", "--output", required=True, help="Output rewritten .pptx path")
+    p_rewrite.add_argument("--contract", default=None, help="Optional contract.json path for slot, sync_group, and visual verification")
+    p_rewrite.add_argument("--report", default=None, help="Optional rewrite audit report JSON")
+    p_rewrite.add_argument("--skip-visual-verify", action="store_true", help="Keep visual audit in report without failing hard_issues")
+    p_rewrite.set_defaults(func=_cmd_rewrite)
+
+    p_vv = sub.add_parser("visual-verify", help="Audit replacement AI images for resolution, duplicate dHash reuse, and background polarity")
+    p_vv.add_argument("spec", help="Path to rewrite_spec.json")
+    p_vv.add_argument("--contract", default=None, help="Optional contract.json for aspect-ratio checks")
+    p_vv.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
+    p_vv.set_defaults(func=_cmd_visual_verify)
+
+    p_recolor = sub.add_parser("recolor", help="Run 4-layer palette recolor on an existing .pptx")
+    p_recolor.add_argument("pptx", help="Input .pptx file")
+    p_recolor.add_argument("--to-style", required=True, choices=sorted(ALL_RECOLOR_PRESETS.keys()))
+    p_recolor.add_argument("--from-band", default="auto", help="Source hue band or auto")
+    p_recolor.add_argument("-o", "--output", required=True, help="Output recolored .pptx path")
+    p_recolor.set_defaults(func=_cmd_recolor)
+
+    p_audit = sub.add_parser("audit", help="Audit an existing .pptx file")
+    p_audit.add_argument("pptx", help="Path to .pptx file")
+    p_audit.add_argument("--palette", default="nsfc_navy")
+    p_audit.add_argument("--mode", default="scientific", choices=["scientific", "flagship_3d"])
+    p_audit.set_defaults(func=_cmd_audit)
+
+    p_render = sub.add_parser("render", help="Render .pptx slides to 1920x1080 PNGs")
+    p_render.add_argument("pptx", help="Path to .pptx file")
+    p_render.add_argument("-o", "--output-dir", required=True, help="Directory for slide_*.png")
+    p_render.set_defaults(func=_cmd_render)
+
+    p_distill = sub.add_parser("distill", help="Distill pure-vector Craft Motifs and layout priors")
+    p_distill.add_argument("--hf-limit", type=int, default=16)
+    p_distill.add_argument("--ms-limit", type=int, default=36)
+    p_distill.add_argument("--ms-deck-limit", type=int, default=3)
+    p_distill.add_argument("--local-dir", default=None)
+    p_distill.add_argument("--no-fonts", action="store_true")
+    p_distill.set_defaults(func=_cmd_distill)
+
+    p_fonts = sub.add_parser("fonts", help="Register local user and cached vault fonts for PowerPoint GDI")
+    p_fonts.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
+    p_fonts.add_argument("--sync", action="store_true", help="Download free commercial fonts from public cloud vault before registering")
+    p_fonts.add_argument("--all", action="store_true", help="Download and verify all 24 vault fonts (default on sync)")
+    p_fonts.add_argument("--verify", action="store_true", help="Verify 24/24 font pack SHA-256, binary TrueType headers, and OS registration")
+    p_fonts.set_defaults(func=_cmd_fonts)
+
+    p_san = sub.add_parser("sanitize", help="Run 7-layer privacy sanitization on PPTX deliverables or raw template vaults")
+    p_san.add_argument("target", help="Input .pptx file or directory")
+    p_san.add_argument("-o", "--output", default=None, help="Optional output .pptx file or directory")
+    p_san.add_argument("--vault", action="store_true", help="Batch-scrub raw template vault (strips PII across slide text too)")
+    p_san.add_argument("--scrub-slide-pii", action="store_true", help="Also redact PII strings in slide body text")
+    p_san.set_defaults(func=_cmd_sanitize)
+
+    p_studio = sub.add_parser("studio", help="Start OpenPPT Studio HTTP workbench")
+    p_studio.add_argument("--host", default="127.0.0.1")
+    p_studio.add_argument("--port", type=int, default=8788)
+    p_studio.set_defaults(func=_cmd_studio)
+
+    p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
+    p_mcp.set_defaults(func=lambda _: serve_stdio())
+
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

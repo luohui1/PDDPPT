@@ -1,0 +1,61 @@
+{
+  "version": "0.1.0",
+  "scientific": {
+    "domain": "scientific",
+    "templates_analyzed": 16,
+    "slides_analyzed": 406,
+    "vector_shapes_per_slide": {
+      "median": 20.0,
+      "p75": 29.0,
+      "target_floor": 28
+    },
+    "cust_geom_per_slide_median": 0.0,
+    "effect_lst_per_slide_median": 7.0,
+    "grad_fill_per_slide_median": 0.0,
+    "heading_pt": {
+      "median": 24.0,
+      "recommended_title_pt": 20.0
+    },
+    "body_pt": {
+      "median": 16.0,
+      "recommended_body_pt": 12.5,
+      "floor_pt": 10.5
+    },
+    "header_bottom_median_in": 0.811,
+    "safe_viewport_in": [
+      0.55,
+      1.38,
+      12.23,
+      5.55
+    ]
+  },
+  "flagship_3d": {
+    "domain": "flagship_3d",
+    "templates_analyzed": 38,
+    "slides_analyzed": 72,
+    "vector_shapes_per_slide": {
+      "median": 25.0,
+      "p75": 54.0,
+      "target_floor": 30
+    },
+    "cust_geom_per_slide_median": 1.0,
+    "effect_lst_per_slide_median": 18.0,
+    "grad_fill_per_slide_median": 14.0,
+    "heading_pt": {
+      "median": 28.0,
+      "recommended_title_pt": 22.0
+    },
+    "body_pt": {
+      "median": 14.0,
+      "recommended_body_pt": 13.0,
+      "floor_pt": 10.5
+    },
+    "header_bottom_median_in": 0.929,
+    "safe_viewport_in": [
+      0.55,
+      1.4,
+      12.23,
+      5.52
+    ]
+  }
+}
