@@ -10,10 +10,12 @@ from typing import Any
 import zipfile
 
 from lxml import etree as ET
+from PIL import Image
 
 from ..ooxml.package import A_NS, CT_NS, P_NS, R_NS, REL_NS
 
 EMU_PER_PT = 12700.0
+ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 
 CP_NS = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
 DC_NS = "http://purl.org/dc/elements/1.1/"
@@ -50,6 +52,11 @@ CNVPR_VENDOR_RE = re.compile(
     re.IGNORECASE,
 )
 _TOP_RIGHT_LOGO_ATTR_RE = re.compile(r"(?:\blogo\b|校徽)", re.IGNORECASE)
+CONTEST_BADGE_RE = re.compile(
+    r"(?:创新大赛|创业计划竞赛|创新创业大赛|创新发明大赛|挑战杯|互联网\+|中国国际)",
+    re.IGNORECASE,
+)
+_CLOSING_CUE_RE = re.compile(r"(谢谢|感谢|thank|q&a|敬请|汇报完毕|致谢)", re.IGNORECASE)
 MIDDLE_DOT_RE = re.compile(r"\s*[\u00b7\u30fb]+\s*")
 
 _TRACKING_REL_SUFFIXES = (
@@ -291,7 +298,7 @@ def _is_tracking_part(part_name: str) -> bool:
     )
 
 
-def _scrub_xlsx_blob(blob: bytes) -> tuple[bytes, bool]:
+def _scrub_xlsx_blob(blob: bytes, *, scrub_text: bool = False, keep_branding: bool = False) -> tuple[bytes, bool]:
     with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
         xmap = {info.filename: zf.read(info.filename) for info in zf.infolist() if not info.is_dir()}
 
@@ -348,6 +355,16 @@ def _scrub_xlsx_blob(blob: bytes) -> tuple[bytes, bool]:
         _remove_overrides(ct_root, dropped)
         xmap["[Content_Types].xml"] = _xml_bytes(ct_root)
 
+    if scrub_text:
+        for name in list(xmap):
+            if not (name == "xl/sharedStrings.xml" or name.startswith("xl/worksheets/") and name.endswith(".xml")):
+                continue
+            root = _safe_parse_xml(xmap[name])
+            for node in root.iter():
+                if node.tag.rsplit("}", 1)[-1] in ("si", "is"):
+                    _scrub_runs(node.findall(".//{*}t"), keep_branding)
+            xmap[name] = _xml_bytes(root)
+            changed = True
     if not changed:
         return blob, False
 
@@ -358,25 +375,38 @@ def _scrub_xlsx_blob(blob: bytes) -> tuple[bytes, bool]:
     return out.getvalue(), True
 
 
-def _scrub_slide_pii_text(text: str) -> str:
+_SCHOOL_RE = re.compile(
+    r"(?:(?<![a-zA-Z])[XxＸｘ×某]{1,8}|(?:(?!大[ \u3000]*学)[\u4e00-\u9fff][ \u3000]*){2,16}?)[ \u3000]*大[ \u3000]*学(?!生|城|科)"
+)
+_EN_SCHOOL_RE = re.compile(r"\b(?:[A-Z][A-Za-z-]+\s+){1,5}UNIVERSITY\b|\bUNIVERSITY OF [A-Z][A-Za-z-]+(?: [A-Z][a-z-]+)?\b", re.I)
+_SCHOOL_CONTEXT = re.compile(r"^.*(?:毕业于|就读于|任职于|来自|所在学校|毕业院校|就读院校|合作单位|所属单位|依托单位|联合|与|就读|考入)")
+
+
+def _replace_school(match: re.Match) -> str:
+    prefix = _SCHOOL_CONTEXT.match(match.group())
+    return (prefix.group() if prefix else "") + "\ue000"
+
+
+def _scrub_slide_pii_text(text: str, *, keep_branding: bool = False) -> str:
     s = PHONE_RE.sub("00000000000", text)
     s = EMAIL_RE.sub("contact@example.com", s)
     s = IDCARD_RE.sub("000000000000000000", s)
     s = PERSON_ROLE_RE.sub(r"\g<1>示例姓名", s)
+    s = re.sub(r"((?:申报人|演讲人|主讲人|汇报者|导师|姓名|联系人|报告人|指导教授)[：:]\s*)[\u4e00-\u9fff]{2,4}(?![\u4e00-\u9fff])", r"\g<1>示例姓名", s)
+    if keep_branding:
+        return s
+    # Protect the replacement from subsequent institution rules and repeated exports.
+    s = re.sub(r"openpptx\s*大学", "\ue000", s, flags=re.I)
+    s = _SCHOOL_RE.sub(_replace_school, s)
+    s = _EN_SCHOOL_RE.sub("\ue000", s)
     s = MASTER_WATERMARK_RE.sub("", s)
     s = CORNER_BRAND_RE.sub("示例单位", s)
     s = INSTITUTION_RE.sub("示范单位", s)
-    return s
+    return s.replace("\ue000", "openpptx 大学")
 
 
 def _scrub_catalog_hdr_text(text: str) -> str:
-    s = PHONE_RE.sub("00000000000", text)
-    s = EMAIL_RE.sub("contact@example.com", s)
-    s = IDCARD_RE.sub("000000000000000000", s)
-    s = PERSON_ROLE_RE.sub(r"\g<1>示例姓名", s)
-    s = INSTITUTION_RE.sub("示范高校", s)
-    s = CORNER_BRAND_RE.sub("示例单位", s)
-    s = MASTER_WATERMARK_RE.sub("示例单位", s)
+    s = _scrub_slide_pii_text(text)
     s = MIDDLE_DOT_RE.sub(" | ", s)
     return s.strip()
 
@@ -573,17 +603,100 @@ def _layer4_master_layout_clean(zmap: dict[str, bytes]) -> tuple[int, int]:
     return removed_shapes, rels_pruned
 
 
+def _ordered_slide_parts(zmap: dict[str, bytes]) -> list[str]:
+    slide_parts = sorted(n for n in zmap if n.startswith("ppt/slides/") and n.endswith(".xml"))
+    if "ppt/presentation.xml" not in zmap or "ppt/_rels/presentation.xml.rels" not in zmap:
+        return slide_parts
+    try:
+        pres = _safe_parse_xml(zmap["ppt/presentation.xml"])
+        rels = _safe_parse_xml(zmap["ppt/_rels/presentation.xml.rels"])
+        r2t = {
+            r.get("Id"): _resolve_rel("ppt/presentation.xml", r.get("Target", ""))
+            for r in rels
+            if r.get("TargetMode") != "External"
+        }
+        ordered: list[str] = []
+        sld_lst = pres.find(f"{{{P_NS}}}sldIdLst")
+        if sld_lst is not None:
+            for el in sld_lst.findall(f"{{{P_NS}}}sldId"):
+                tgt = r2t.get(el.get(f"{{{R_NS}}}id") or "", "")
+                if tgt in zmap and tgt not in ordered:
+                    ordered.append(tgt)
+        for sp in slide_parts:
+            if sp not in ordered:
+                ordered.append(sp)
+        return ordered
+    except Exception:
+        return slide_parts
+
+
+def _media_alpha_frac(zmap: dict[str, bytes], media_part: str, cache: dict[str, float]) -> float:
+    if not media_part:
+        return 0.0
+    if media_part in cache:
+        return cache[media_part]
+    blob = zmap.get(media_part)
+    if not blob:
+        cache[media_part] = 0.0
+        return 0.0
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+                rgba = im.convert("RGBA")
+                tw = min(64, max(1, rgba.width))
+                th = min(64, max(1, rgba.height))
+                thumb = rgba.resize((tw, th), Image.Resampling.BILINEAR)
+                pxs = list(thumb.getdata())
+                af = sum(1 for _, _, _, a in pxs if a < 240) / max(1, len(pxs))
+                cache[media_part] = round(af, 3)
+            else:
+                cache[media_part] = 0.0
+    except Exception:
+        cache[media_part] = 0.0
+    return cache[media_part]
+
+
+_FLARE_SKIP_RE = re.compile(r"(光效|flare|glow|light|蒙版|mask|backdrop)", re.IGNORECASE)
+
+
 def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
     sw_pt, _ = _slide_size_pt(zmap)
+    ordered_slides = _ordered_slide_parts(zmap)
+    cover_closing_parts: set[str] = set()
+    if len(ordered_slides) >= 2:
+        cover_closing_parts = {ordered_slides[0], ordered_slides[-1]}
+    elif len(ordered_slides) == 1 and ordered_slides[0] == "ppt/slides/slide1.xml":
+        cover_closing_parts = {ordered_slides[0]}
+
+    alpha_cache: dict[str, float] = {}
     removed = 0
     rels_pruned = 0
     for part_name in sorted(list(zmap)):
-        if not (part_name.startswith("ppt/slides/") and part_name.endswith(".xml")):
+        is_layout_or_master = (
+            part_name.startswith(("ppt/slideLayouts/", "ppt/slideMasters/"))
+            and part_name.endswith(".xml")
+        )
+        is_slide = part_name.startswith("ppt/slides/") and part_name.endswith(".xml")
+        if not (is_slide or is_layout_or_master):
             continue
         root = _safe_parse_xml(zmap[part_name])
         sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is None:
             continue
+        rp = _rels_path(part_name)
+        rmap: dict[str, str] = {}
+        if rp in zmap:
+            try:
+                for rel in _safe_parse_xml(zmap[rp]):
+                    if rel.get("TargetMode") != "External":
+                        rmap[rel.get("Id") or ""] = _resolve_rel(part_name, rel.get("Target", ""))
+            except Exception:
+                rmap = {}
+
+        slide_txt = "".join(t.text or "" for t in sp_tree.findall(f".//{{{A_NS}}}t"))
+        is_cover_or_closing = is_slide and (
+            (part_name in cover_closing_parts) or bool(_CLOSING_CUE_RE.search(slide_txt))
+        )
         changed = False
         deleted_rids: set[str] = set()
 
@@ -596,7 +709,8 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 continue
             x, y, w, h = box
             txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
-            in_corner_hdr = y <= 56.0 and h <= 62.0 and w <= 245.0 and (x >= sw_pt - 255.0 or x <= 220.0)
+            in_top_right_hdr = x >= sw_pt - 255.0 and y <= 56.0 and h <= 62.0 and w <= 245.0
+            in_top_left_hdr = x <= 280.0 and -6.0 <= y <= 62.0 and h <= 68.0 and w <= 460.0
             in_top_right_logo = x >= sw_pt - 210.0 and y <= 46.0 and w <= 195.0 and h <= 54.0
             in_top_right_pic_badge = (
                 ln == "pic"
@@ -606,27 +720,87 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 and 14.0 <= h <= 54.0
                 and (w / max(1.0, h)) >= 2.0
             )
+            in_top_right_crest = (
+                ln in ("pic", "grpSp")
+                and x >= sw_pt - 225.0
+                and -6.0 <= y <= 65.0
+                and 16.0 <= w <= 190.0
+                and 14.0 <= h <= 85.0
+                and not txt
+            )
+            in_top_left_pic_badge = (
+                ln == "pic"
+                and x <= 280.0
+                and -6.0 <= y <= 62.0
+                and 40.0 <= w <= 340.0
+                and 12.0 <= h <= 68.0
+            )
+            in_top_left_svg_crest = (
+                ln == "pic"
+                and x <= 95.0
+                and -6.0 <= y <= 50.0
+                and 16.0 <= w <= 90.0
+                and 16.0 <= h <= 90.0
+                and 0.75 <= (w / max(1.0, h)) <= 1.35
+            )
             cnvpr_texts = [
                 f"{nv.get('name', '')} {nv.get('descr', '')} {nv.get('title', '')}".strip()
                 for nv in el.findall(f".//{{{P_NS}}}cNvPr")
             ]
+            if any(s.startswith(("openppt_", "nd_")) for s in cnvpr_texts):
+                continue
+            has_flare_skip = any(_FLARE_SKIP_RE.search(s) for s in cnvpr_texts)
             has_logo_name = any(CORNER_LOGO_NAME_RE.search(s) for s in cnvpr_texts)
             has_pic_badge_attr = any(
-                CNVPR_VENDOR_RE.search(s) or CORNER_BRAND_RE.search(s) or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
+                CNVPR_VENDOR_RE.search(s)
+                or CORNER_BRAND_RE.search(s)
+                or CONTEST_BADGE_RE.search(s)
+                or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
                 for s in cnvpr_texts
             )
-            drop_el = False
-            is_left_cover_contest = (
-                x < sw_pt * 0.50
-                and ("创新大赛" in txt or "创业计划竞赛" in txt or "挑战杯" in txt)
+            has_brand_or_contest_text = bool(
+                txt
+                and (
+                    CORNER_BRAND_RE.search(txt)
+                    or INSTITUTION_RE.search(txt)
+                    or CONTEST_BADGE_RE.search(txt)
+                    or MASTER_WATERMARK_RE.search(txt)
+                )
             )
-            if in_corner_hdr and txt and not is_left_cover_contest and CORNER_BRAND_RE.search(txt):
+            blips = el.findall(f".//{{{A_NS}}}blip") if ln in ("pic", "grpSp") else []
+            blip = blips[0] if blips else None
+            has_svg = any(
+                b.find(f".//{{{ASVG_NS}}}svgBlip") is not None
+                or any(c.tag.endswith("}svgBlip") for c in b.iter())
+                for b in blips
+            )
+            media_paths = [
+                mp
+                for mp in (rmap.get(b.get(f"{{{R_NS}}}embed") or "", "") for b in blips)
+                if mp
+            ]
+            media_path = media_paths[0] if media_paths else ""
+            drop_el = False
+            if (in_top_right_hdr or in_top_left_hdr) and has_brand_or_contest_text:
                 drop_el = True
-            elif in_top_right_pic_badge and has_pic_badge_attr:
+            elif in_top_right_pic_badge and (has_pic_badge_attr or has_logo_name):
                 drop_el = True
-            elif in_top_right_logo and (
-                has_logo_name or (txt and (CORNER_BRAND_RE.search(txt) or INSTITUTION_RE.search(txt)))
-            ):
+            elif in_top_right_crest and not has_flare_skip and (is_layout_or_master or is_cover_or_closing) and blips:
+                if has_svg or (
+                    media_paths
+                    and all(0.12 <= _media_alpha_frac(zmap, mp, alpha_cache) <= 0.97 for mp in media_paths)
+                ):
+                    drop_el = True
+            elif in_top_left_svg_crest and not has_flare_skip and has_svg and (is_layout_or_master or is_cover_or_closing):
+                drop_el = True
+            elif in_top_left_pic_badge and not has_flare_skip:
+                if has_pic_badge_attr or has_logo_name:
+                    drop_el = True
+                elif is_cover_or_closing:
+                    if blip is not None and not has_svg:
+                        if _media_alpha_frac(zmap, media_path, alpha_cache) >= 0.40:
+                            drop_el = True
+            elif in_top_right_logo and (has_logo_name or has_brand_or_contest_text):
                 drop_el = True
 
             if drop_el:
@@ -681,38 +855,53 @@ def _scrub_cnvpr_watermarks(zmap: dict[str, bytes]) -> int:
     return scrubbed
 
 
-def _layer6_slide_pii_scrub(zmap: dict[str, bytes]) -> int:
+def _scrub_runs(nodes: list[ET._Element], keep_branding: bool) -> int:
+    # Retain formatting of untouched text even if a school spans styled runs.
+    from difflib import SequenceMatcher
+
+    raw = [node.text or "" for node in nodes]
+    before = "".join(raw)
+    after = _scrub_slide_pii_text(before, keep_branding=keep_branding)
+    if before == after:
+        return 0
+    spans = [i for i, val in enumerate(raw) for _ in val]
+    out = [""] * len(raw)
+    for op, a, b, c, d in SequenceMatcher(None, before, after).get_opcodes():
+        if op == "equal":
+            for j in range(a, b):
+                out[spans[j]] += before[j]
+        elif op != "delete":
+            out[spans[min(a, len(spans)-1)]] += after[c:d]
+    changed = 0
+    for node, old, new in zip(nodes, raw, out):
+        if old != new:
+            node.text = new
+            changed += 1
+    return changed
+
+
+def _layer6_slide_pii_scrub(zmap: dict[str, bytes], *, keep_branding: bool = False) -> int:
     scrubbed_runs = 0
     for part_name in sorted(list(zmap)):
-        if not (part_name.startswith("ppt/slides/") and part_name.endswith(".xml")):
+        if not (part_name.startswith(("ppt/slides/", "ppt/slideMasters/", "ppt/slideLayouts/", "ppt/charts/", "ppt/diagrams/")) and part_name.endswith(".xml")):
             continue
         root = _safe_parse_xml(zmap[part_name])
-        changed = False
+        changed = 0
         for p_el in root.findall(f".//{{{A_NS}}}p"):
-            t_nodes = p_el.findall(f".//{{{A_NS}}}t")
-            if not t_nodes:
-                continue
-            raw_parts = [t.text or "" for t in t_nodes]
-            full_text = "".join(raw_parts)
-            new_full = _scrub_slide_pii_text(full_text)
-            if new_full == full_text:
-                continue
-            per_run = [_scrub_slide_pii_text(s) for s in raw_parts]
-            if "".join(per_run) == new_full:
-                for t_el, new_s in zip(t_nodes, per_run):
-                    if (t_el.text or "") != new_s:
-                        t_el.text = new_s
-                        scrubbed_runs += 1
-                        changed = True
-            else:
-                first_idx = next((idx for idx, val in enumerate(raw_parts) if val), 0)
-                for idx, t_el in enumerate(t_nodes):
-                    target_val = new_full if idx == first_idx else ""
-                    if (t_el.text or "") != target_val:
-                        t_el.text = target_val
-                        scrubbed_runs += 1
-                        changed = True
+            changed += _scrub_runs(p_el.findall(f".//{{{A_NS}}}t"), keep_branding)
+        for nv in root.findall(".//{*}cNvPr") + root.findall(".//{*}cSld"):
+            for attr in ("name", "title", "descr"):
+                value = nv.get(attr, "")
+                clean = _scrub_slide_pii_text(value, keep_branding=keep_branding)
+                if value != clean:
+                    nv.set(attr, clean)
+                    changed += 1
+        if part_name.startswith("ppt/charts/"):
+            for v in root.findall(".//{*}v"):
+                if v.text and not v.text.isnumeric():
+                    changed += _scrub_runs([v], keep_branding)
         if changed:
+            scrubbed_runs += changed
             zmap[part_name] = _xml_bytes(root)
     return scrubbed_runs
 
@@ -767,16 +956,19 @@ def sanitize_pptx_zmap(
     zmap: dict[str, bytes],
     *,
     title: str = "OpenPPT Presentation",
-    scrub_slide_pii: bool = False,
+    scrub_slide_pii: bool = True,
     strip_corner_logos: bool = True,
+    keep_branding: bool = False,
 ) -> dict[str, Any]:
     """Run 7-layer privacy sanitization in place on an OOXML part map."""
+    if scrub_slide_pii:
+        title = _scrub_slide_pii_text(title, keep_branding=keep_branding)
     deleted_parts = _layer1_docprops_rebirth(zmap, title=title)
 
     xlsx_scrubbed = 0
     for part_name in sorted(list(zmap)):
         if part_name.startswith("ppt/embeddings/") and part_name.lower().endswith((".xlsx", ".xlsm")):
-            new_blob, changed = _scrub_xlsx_blob(zmap[part_name])
+            new_blob, changed = _scrub_xlsx_blob(zmap[part_name], scrub_text=scrub_slide_pii, keep_branding=keep_branding)
             zmap[part_name] = new_blob
             if changed:
                 xlsx_scrubbed += 1
@@ -784,15 +976,27 @@ def sanitize_pptx_zmap(
     tracking_deleted, l3_rels = _layer3_tracking_purge(zmap)
     deleted_parts |= tracking_deleted
 
-    master_removed, l4_rels = _layer4_master_layout_clean(zmap)
-    corner_removed, l5_rels = _layer5_corner_logos_strip(zmap) if strip_corner_logos else (0, 0)
-    cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
-    pii_runs = _layer6_slide_pii_scrub(zmap) if scrub_slide_pii else 0
+    image_stats = {}
+    if scrub_slide_pii:
+        from .portraits import replace_portraits
+        image_stats = replace_portraits(zmap)
 
+    if keep_branding:
+        master_removed, l4_rels = (0, 0)
+        corner_removed, l5_rels = (0, 0)
+        cnvpr_scrubbed = 0
+    else:
+        master_removed, l4_rels = _layer4_master_layout_clean(zmap)
+        corner_removed, l5_rels = _layer5_corner_logos_strip(zmap) if strip_corner_logos else (0, 0)
+        cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
+
+    # Detect donor logos and watermarks against the original labels first.
+    pii_runs = _layer6_slide_pii_scrub(zmap, keep_branding=keep_branding) if scrub_slide_pii else 0
     gc_deleted = _layer7_reachability_gc(zmap, deleted_parts)
     deleted_parts |= gc_deleted
 
     return {
+        "keep_branding": keep_branding,
         "docprops_reborn": True,
         "xlsx_scrubbed": xlsx_scrubbed,
         "tracking_parts_deleted": len(tracking_deleted),
@@ -801,6 +1005,7 @@ def sanitize_pptx_zmap(
         "corner_logos_removed": corner_removed,
         "cnvpr_watermarks_scrubbed": cnvpr_scrubbed,
         "slide_pii_runs_scrubbed": pii_runs,
+        **image_stats,
         "orphan_parts_gc": len(gc_deleted),
         "deleted_parts": sorted(deleted_parts),
     }
@@ -811,8 +1016,9 @@ def sanitize_pptx_file(
     out_pptx: str | Path | None = None,
     *,
     title: str = "OpenPPT Presentation",
-    scrub_slide_pii: bool = False,
+    scrub_slide_pii: bool = True,
     strip_corner_logos: bool = True,
+    keep_branding: bool = False,
 ) -> dict[str, Any]:
     """Read a `.pptx` archive, run 7-layer sanitization, and write to `out_pptx` (or in place)."""
     src = Path(src_pptx).resolve()
@@ -825,6 +1031,7 @@ def sanitize_pptx_file(
         title=title,
         scrub_slide_pii=scrub_slide_pii,
         strip_corner_logos=strip_corner_logos,
+        keep_branding=keep_branding,
     )
     dst.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dst), "w", compression=zipfile.ZIP_DEFLATED) as zout:
@@ -903,6 +1110,7 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
         ("corner_brand", CORNER_BRAND_RE),
     )
     slide_global_patterns = (
+        ("university", _SCHOOL_RE),
         ("phone", PHONE_RE),
         ("email", EMAIL_RE),
         ("idcard", IDCARD_RE),
@@ -931,13 +1139,9 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
                 box = _local_xfrm_box_pt(el)
                 if box is not None:
                     gx, gy, gw, gh = box
-                    if gy <= 56.0 and gh <= 62.0 and gw <= 245.0 and (gx >= sw_pt - 255.0 or gx <= 220.0):
+                    if gy <= 62.0 and gh <= 68.0 and (gx >= sw_pt - 255.0 or (gx <= 280.0 and gw <= 460.0)):
                         g_txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
-                        is_left_cover_contest = (
-                            gx < sw_pt * 0.50
-                            and ("创新大赛" in g_txt or "创业计划竞赛" in g_txt or "挑战杯" in g_txt)
-                        )
-                        if g_txt and not is_left_cover_contest:
+                        if g_txt:
                             corner_candidates.append(g_txt)
         for sp in root.findall(f".//{{{P_NS}}}sp"):
             sp_txt = "".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")).strip()
@@ -952,7 +1156,8 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
             scan_pairs = [(txt, master_pii_patterns) for txt in candidates]
         else:
             scan_pairs = [(txt, slide_global_patterns) for txt in candidates] + [
-                (txt, (("corner_brand", CORNER_BRAND_RE),)) for txt in corner_candidates
+                (txt, (("corner_brand", CORNER_BRAND_RE), ("contest_badge", CONTEST_BADGE_RE)))
+                for txt in corner_candidates
             ]
 
         for txt, pat_group in scan_pairs:

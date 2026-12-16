@@ -789,11 +789,34 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
         strip_audio_video_and_broken_slide_links(dest_map, set(new_slide_paths), strip_av=True, drop_notes=True)
         gc_stats = _gc_and_pack_pptx(dest_map, target_out, max_raster_dim=2048)
 
+        distinct_srcs = {str(Path(it["src"]).resolve()) for it in seq if it.get("src")}
+        has_donors = any(it.get("source_role") == "donor" for it in seq) or len(distinct_srcs) > 1
+        hue_align_stats: Optional[dict[str, Any]] = None
+        if recipe.get("align_donor_hues", True) and has_donors:
+            from .full_stack_recolor import align_donor_slides_to_anchor_hue
+            align_seq = [
+                (
+                    it
+                    if it.get("source_role")
+                    else {
+                        **it,
+                        "source_role": (
+                            "anchor"
+                            if str(Path(it["src"]).resolve()) == anchor_abs
+                            else "donor"
+                        ),
+                    }
+                )
+                for it in seq
+            ]
+            hue_align_stats = align_donor_slides_to_anchor_hue(target_out, target_out, align_seq)
+
         return {
             "out_pptx": str(Path(target_out).resolve()),
             "slides": len(new_slide_paths),
             "bg_transplanted": bg_transplanted,
             "donors_recolored": len(recolored_srcs),
+            "hue_align": hue_align_stats,
             **gc_stats,
         }
     finally:

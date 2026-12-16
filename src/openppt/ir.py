@@ -68,7 +68,11 @@ _ARCHETYPE_ALIASES = {
 def _scrub_dots(val: Any) -> Any:
     """Replace middle-dot characters cleanly across nested JSON structures."""
     if isinstance(val, str):
-        return val.replace("\u00b7", " | ").replace("·", " | ")
+        return (
+            val.replace("\u00b7", " | ")
+            .replace("\u30fb", " | ")
+            .replace("\uff65", " | ")
+        )
     if isinstance(val, list):
         return [_scrub_dots(x) for x in val]
     if isinstance(val, dict):
@@ -122,38 +126,7 @@ class UnitSpec(BaseModel):
 
 _CHART_TYPE_ALIASES: dict[str, str] = {
     "auto": "auto",
-    "col": "column",
-    "clustered_column": "column",
-    "horizontal_bar": "bar",
-    "clustered_bar": "bar",
-    "stacked": "stacked_column",
-    "stacked_col": "stacked_column",
-    "stacked_column": "stacked_column",
-    "stacked_bar": "stacked_bar",
-    "percent_stacked": "percent_stacked_column",
-    "pct_stacked_column": "percent_stacked_column",
-    "percent_stacked_column": "percent_stacked_column",
-    "100_stacked_column": "percent_stacked_column",
-    "smooth": "smooth_line",
-    "spline": "smooth_line",
-    "smooth_line": "smooth_line",
-    "area": "area_2d",
-    "area_2d": "area_2d",
-    "stacked_area": "stacked_area_2d",
-    "stacked_area_2d": "stacked_area_2d",
-    "pie": "pie_2d",
-    "pie_2d": "pie_2d",
-    "donut": "doughnut",
-    "ring": "doughnut",
-    "combo": "combo_column_line",
-    "combo_column_line": "combo_column_line",
-    "bar_line": "combo_column_line",
-    "bridge": "waterfall",
-    "waterfall": "waterfall",
-    "spider": "radar",
-    "radar_filled": "radar",
-    "radar_marker": "radar_marker",
-    "radar_line": "radar_marker",
+    # --- 9 Volumetric 3D Types ---
     "cylinder": "cylinder_3d",
     "3d_cylinder": "cylinder_3d",
     "cylinder3d": "cylinder_3d",
@@ -161,48 +134,100 @@ _CHART_TYPE_ALIASES: dict[str, str] = {
     "column_3d": "column_3d",
     "col3d": "column_3d",
     "3d_column": "column_3d",
+    "column": "column_3d",
+    "col": "column_3d",
+    "clustered_column": "column_3d",
     "bar_3d": "bar_3d",
     "bar3d": "bar_3d",
     "3d_bar": "bar_3d",
+    "bar": "bar_3d",
+    "horizontal_bar": "bar_3d",
+    "clustered_bar": "bar_3d",
     "stacked_column_3d": "stacked_column_3d",
     "stacked_3d": "stacked_column_3d",
+    "stacked": "stacked_column_3d",
+    "stacked_col": "stacked_column_3d",
+    "stacked_column": "stacked_column_3d",
+    "stacked_bar": "stacked_column_3d",
+    "percent_stacked_column_3d": "percent_stacked_column_3d",
+    "percent_stacked_3d": "percent_stacked_column_3d",
+    "pct_stacked_3d": "percent_stacked_column_3d",
+    "100_stacked_3d": "percent_stacked_column_3d",
+    "percent_stacked_column": "percent_stacked_column_3d",
+    "percent_stacked": "percent_stacked_column_3d",
+    "pct_stacked_column": "percent_stacked_column_3d",
+    "100_stacked_column": "percent_stacked_column_3d",
     "cone": "cone_3d",
     "cone_3d": "cone_3d",
     "cone3d": "cone_3d",
-    "pyramid": "cone_3d",
-    "pyramid_3d": "cone_3d",
+    "3d_cone": "cone_3d",
+    "pyramid": "pyramid_3d",
+    "pyramid_3d": "pyramid_3d",
+    "pyramid3d": "pyramid_3d",
+    "3d_pyramid": "pyramid_3d",
     "pie_3d": "pie_3d",
     "pie3d": "pie_3d",
     "3d_pie": "pie_3d",
+    "pie": "pie_3d",
     "area_3d": "area_3d",
     "area3d": "area_3d",
     "3d_area": "area_3d",
+    "area": "area_3d",
+    "stacked_area": "area_3d",
+    # --- 6 Publication-Grade 2D Types ---
+    "column_2d": "column_2d",
+    "2d_column": "column_2d",
+    "col2d": "column_2d",
+    "col_2d": "column_2d",
+    "column_clustered": "column_2d",
+    "clustered_column_2d": "column_2d",
+    "bar_2d": "bar_2d",
+    "2d_bar": "bar_2d",
+    "bar2d": "bar_2d",
+    "bar_clustered": "bar_2d",
+    "clustered_bar_2d": "bar_2d",
+    "line": "line_2d",
+    "line_2d": "line_2d",
+    "2d_line": "line_2d",
+    "line2d": "line_2d",
+    "line_markers": "line_2d",
+    "stacked_column_2d": "stacked_column_2d",
+    "2d_stacked_column": "stacked_column_2d",
+    "stacked_2d": "stacked_column_2d",
+    "stacked_col_2d": "stacked_column_2d",
+    "area_2d": "area_2d",
+    "2d_area": "area_2d",
+    "area2d": "area_2d",
+    "stacked_area_2d": "area_2d",
+    "doughnut": "doughnut_2d",
+    "doughnut_2d": "doughnut_2d",
+    "donut": "doughnut_2d",
+    "donut_2d": "doughnut_2d",
+    "pie_2d": "doughnut_2d",
 }
 
-CHART_TYPES_ALL: tuple[str, ...] = (
-    "column",
-    "bar",
-    "stacked_column",
-    "stacked_bar",
-    "percent_stacked_column",
-    "line",
-    "smooth_line",
-    "area_2d",
-    "stacked_area_2d",
-    "pie_2d",
-    "doughnut",
-    "combo_column_line",
-    "waterfall",
-    "radar",
-    "radar_marker",
+CHART_TYPES_3D: tuple[str, ...] = (
     "cylinder_3d",
     "column_3d",
     "bar_3d",
     "stacked_column_3d",
+    "percent_stacked_column_3d",
     "cone_3d",
+    "pyramid_3d",
     "pie_3d",
     "area_3d",
 )
+
+CHART_TYPES_2D: tuple[str, ...] = (
+    "column_2d",
+    "bar_2d",
+    "line_2d",
+    "stacked_column_2d",
+    "area_2d",
+    "doughnut_2d",
+)
+
+CHART_TYPES_ALL: tuple[str, ...] = CHART_TYPES_3D + CHART_TYPES_2D
 
 _VALID_CHART_TYPES = CHART_TYPES_ALL + ("auto",)
 
@@ -379,36 +404,30 @@ class ChartSeriesSpec(BaseModel):
 
 class ChartSpec(BaseModel):
     chart_type: Literal[
-        "column",
-        "bar",
-        "stacked_column",
-        "stacked_bar",
-        "percent_stacked_column",
-        "line",
-        "smooth_line",
-        "area_2d",
-        "stacked_area_2d",
-        "pie_2d",
-        "doughnut",
-        "combo_column_line",
-        "waterfall",
-        "radar",
-        "radar_marker",
         "cylinder_3d",
         "column_3d",
         "bar_3d",
         "stacked_column_3d",
+        "percent_stacked_column_3d",
         "cone_3d",
+        "pyramid_3d",
         "pie_3d",
         "area_3d",
+        "column_2d",
+        "bar_2d",
+        "line_2d",
+        "stacked_column_2d",
+        "area_2d",
+        "doughnut_2d",
         "auto",
     ] = "auto"
     title: str = ""
     unit: str = ""
     categories: list[str] = Field(default_factory=list)
     series: list[ChartSeriesSpec] = Field(default_factory=list)
-    peak_callout: str | bool = ""
+    peak_callout: str | bool | None = ""
     show_pedestal: bool = True
+    show_trend_arrow: bool | Literal["auto"] = "auto"
     colors: list[str] = Field(default_factory=list)
     compact_labels: bool | None = None
     hide_data_labels: bool = False
@@ -436,6 +455,18 @@ class ChartSpec(BaseModel):
             d["peak_callout"] = _scrub_dots(str(pc).strip())
         if "show_pedestal" in d and d["show_pedestal"] is None:
             d["show_pedestal"] = True
+        if "show_trend_arrow" in d:
+            sta = d["show_trend_arrow"]
+            if sta is None:
+                d["show_trend_arrow"] = "auto"
+            elif isinstance(sta, str):
+                sl = sta.strip().lower()
+                if sl in ("true", "1", "yes"):
+                    d["show_trend_arrow"] = True
+                elif sl in ("false", "0", "no"):
+                    d["show_trend_arrow"] = False
+                else:
+                    d["show_trend_arrow"] = "auto"
         return d
 
 

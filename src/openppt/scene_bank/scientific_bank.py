@@ -9,6 +9,15 @@ import zipfile
 
 from lxml import etree as ET
 
+from ..design_dna import (
+    compute_vertical_domain_mismatch,
+    extract_deck_design_dna,
+    infer_project_design_profile,
+    infer_slide_content_relation,
+    layout_signature_similarity,
+    native_palette_fit,
+    slide_relation_compatibility,
+)
 from ..ooxml.package import EMU, NS
 from ..palettes import hex_to_oklch
 from ..vault.connectors import HFScientificVault
@@ -42,14 +51,14 @@ SCIENTIFIC_FONT_PROFILES: dict[str, dict[str, Any]] = {
         "display_min_pt": 24.0,
     },
     "crimson_award": {
-        "display_ea": "Source Han Serif SC Heavy",
+        "display_ea": "Noto Serif SC Bold",
         "display_latin": "Georgia",
         "heading_ea": "Noto Serif SC",
         "heading_latin": "Georgia",
         "body_bold_ea": "HarmonyOS Sans SC Medium",
         "body_ea": "HarmonyOS Sans SC",
         "body_latin": "Roboto",
-        "hero_brush_ea": "Source Han Serif SC Heavy",
+        "hero_brush_ea": "Noto Serif SC Bold",
         "display_min_pt": 24.0,
     },
     "teal_lab": {
@@ -64,52 +73,225 @@ SCIENTIFIC_FONT_PROFILES: dict[str, dict[str, Any]] = {
         "display_min_pt": 24.0,
     },
     "academic_purple": {
-        "display_ea": "Source Han Serif SC Heavy",
+        "display_ea": "Noto Serif SC Bold",
         "display_latin": "Georgia",
         "heading_ea": "HarmonyOS Sans SC Bold",
         "heading_latin": "Roboto",
         "body_bold_ea": "HarmonyOS Sans SC Medium",
         "body_ea": "HarmonyOS Sans SC",
         "body_latin": "Roboto",
-        "hero_brush_ea": "Source Han Serif SC Heavy",
+        "hero_brush_ea": "Noto Serif SC Bold",
+        "display_min_pt": 24.0,
+    },
+    "warm_academic": {
+        "display_ea": "OPPOSans H",
+        "display_latin": "Roboto",
+        "heading_ea": "OPPOSans B",
+        "heading_latin": "Roboto",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Roboto",
+        "hero_brush_ea": "OPPOSans H",
+        "display_min_pt": 24.0,
+    },
+    "slate_minimal": {
+        "display_ea": "Noto Serif SC Bold",
+        "display_latin": "Georgia",
+        "heading_ea": "HarmonyOS Sans SC Bold",
+        "heading_latin": "Roboto",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Roboto",
+        "hero_brush_ea": "Noto Serif SC Bold",
         "display_min_pt": 24.0,
     },
 }
 
+SCIENTIFIC_COLOR_FAMILIES: tuple[str, ...] = (
+    "crimson_award",
+    "teal_lab",
+    "academic_purple",
+    "warm_academic",
+    "slate_minimal",
+    "nsfc_navy",
+)
+
+_SCIENTIFIC_STYLE_ALIASES: dict[str, str] = {
+    "nsfc_navy": "nsfc_navy",
+    "blue": "nsfc_navy",
+    "navy": "nsfc_navy",
+    "neon_blue": "nsfc_navy",
+    "cobalt_executive": "nsfc_navy",
+    "crimson_award": "crimson_award",
+    "talent_crimson": "crimson_award",
+    "crimson": "crimson_award",
+    "red": "crimson_award",
+    "crimson_red": "crimson_award",
+    "teal_lab": "teal_lab",
+    "academic_emerald": "teal_lab",
+    "biomed_teal": "teal_lab",
+    "emerald": "teal_lab",
+    "teal": "teal_lab",
+    "green": "teal_lab",
+    "emerald_cyber": "teal_lab",
+    "cyan_biotech": "teal_lab",
+    "academic_purple": "academic_purple",
+    "quantum_indigo": "academic_purple",
+    "science_plum": "academic_purple",
+    "purple": "academic_purple",
+    "violet": "academic_purple",
+    "indigo": "academic_purple",
+    "violet_cyber": "academic_purple",
+    "warm_academic": "warm_academic",
+    "warm": "warm_academic",
+    "orange": "warm_academic",
+    "amber": "warm_academic",
+    "gold": "warm_academic",
+    "black_gold": "warm_academic",
+    "slate_minimal": "slate_minimal",
+    "nature_slate": "slate_minimal",
+    "slate": "slate_minimal",
+    "gray": "slate_minimal",
+    "grey": "slate_minimal",
+    "minimal": "slate_minimal",
+}
+
+_SCIENTIFIC_DOMAIN_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "crimson_award",
+        (
+            "奖", "结题", "重点研发", "临床", "肿瘤", "医", "药", "疫苗",
+            "社科", "经济", "法", "教育", "人才", "杰青", "优青", "职称", "党建",
+        ),
+    ),
+    (
+        "teal_lab",
+        (
+            "生", "农", "林", "生态", "环境", "绿", "低碳", "植物",
+            "细胞", "基因", "蛋白", "水", "海洋", "催化", "青年",
+        ),
+    ),
+    (
+        "academic_purple",
+        (
+            "人工智能", "大模型", "算法", "深度学习", "视觉", "芯片",
+            "量子", "光电", "激光", "超导", "物理", "脑", "神经",
+        ),
+    ),
+    (
+        "warm_academic",
+        (
+            "电池", "固态", "锂", "储能", "能源", "显微镜", "原子",
+            "表征", "机械", "制造", "材料", "合金", "地质", "矿", "化工", "热",
+        ),
+    ),
+    (
+        "slate_minimal",
+        ("文献", "组会", "综述", "数学", "统计", "理论", "reading", "journal"),
+    ),
+)
+
+_SINGLE_CHAR_EXCLUSIONS: dict[str, tuple[str, ...]] = {
+    "法": (
+        "算法", "方法", "办法", "语法", "无法", "想法", "看法",
+        "做法", "用法", "手法", "乘法", "除法", "加法", "减法", "法拉第",
+    ),
+    "生": (
+        "研究生", "博士生", "硕士生", "本科生", "毕业生", "大学生", "学生", "新生",
+        "生成", "产生", "发生", "衍生", "原生", "再生", "生产", "生活",
+    ),
+    "水": ("水平", "流水", "缩水", "防水", "水泥"),
+    "热": ("热点", "热门", "热潮", "热衷"),
+}
+
+
+def infer_scientific_style(
+    topic: str,
+    style_hint: str | None = "auto",
+    brief_text: str = "",
+) -> str:
+    """Resolve canonical scientific style family from an explicit hint/alias or reasoned Design DNA."""
+    hint = (style_hint or "").strip().lower().replace("-", "_")
+    if hint and hint != "auto":
+        if hint in _SCIENTIFIC_STYLE_ALIASES:
+            return _SCIENTIFIC_STYLE_ALIASES[hint]
+        if hint in SCIENTIFIC_COLOR_FAMILIES:
+            return hint
+
+    combined = f"{topic or ''} {brief_text or ''}".strip()
+    t_low = combined.lower()
+
+    # Preserve accurate award / key-R&D / clinical-tumor / social-science grant cues
+    award_or_clinical_kws = (
+        "奖", "结题", "重点研发", "临床", "肿瘤",
+        "社科", "经济", "法", "教育", "人才", "杰青", "优青", "职称", "党建",
+    )
+    for kw in award_or_clinical_kws:
+        if len(kw) == 1 and kw in _SINGLE_CHAR_EXCLUSIONS:
+            cleaned = t_low
+            for ex in _SINGLE_CHAR_EXCLUSIONS[kw]:
+                cleaned = cleaned.replace(ex, " ")
+            if kw in cleaned:
+                return "crimson_award"
+        elif kw in t_low:
+            return "crimson_award"
+
+    profile = infer_project_design_profile(
+        topic,
+        brief_text=brief_text,
+        mode_hint="scientific",
+        prefer_dark=False,
+    )
+    for cand in profile.get("preferred_styles") or ():
+        if cand in SCIENTIFIC_COLOR_FAMILIES:
+            return cand
+    return "nsfc_navy"
+
 _SCI_CORE_TEMPLATES = [
     "templates/国家自然科学申报PPT/3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
-    "templates/国家自然科学申报PPT/1深蓝色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
-    "templates/国家自然科学申报PPT/2亮蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
     "templates/自然科学基金科研申报PPT/【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
-    "templates/广东科学进步奖-高性能全固态锂电池/高性能全固态锂电池(蓝）.pptx",
-    "templates/文献汇报ppt1/B-201蓝色左侧导航栏组会文献汇报 PPT 模板.pptx",
-    "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -浅蓝色.pptx",
+    "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (3).pptx",
+    "templates/【高级灰】文献汇报.pptx",
+    "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/学术精选静态 31套/学术答辩静 (32).pptx",
+    "templates/国家自然科学申报PPT/5绿色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
+    "templates/联合基金(亚热带岩性森林 绿色）.pptx",
+    "templates/文献汇报ppt1/B-201绿色左侧导航栏组会文献汇报 PPT 模板.pptx",
+    "templates/自然科学基金科研申报PPT/【深蓝橙】编号01、国家自然科学基金科研申请汇报答辩PPT模板.pptx",
+    "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -橙色.pptx",
     "templates/重点项目结题答辩PPT/红色-重点项目结题答辩.pptx",
+    "templates/国家自然科学申报PPT/6红色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
     "templates/重点项目结题答辩PPT/紫色-重点项目结题答辩.pptx",
+    "templates/国家自然科学申报PPT/7紫色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
 ]
 
 
 def _classify_color_family(name: str, theme_accent: str | None) -> str:
-    nm = name.lower()
+    # Strip multi-color parenthetical variant lists like "(红、紫、蓝、绿)" before matching color cues.
+    nm = re.sub(r"[（(][^）)]*[、,，][^）)]*[）)]", "", (name or "").lower())
+    if any(k in nm for k in ("高级灰", "灰", "黑白", "极简", "slate", "gray", "grey")):
+        return "slate_minimal"
+    if any(k in nm for k in ("橙", "orange", "琥珀", "amber", "深蓝金", "金色", "金黄", "(金)", "（金）")):
+        return "warm_academic"
     if any(k in nm for k in ("红", "red")):
         return "crimson_award"
     if any(k in nm for k in ("紫", "purple")):
         return "academic_purple"
     if any(k in nm for k in ("绿", "teal", "green")):
         return "teal_lab"
-    if any(k in nm for k in ("橙", "orange", "黄")):
-        return "warm_academic"
     if any(k in nm for k in ("蓝", "blue", "深蓝", "浅蓝")):
         return "nsfc_navy"
     if theme_accent:
         _, c, h = hex_to_oklch(theme_accent)
-        if c > 0.04:
-            if h < 35 or h >= 330:
-                return "crimson_award"
-            if 145 <= h <= 195:
-                return "teal_lab"
-            if 265 <= h < 330:
-                return "academic_purple"
+        if c <= 0.04:
+            return "slate_minimal"
+        if h < 34 or h >= 332:
+            return "crimson_award"
+        if 34 <= h < 100:
+            return "warm_academic"
+        if 120 <= h <= 198:
+            return "teal_lab"
+        if 268 <= h < 332:
+            return "academic_purple"
     return "nsfc_navy"
 
 
@@ -231,14 +413,14 @@ def build_or_load_scientific_bank(
     pptx_files = sorted(tpl_root.rglob("*.pptx")) if tpl_root.is_dir() else []
     if idx_path.is_file() and not force_rebuild:
         cached = json.loads(idx_path.read_text(encoding="utf-8"))
-        if cached.get("total_files", 0) == len(pptx_files):
+        if cached.get("version") == "scientific_slide_bank_v2" and cached.get("total_files", 0) == len(pptx_files):
             merged_by_rel: dict[str, dict[str, Any]] = {d["rel"]: d for d in seed_decks if d.get("rel")}
             for dk in cached.get("decks", []):
                 if dk.get("rel"):
                     merged_by_rel[dk["rel"]] = {k: v for k, v in dk.items() if k != "path"}
             return _with_runtime_paths(
                 {
-                    "version": cached.get("version", "scientific_slide_bank_v1"),
+                    "version": cached.get("version", "scientific_slide_bank_v2"),
                     "total_files": len(pptx_files),
                     "decks": list(merged_by_rel.values()),
                 },
@@ -293,12 +475,13 @@ def build_or_load_scientific_bank(
                     ]
                     txts = [t for t in txts if t]
                     sc, tags, sc_score = _classify_scientific_slide(pno, len(slide_names), txts, charts, tables, pics, vecs)
+                    hdr_clean = re.sub(r"\s*[\u00b7\u30fb]\s*", " ", txts[0][:36]).strip() if txts else ""
                     slides_meta.append({
                         "p": pno,
                         "scene": sc,
                         "tags": tags,
                         "cool_score": sc_score,
-                        "hdr": txts[0][:36] if txts else "",
+                        "hdr": hdr_clean,
                         "n_t": len(txts),
                         "u_sum": sum(len(t) for t in txts),
                         "charts": charts,
@@ -334,7 +517,7 @@ def build_or_load_scientific_bank(
         merged_by_rel[dk["rel"]] = dk
     decks_portable = list(merged_by_rel.values())
     bank_portable = {
-        "version": "scientific_slide_bank_v1",
+        "version": "scientific_slide_bank_v2",
         "total_files": len(pptx_files),
         "total_decks": len(decks_portable),
         "decks": decks_portable,
@@ -414,57 +597,268 @@ def search_scientific_slides(
     return hits[:top_k]
 
 
+def _scientific_scenario_bonus(topic: str, deck: dict[str, Any]) -> float:
+    """Compute scenario and domain affinity bonus between `topic` and scientific template `deck`."""
+    t = (topic or "").lower()
+    ident = f"{deck.get('name', '')} {deck.get('rel', '')}".lower()
+    bonus = 0.0
+
+    is_thesis = any(k in t for k in ("论文答辩", "毕业", "学位", "硕士", "博士", "开题"))
+    is_lit = any(k in t for k in ("文献", "组会", "paper", "journal"))
+    is_title = any(k in t for k in ("职称", "教授", "副教授"))
+    is_talent = any(k in t for k in ("人才", "优青", "杰青", "长江"))
+    is_award = any(k in t for k in ("奖", "进步奖"))
+    is_closing = "结题" in t
+    is_grant = any(k in t for k in ("基金", "国自然", "自然科学", "重点研发")) or ("申报" in t and not (is_award or is_title or is_talent))
+
+    if is_thesis:
+        if any(k in ident for k in ("论文答辩", "毕业", "开题答辩", "中期答辩", "学术答辩")):
+            bonus += 28.0
+        elif "答辩" in ident:
+            bonus += 6.0
+    if is_lit:
+        if any(k in ident for k in ("文献汇报", "组会")):
+            bonus += 28.0
+        elif "文献" in ident:
+            bonus += 16.0
+    if is_title and any(k in ident for k in ("职称", "教授", "副教授")):
+        bonus += 32.0
+    if is_talent:
+        if any(k in ident for k in ("人才申报", "长江", "人才")):
+            bonus += 32.0
+        elif any(k in ident for k in ("青年项目", "青年科学")):
+            bonus += 12.0
+    if is_award:
+        if any(k in ident for k in ("进步奖", "获奖")):
+            bonus += 36.0
+        elif "奖" in ident:
+            bonus += 20.0
+    if is_closing:
+        if any(k in ident for k in ("重点项目结题", "结题答辩")):
+            bonus += 28.0
+        elif "结题" in ident:
+            bonus += 14.0
+    if is_grant:
+        if any(k in ident for k in ("国家自然", "自然科学", "青年项目", "青年科学", "重点研发", "联合基金", "种子基金")):
+            bonus += 22.0
+        elif any(k in ident for k in ("基金", "申报")):
+            bonus += 10.0
+
+    # Avoid letting bulky 58-slide thesis/reading-group decks dominate general project/clinical topics
+    if not (is_thesis or is_lit):
+        if any(k in ident for k in ("文献汇报", "中期答辩", "论文答辩")):
+            bonus -= 18.0
+
+    domain_kws = ("电池", "固态", "锂", "显微镜", "原子", "表征", "神经", "森林", "生态", "太赫兹", "等离子", "多铁")
+    dom_hits = sum(1 for kw in domain_kws if kw in t and kw in ident)
+    bonus += min(20.0, dom_hits * 10.0)
+    return bonus
+
+
+def _fetch_uncached_manifest_templates(
+    root: Path,
+    *,
+    target_fam: str | None = None,
+    anchor_query: str | None = None,
+    existing_rels: set[str] | None = None,
+    limit: int = 2,
+) -> list[Path]:
+    """Fetch matching compact 16:9 templates from `manifest_scientific_v24.json` when bank lacks a match."""
+    man_path = root / "manifest_scientific_v24.json"
+    vault = HFScientificVault(cache_dir=root)
+    try:
+        manifest = json.loads(man_path.read_text(encoding="utf-8")) if man_path.is_file() else vault.fetch_manifest()
+    except Exception:
+        return []
+
+    seen = set(existing_rels or ())
+    matches: list[dict[str, Any]] = []
+    aq_low = (anchor_query or "").lower()
+    for item in manifest.get("templates") or []:
+        rel = str(item.get("path") or "")
+        if not rel or rel in seen:
+            continue
+        sz = item.get("size_pt") or [0.0, 0.0]
+        if len(sz) < 2 or abs(float(sz[0]) - 960.0) > 6.0 or abs(float(sz[1]) - 540.0) > 6.0:
+            continue
+        if float(item.get("slim_mb", 99.0)) > 24.0:
+            continue
+        ident = f"{item.get('name', '')} {rel}".lower()
+        if aq_low:
+            if aq_low not in ident:
+                continue
+        elif target_fam and _classify_color_family(item.get("name", ""), None) != target_fam:
+            continue
+        matches.append(item)
+
+    matches.sort(key=lambda x: (-min(30, int(x.get("slides", 0))), float(x.get("slim_mb", 99.0))))
+    fetched: list[Path] = []
+    for item in matches[:limit]:
+        try:
+            fetched.append(vault.fetch_file(item["path"], timeout=120))
+        except Exception:
+            continue
+    return fetched
+
+
+def _select_mmr_scientific_anchor(
+    band: list[tuple[float, int, dict[str, Any], dict[str, Any]]],
+    topic: str,
+    project_profile: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Select an academic anchor within the 10.0-point MMR band to prevent identical 58-slide cloning."""
+    if len(band) == 1:
+        return band[0][2], band[0][3]
+
+    band_dnas = [item[3] for item in band]
+    t_low = (topic or "").lower()
+    genre = str(project_profile.get("genre") or "")
+    topic_tokens = [tok for tok in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}", t_low) if len(tok) >= 2]
+
+    best_utility = -1e9
+    best_pair: tuple[dict[str, Any], dict[str, Any]] = (band[0][2], band[0][3])
+    for score, strong, d, dna in band:
+        sig = str(dna.get("layout_signature") or "")
+        sim_sum = sum(layout_signature_similarity(sig, str(od.get("layout_signature") or "")) for od in band_dnas)
+        novelty = max(0.0, 1.0 - sim_sum / max(1, len(band_dnas)))
+
+        n_sl = int(d.get("n_slides") or len(d.get("slides") or []))
+        compact_fit = 1.0 if 14 <= n_sl <= 38 else (0.55 if n_sl < 14 else 0.15)
+        data_fit = min(1.0, (float(d.get("total_charts", 0)) * 0.25 + float(d.get("total_tables", 0)) * 0.15))
+        semantic_fit = 0.45 * compact_fit + 0.35 * data_fit + 0.20 * float(dna.get("color_harmony_maturity", 0.6))
+        if genre == "paper_or_review":
+            semantic_fit += 0.20 if d.get("total_charts", 0) >= 1 else 0.0
+
+        corpus = f"{d.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in (d.get('slides') or [])[:8])}".lower()
+        if topic_tokens:
+            hits = sum(1 for tok in topic_tokens[:8] if tok in corpus)
+            semantic_fit += min(0.45, hits * 0.15)
+
+        utility = score + 7.0 * novelty + 6.0 * semantic_fit + 0.05 * strong
+        if utility > best_utility:
+            best_utility = utility
+            best_pair = (d, dna)
+    return best_pair
+
+
 def plan_scientific_deck(
     topic: str,
     *,
-    palette: str = "nsfc_navy",
+    palette: str = "auto",
+    style: str | None = None,
     scenes: Sequence[str] | None = None,
     anchor_query: str | None = None,
     max_donors: int = 3,
     bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    brief_text: str = "",
 ) -> dict[str, Any]:
     """Select cohesive academic Anchor + compatible donor slides across cached HF scientific templates."""
+    bank_supplied = bank is not None
     bank = bank or build_or_load_scientific_bank(cache_dir)
     req_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
-    target_fam = palette if palette in ("nsfc_navy", "crimson_award", "teal_lab", "academic_purple") else "nsfc_navy"
+    raw_style_hint = style if style is not None else palette
+    project_profile = infer_project_design_profile(
+        topic,
+        brief_text=brief_text,
+        mode_hint="scientific",
+        prefer_dark=False,
+    )
+    target_fam = infer_scientific_style(topic, style_hint=raw_style_hint, brief_text=brief_text)
+    t_low = (topic or "").lower()
+    is_thesis = any(k in t_low for k in ("论文答辩", "毕业", "学位", "硕士", "博士"))
 
-    candidates = []
-    for d in bank.get("decks", []):
-        if anchor_query:
-            if anchor_query.lower() not in (d.get("name", "") + " " + d.get("rel", "")).lower():
-                continue
-        else:
-            if d.get("color_family") != target_fam:
-                continue
-        # Prefer standard 960x540 NSFC / Award decks without pink tint on navy preset
-        std_bonus = 10.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        nsfc_bonus = 14.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "重点项目")) else 0.0
-        tint_pen = 16.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
-        used: set[int] = set()
-        strong = 0
-        for sc in req_scenes:
-            best_s = None
-            best_a = 0.0
-            for s in d.get("slides", []):
-                if s["p"] in used:
+    def _score_candidates(
+        src_bank: dict[str, Any],
+        allowed_fams: Sequence[str] | None = None,
+    ) -> list[tuple[float, int, dict[str, Any], dict[str, Any]]]:
+        out: list[tuple[float, int, dict[str, Any], dict[str, Any]]] = []
+        for d in src_bank.get("decks", []):
+            if anchor_query:
+                if anchor_query.lower() not in (d.get("name", "") + " " + d.get("rel", "")).lower():
                     continue
-                a = _sci_slide_affinity(s, sc)
-                if a > best_a:
-                    best_a = a
-                    best_s = s
-            if best_s is not None and best_a >= 70.0:
-                used.add(best_s["p"])
-                strong += 1
-        score = d.get("deck_cool_score", 0.0) * 0.60 + strong * 7.5 + std_bonus + nsfc_bonus - tint_pen
-        candidates.append((round(score, 1), strong, d))
+            else:
+                if allowed_fams is not None and d.get("color_family") not in allowed_fams:
+                    continue
+            dna = extract_deck_design_dna(d)
+            sz = d.get("size_pt") or [0.0, 0.0]
+            std_bonus = 12.0 if abs(float(sz[0]) - 960.0) <= 4.0 else -8.0
+            scen_bonus = _scientific_scenario_bonus(topic, d)
+            tint_pen = 22.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
+            n_sl = int(d.get("n_slides") or len(d.get("slides") or []))
+            kit_markers = sum(
+                1 for s in (d.get("slides") or [])[:12]
+                if any(m in str(s.get("hdr") or "") for m in ("按需添加", "按需使用"))
+            )
+            is_mega_kit = (n_sl >= 45) or (kit_markers >= 2 and int(d.get("total_charts", 0)) == 0)
+            bulky_pen = 28.0 if (is_mega_kit and not is_thesis) else 0.0
+            vert_pen = 0.0 if scen_bonus >= 25.0 else (compute_vertical_domain_mismatch(topic, dna) * 24.0)
+            fam_bonus = 12.0 if d.get("color_family") == target_fam else 0.0
+            chart_bonus = 10.0 if int(d.get("total_charts", 0)) >= 2 else (6.0 if int(d.get("total_charts", 0)) == 1 else 0.0)
 
+            used: set[int] = set()
+            strong = 0
+            for sc in req_scenes:
+                best_s = None
+                best_a = 0.0
+                for s in d.get("slides", []):
+                    if s["p"] in used:
+                        continue
+                    raw_a = _sci_slide_affinity(s, sc)
+                    if raw_a <= 0.0:
+                        continue
+                    a = raw_a + slide_relation_compatibility(s, sc) * 0.4
+                    if a > best_a:
+                        best_a = a
+                        best_s = s
+                if best_s is not None and best_a >= 70.0:
+                    used.add(best_s["p"])
+                    strong += 1
+            capped_cool = min(115.0, float(d.get("deck_cool_score", 0.0)))
+            score = (
+                capped_cool * 0.55
+                + strong * 7.5
+                + std_bonus
+                + scen_bonus
+                + fam_bonus
+                + chart_bonus
+                - tint_pen
+                - bulky_pen
+                - vert_pen
+            )
+            out.append((round(score, 1), strong, d, dna))
+        return out
+
+    candidates = _score_candidates(bank, allowed_fams=[target_fam])
+    if not candidates and not bank_supplied:
+        root = _resolve_hf_root(cache_dir)
+        existing_rels = {str(d.get("rel") or "") for d in bank.get("decks", [])}
+        fetched = _fetch_uncached_manifest_templates(
+            root,
+            target_fam=None if anchor_query else target_fam,
+            anchor_query=anchor_query,
+            existing_rels=existing_rels,
+            limit=2,
+        )
+        if fetched:
+            bank = build_or_load_scientific_bank(cache_dir, force_rebuild=True)
+            candidates = _score_candidates(bank, allowed_fams=[target_fam])
+
+    if not candidates and not anchor_query:
+        fallback_fams = [f for f in (project_profile.get("preferred_styles") or []) if f != target_fam]
+        if fallback_fams:
+            candidates = _score_candidates(bank, allowed_fams=fallback_fams)
     if not candidates:
-        candidates = [(d.get("deck_cool_score", 0.0), d.get("unique_scenes", 0), d) for d in bank.get("decks", [])]
+        candidates = _score_candidates(bank, allowed_fams=None)
     if not candidates:
         raise ValueError("Scientific template bank is empty; run distillation or provide templates.")
-    candidates.sort(key=lambda z: (-z[0], -z[1]))
-    _, _, anchor = candidates[0]
+    candidates.sort(key=lambda z: (-z[0], -z[1], -z[2].get("deck_cool_score", 0.0), str(z[2].get("name", ""))))
+    if not anchor_query:
+        top_score = candidates[0][0]
+        mmr_band = [c for c in candidates if top_score - c[0] <= 10.0]
+        anchor, anchor_dna = _select_mmr_scientific_anchor(mmr_band, topic, project_profile)
+    else:
+        _, _, anchor, anchor_dna = candidates[0]
 
     def _sci_stem(nm: str) -> str:
         s = re.sub(r"【[^】]*】", "", nm or "")
@@ -480,12 +874,17 @@ def plan_scientific_deck(
 
     for idx, sc in enumerate(req_scenes, start=1):
         best_a = 0.0
+        best_adj_a = -1e9
         best_s = None
         for s in anchor.get("slides", []):
             if s["p"] in used_anchor_p:
                 continue
             a = _sci_slide_affinity(s, sc)
-            if a > best_a:
+            if a <= 0.0:
+                continue
+            adj_a = a + slide_relation_compatibility(s, sc) * 0.5
+            if adj_a > best_adj_a:
+                best_adj_a = adj_a
                 best_a = a
                 best_s = s
 
@@ -510,13 +909,19 @@ def plan_scientific_deck(
                 if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
                     continue
                 reuse_b = 10.0 if dd["rel"] in donor_decks_used else 0.0
-                same_sz_b = 8.0 if tuple(round(x) for x in dd["size_pt"]) == tuple(round(x) for x in anchor["size_pt"]) else 0.0
+                d_sz = dd.get("size_pt") or [0.0, 0.0]
+                a_sz = anchor.get("size_pt") or [0.0, 0.0]
+                same_sz_b = 8.0 if (abs(float(d_sz[0]) - float(a_sz[0])) <= 4.0 and abs(float(d_sz[1]) - float(a_sz[1])) <= 4.0) else 0.0
+                donor_vert_pen = compute_vertical_domain_mismatch(topic, dd) * 12.0
                 for ds in dd.get("slides", []):
                     da = _sci_slide_affinity(ds, sc)
+                    if da <= 0.0:
+                        continue
+                    rel_b = slide_relation_compatibility(ds, sc) * 0.5
                     if da >= max(76.0, best_a + 8.0):
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
-                        cands.append((da + reuse_b + same_sz_b, da, dd, ds))
+                        cands.append((da + rel_b + reuse_b + same_sz_b - donor_vert_pen, da, dd, ds))
             if cands:
                 cands.sort(key=lambda z: -z[0])
                 _, da_raw, dd_win, ds_win = cands[0]
@@ -529,6 +934,7 @@ def plan_scientific_deck(
                 "out_slide": idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(sc, sc),
+                "content_relation": infer_slide_content_relation(ds_win, target_scene=sc),
                 "source_role": "donor",
                 "deck_name": dd_win["name"],
                 "rel": dd_win["rel"],
@@ -548,6 +954,7 @@ def plan_scientific_deck(
                 "out_slide": idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(sc, sc),
+                "content_relation": infer_slide_content_relation(best_s, target_scene=sc),
                 "source_role": "anchor",
                 "deck_name": anchor["name"],
                 "rel": anchor["rel"],
@@ -563,7 +970,7 @@ def plan_scientific_deck(
             })
         else:
             rem = [s for s in anchor.get("slides", []) if s["p"] not in used_anchor_p and s["p"] != 1]
-            rem.sort(key=lambda z: -float(z.get("cool_score", 0.0)))
+            rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + slide_relation_compatibility(z, sc)))
             if rem:
                 fb = rem[0]
                 used_anchor_p.add(int(fb["p"]))
@@ -571,6 +978,7 @@ def plan_scientific_deck(
                     "out_slide": idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(sc, sc),
+                    "content_relation": infer_slide_content_relation(fb, target_scene=sc),
                     "source_role": "anchor_adapt",
                     "deck_name": anchor["name"],
                     "rel": anchor["rel"],
@@ -585,12 +993,27 @@ def plan_scientific_deck(
                     "tables": fb.get("tables", 0),
                 })
 
+    fit_profile = {
+        **project_profile,
+        "design_world": "academic_editorial",
+        "preferred_polarity": "light",
+        "primary_style": target_fam,
+        "preferred_styles": [target_fam],
+    }
+    preserve_native, preserve_reason = native_palette_fit(anchor_dna, fit_profile)
+
     return {
         "mode": "scientific",
         "topic": topic,
         "resolved_style": target_fam,
         "style_zh": target_fam,
         "font_profile": SCIENTIFIC_FONT_PROFILES.get(target_fam, SCIENTIFIC_FONT_PROFILES["nsfc_navy"]),
+        "design_dna": anchor_dna,
+        "design_world": "academic_editorial",
+        "project_archetype": project_profile["archetype"],
+        "preserve_native_palette": preserve_native,
+        "native_palette_reason": preserve_reason,
+        "project_design_profile": project_profile,
         "anchor_deck": {
             "name": anchor["name"],
             "rel": anchor["rel"],

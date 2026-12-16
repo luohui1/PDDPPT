@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import io
 from pathlib import Path
+import re
 from typing import Any, Optional, Sequence, Tuple
 
 from lxml import etree as ET
@@ -11,6 +12,16 @@ from pptx import Presentation
 from pptx.oxml.ns import qn
 
 EMU_PER_PT = 12700.0
+
+_LAYOUT_FORBIDDEN_RE = re.compile(
+    r"(点击添加|单击此处|请输入|这里输入|更换文字|添加小标题|添加文本|添加内容|"
+    r"文字是您思想的提炼|请在此处输入|半刻不晚|寻创设计|慧灵办公|广西民族大学|"
+    r"熊猫办公|摄图网|千图网|千库网|包图网|稻壳儿|优品PPT|第一PPT|"
+    r"某某科技|某某大学|某某学院|YOUR\s*LOGO|Lorem\s*ipsum|LOGO\s*HERE|"
+    r"[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院|医院|研究所|重点实验室))",
+    re.IGNORECASE,
+)
+_GENERIC_LAYOUT_LABELS = {"contents", "outline", "目录", "提纲", "agenda"}
 
 
 def _shape_box_pt(el: ET._Element) -> Optional[Tuple[float, float, float, float]]:
@@ -47,6 +58,88 @@ def _set_shape_box_pt(el: ET._Element, x: float, y: float, w: float, h: float) -
     if ext is not None:
         ext.set("cx", str(max(12700, int(round(w * EMU_PER_PT)))))
         ext.set("cy", str(max(12700, int(round(h * EMU_PER_PT)))))
+
+
+def _iter_world_shapes(
+    parent_el: ET._Element,
+    tx: float = 0.0,
+    ty: float = 0.0,
+    sx: float = 1.0,
+    sy: float = 1.0,
+):
+    """Yield `(tag, element, (wx, wy, ww, wh), (tx, ty, sx, sy))` recursively across groups."""
+    for ch in parent_el:
+        tag = ch.tag.split("}")[-1]
+        if tag in ("nvGrpSpPr", "grpSpPr", "extLst"):
+            continue
+        bx = _shape_box_pt(ch)
+        if bx is None:
+            world_box = (tx, ty, 0.0, 0.0)
+        else:
+            world_box = (tx + bx[0] * sx, ty + bx[1] * sy, bx[2] * sx, bx[3] * sy)
+        if tag == "grpSp":
+            xf = ch.find(f"{qn('p:grpSpPr')}/{qn('a:xfrm')}")
+            ch_tx, ch_ty, ch_sx, ch_sy = world_box[0], world_box[1], sx, sy
+            if xf is not None:
+                ch_off = xf.find(qn("a:chOff"))
+                ch_ext = xf.find(qn("a:chExt"))
+                ext = xf.find(qn("a:ext"))
+                if ext is not None and ch_ext is not None:
+                    ew = int(ext.get("cx", "0") or 0)
+                    eh = int(ext.get("cy", "0") or 0)
+                    cw = int(ch_ext.get("cx", "0") or 0)
+                    chh = int(ch_ext.get("cy", "0") or 0)
+                    if cw > 0:
+                        ch_sx = sx * (ew / float(cw))
+                    if chh > 0:
+                        ch_sy = sy * (eh / float(chh))
+                if ch_off is not None:
+                    cx0 = int(ch_off.get("x", "0") or 0) / EMU_PER_PT
+                    cy0 = int(ch_off.get("y", "0") or 0) / EMU_PER_PT
+                    ch_tx = world_box[0] - cx0 * ch_sx
+                    ch_ty = world_box[1] - cy0 * ch_sy
+            yield from _iter_world_shapes(ch, tx=ch_tx, ty=ch_ty, sx=ch_sx, sy=ch_sy)
+        else:
+            yield (tag, ch, world_box, (tx, ty, sx, sy))
+
+
+def _set_shape_world_box_pt(
+    el: ET._Element,
+    wx: float,
+    wy: float,
+    ww: float,
+    wh: float,
+    xform: Tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+) -> None:
+    tx, ty, sx, sy = xform
+    lsx = sx if abs(sx) > 1e-6 else 1.0
+    lsy = sy if abs(sy) > 1e-6 else 1.0
+    _set_shape_box_pt(el, (wx - tx) / lsx, (wy - ty) / lsy, ww / lsx, wh / lsy)
+
+
+def _shape_is_placeholder(el: ET._Element) -> bool:
+    return el.find(".//" + qn("p:ph")) is not None
+
+
+def _shape_is_field_only(el: ET._Element) -> bool:
+    t_all = [t for t in el.findall(".//" + qn("a:t")) if (t.text or "").strip()]
+    if not t_all:
+        return False
+    txt = "".join(t.text or "" for t in t_all).strip()
+    if txt in ("‹#›", "<#>"):
+        return True
+    fld_t_ids = {id(t) for fld in el.findall(".//" + qn("a:fld")) for t in fld.findall(".//" + qn("a:t"))}
+    return all(id(t) in fld_t_ids for t in t_all)
+
+
+def _prune_dangling_connectors(root: ET._Element) -> None:
+    surviving_ids = {nv.get("id") for nv in root.findall(".//" + qn("p:cNvPr")) if nv.get("id")}
+    for cxn_tag in (qn("a:stCxn"), qn("a:endCxn")):
+        for cxn in list(root.findall(".//" + cxn_tag)):
+            if cxn.get("id") not in surviving_ids:
+                parent = cxn.getparent()
+                if parent is not None:
+                    parent.remove(cxn)
 
 
 def _nudge_shape_dy_pt(el: ET._Element, dy_pt: float) -> None:
@@ -300,7 +393,7 @@ def _style_nav_bar_group(
         t_el = r0.find(qn("a:t"))
         if t_el is None:
             t_el = ET.SubElement(r0, qn("a:t"))
-        t_el.text = text.replace("\u00b7", " ").replace("・", " ")
+        t_el.text = text.replace("\u00b7", " ").replace("\u30fb", " ")
         for extra_p in ps[1:]:
             tx_body.remove(extra_p)
 
@@ -325,6 +418,352 @@ def _style_nav_bar_group(
             title_font if is_act else tab_font,
             True,
         )
+
+
+def detect_layout_top_nav(
+    sp_tree: ET._Element,
+    sw_pt: float = 960.0,
+    sh_pt: float = 540.0,
+) -> Optional[dict[str, Any]]:
+    """Detect non-placeholder top-band navigation tab bars (3..10 horizontal tabs) on layouts/masters."""
+    if sp_tree is None:
+        return None
+    tab_cands: list[Tuple[ET._Element, Tuple[float, float, float, float], Tuple[float, float, float, float], str]] = []
+    empty_bgs: list[Tuple[ET._Element, Tuple[float, float, float, float], Tuple[float, float, float, float]]] = []
+    dividers: list[Tuple[ET._Element, Tuple[float, float, float, float], Tuple[float, float, float, float]]] = []
+    max_tab_w = max(260.0, sw_pt * 0.30)
+
+    for tag, el, box, xform in _iter_world_shapes(sp_tree):
+        if _shape_is_placeholder(el):
+            continue
+        x, y, w, h = box
+        if w <= 0.0 or h <= 0.0 or y + h <= -5.0 or y >= sh_pt:
+            continue
+        if not (-15.0 <= y <= 68.0 and h <= 68.0):
+            continue
+        if tag == "cxnSp":
+            if w <= 12.0:
+                dividers.append((el, box, xform))
+            continue
+        if tag != "sp":
+            continue
+        tx = "".join(t.text or "" for t in el.findall(".//" + qn("a:t"))).strip()
+        if tx:
+            if _shape_is_field_only(el):
+                continue
+            if 24.0 <= w <= max_tab_w and 1 <= len(tx) <= 18 and tx.lower() not in _GENERIC_LAYOUT_LABELS:
+                tab_cands.append((el, box, xform, tx))
+        else:
+            if 24.0 <= w <= max(260.0, sw_pt * 0.32):
+                empty_bgs.append((el, box, xform))
+
+    if len(tab_cands) < 3:
+        return None
+
+    # Cluster into horizontal row bands by y_center
+    best_row: list[Tuple[ET._Element, Tuple[float, float, float, float], Tuple[float, float, float, float], str]] = []
+    for seed in tab_cands:
+        scy = seed[1][1] + seed[1][3] * 0.5
+        row = [c for c in tab_cands if abs((c[1][1] + c[1][3] * 0.5) - scy) <= 28.0]
+        if len(row) > len(best_row):
+            best_row = row
+
+    if not (3 <= len(best_row) <= 10):
+        return None
+
+    best_row.sort(key=lambda item: (item[1][0], item[1][1]))
+    span = max(item[1][0] + item[1][2] for item in best_row) - min(item[1][0] for item in best_row)
+    x_spread = best_row[-1][1][0] - best_row[0][1][0]
+    if span < sw_pt * 0.25 or x_spread < sw_pt * 0.20:
+        return None
+
+    # Pair each empty background shape (chevron/pill) with its best horizontally matching tab
+    paired_bgs: dict[int, list[Tuple[ET._Element, Tuple[float, float, float, float], Tuple[float, float, float, float]]]] = {}
+    for bg_el, bg_box, bg_xf in empty_bgs:
+        bx, by, bw, bh = bg_box
+        b_cx = bx + bw * 0.5
+        b_cy = by + bh * 0.5
+        best_idx = -1
+        best_score = -1.0
+        for idx, (_, t_box, _, _) in enumerate(best_row):
+            tx0, ty0, tw0, th0 = t_box
+            t_cx = tx0 + tw0 * 0.5
+            t_cy = ty0 + th0 * 0.5
+            if abs(t_cy - b_cy) > 18.0:
+                continue
+            ov_x = min(bx + bw, tx0 + tw0) - max(bx, tx0)
+            if ov_x < min(bw, tw0) * 0.35:
+                continue
+            score = ov_x - abs(t_cx - b_cx) * 0.25
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+        if best_idx >= 0:
+            paired_bgs.setdefault(best_idx, []).append((bg_el, bg_box, bg_xf))
+
+    # Filter dividers strictly within the nav row y-band
+    row_cy = sum(item[1][1] + item[1][3] * 0.5 for item in best_row) / float(len(best_row))
+    row_dividers = [d for d in dividers if abs((d[1][1] + d[1][3] * 0.5) - row_cy) <= 28.0]
+
+    return {
+        "tabs": best_row,
+        "paired_bgs": paired_bgs,
+        "dividers": row_dividers,
+    }
+
+
+def _rewrite_layout_tab_sp(
+    sp: ET._Element,
+    text: str,
+    *,
+    tab_w_pt: float,
+    font_name: str,
+    color_hex: Optional[str] = None,
+    bold: Optional[bool] = None,
+) -> None:
+    clean_txt = text.replace("\u00b7", " ").replace("\u30fb", " ").strip()
+    tx_body = sp.find(qn("p:txBody"))
+    if tx_body is None:
+        return
+    ps = tx_body.findall(qn("a:p"))
+    if not ps:
+        return
+    p0 = ps[0]
+    pPr = p0.find(qn("a:pPr"))
+    if pPr is None:
+        pPr = ET.Element(qn("a:pPr"))
+        p0.insert(0, pPr)
+    pPr.set("algn", "ctr")
+
+    runs = p0.findall(qn("a:r"))
+    r0 = runs[0] if runs else ET.SubElement(p0, qn("a:r"))
+    for ex in runs[1:]:
+        p0.remove(ex)
+
+    rPr = r0.find(qn("a:rPr"))
+    if rPr is None:
+        rPr = ET.Element(qn("a:rPr"), lang="zh-CN")
+        r0.insert(0, rPr)
+
+    cur_sz_str = rPr.get("sz")
+    cur_pt = int(cur_sz_str) / 100.0 if cur_sz_str and cur_sz_str.isdigit() else 10.5
+    c_len = max(1.0, sum(1.0 if ord(ch) > 127 else 0.55 for ch in clean_txt))
+    if c_len * cur_pt > tab_w_pt * 0.90:
+        cur_pt = max(8.5, round((tab_w_pt * 0.88) / c_len, 1))
+    rPr.set("sz", str(int(round(cur_pt * 100))))
+
+    if bold is not None:
+        rPr.set("b", "1" if bold else "0")
+    if color_hex is not None:
+        _ensure_solid_color(rPr, color_hex)
+    _set_typeface_safe(rPr, font_name, font_name)
+
+    t_el = r0.find(qn("a:t"))
+    if t_el is None:
+        t_el = ET.SubElement(r0, qn("a:t"))
+    t_el.text = clean_txt
+    for extra_p in ps[1:]:
+        tx_body.remove(extra_p)
+
+
+def harmonize_layout_top_nav_tree(
+    root: ET._Element,
+    tabs: Sequence[str],
+    *,
+    sw_pt: float = 960.0,
+    sh_pt: float = 540.0,
+    active_tab_idx: Optional[int] = None,
+    active_col: str = "FFD966",
+    inactive_col: Optional[str] = None,
+    title_font: str = "优设标题黑",
+    tab_font: str = "HarmonyOS Sans SC Medium",
+    remove_entire_bar: bool = False,
+) -> dict[str, int]:
+    """Rewrite or remove a non-placeholder top-nav bar in a `slideLayout` or `slideMaster` XML root."""
+    sp_tree = root.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+    if sp_tree is None:
+        return {"tabs_rewritten": 0, "surplus_removed": 0}
+    nav = detect_layout_top_nav(sp_tree, sw_pt, sh_pt)
+    if nav is None:
+        return {"tabs_rewritten": 0, "surplus_removed": 0}
+
+    tab_entries = nav["tabs"]
+    paired_bgs = nav["paired_bgs"]
+    dividers = nav["dividers"]
+
+    def _remove_el(el: ET._Element) -> bool:
+        parent = el.getparent()
+        if parent is not None:
+            parent.remove(el)
+            return True
+        return False
+
+    removed = 0
+    if remove_entire_bar:
+        for tab_sp, _, _, _ in tab_entries:
+            if _remove_el(tab_sp):
+                removed += 1
+        for bg_list in paired_bgs.values():
+            for bg_el, _, _ in bg_list:
+                if _remove_el(bg_el):
+                    removed += 1
+        for div_el, _, _ in dividers:
+            if _remove_el(div_el):
+                removed += 1
+        for grp in list(sp_tree.findall(".//" + qn("p:grpSp"))):
+            has_content = any(
+                ch.tag.split("}")[-1] in ("sp", "pic", "grpSp", "graphicFrame")
+                for ch in grp
+            )
+            if not has_content and grp.getparent() is not None:
+                grp.getparent().remove(grp)
+        _prune_dangling_connectors(root)
+        return {"tabs_rewritten": 0, "surplus_removed": removed}
+
+    clean_tabs = [
+        str(t).replace("\u00b7", " ").replace("\u30fb", " ").strip()
+        for t in (tabs or [])
+        if str(t).strip()
+    ]
+    if not clean_tabs:
+        clean_tabs = ["背景", "痛点", "架构", "实测", "规划"]
+
+    orig_n = len(tab_entries)
+    keep_n = min(orig_n, len(clean_tabs))
+
+    # Evenly redistribute remaining tabs across the original horizontal span when surplus tabs are dropped
+    new_tab_widths: list[float] = [item[1][2] for item in tab_entries]
+    if keep_n < orig_n and keep_n >= 2:
+        slot_boxes = [
+            paired_bgs[i][0][1] if paired_bgs.get(i) else tab_entries[i][1]
+            for i in range(orig_n)
+        ]
+        orig_left = slot_boxes[0][0]
+        orig_right = slot_boxes[-1][0] + slot_boxes[-1][2]
+        orig_w = sum(b[2] for b in slot_boxes) / float(orig_n)
+        orig_step = (slot_boxes[-1][0] - slot_boxes[0][0]) / float(max(1, orig_n - 1))
+        if orig_w >= orig_step:
+            ov = orig_w - orig_step
+            new_step = ((orig_right - orig_left) - ov) / float(keep_n)
+            new_slot_w = max(28.0, new_step + ov)
+        else:
+            gap = max(0.0, orig_step - orig_w)
+            new_slot_w = max(28.0, ((orig_right - orig_left) - (keep_n - 1) * gap) / float(keep_n))
+            new_step = new_slot_w + gap
+
+        for i in range(keep_n):
+            sx_new = orig_left + i * new_step
+            tab_sp, t_box, t_xf, _ = tab_entries[i]
+            _, ty0, _, th0 = t_box
+            if paired_bgs.get(i):
+                for bg_el, bg_box, bg_xf in paired_bgs[i]:
+                    _set_shape_world_box_pt(bg_el, sx_new, bg_box[1], new_slot_w, bg_box[3], bg_xf)
+                tw_new = max(24.0, min(new_slot_w - 8.0, new_slot_w * 0.86))
+                tx_new = sx_new + (new_slot_w - tw_new) * 0.5
+            else:
+                tw_new = new_slot_w
+                tx_new = sx_new
+            _set_shape_world_box_pt(tab_sp, tx_new, ty0, tw_new, th0, t_xf)
+            new_tab_widths[i] = tw_new
+
+    rewritten = 0
+    for i in range(keep_n):
+        tab_sp = tab_entries[i][0]
+        is_act = active_tab_idx is not None and i == active_tab_idx
+        col_use: Optional[str] = None
+        if active_tab_idx is not None:
+            # Preserve light-tab dark text contrast when shape owns a bright fill
+            sp_pr = tab_sp.find(qn("p:spPr"))
+            sf = sp_pr.find(qn("a:solidFill")) if sp_pr is not None else None
+            sc = sf.find(qn("a:schemeClr")) if sf is not None else None
+            sr = sf.find(qn("a:srgbClr")) if sf is not None else None
+            has_light_tab_bg = (
+                (sc is not None and (sc.get("val") or "").lower() in ("bg1", "lt1"))
+                or (sr is not None and (sr.get("val") or "").upper() in ("FFFFFF", "F8FAFC"))
+            )
+            if not has_light_tab_bg:
+                col_use = active_col if is_act else inactive_col
+        _rewrite_layout_tab_sp(
+            tab_sp,
+            clean_tabs[i],
+            tab_w_pt=new_tab_widths[i],
+            font_name=title_font if is_act else tab_font,
+            color_hex=col_use,
+            bold=True if is_act else None,
+        )
+        c_nv = tab_sp.find(f"{qn('p:nvSpPr')}/{qn('p:cNvPr')}")
+        if c_nv is not None:
+            c_nv.set("name", f"openppt_nav_tab_{i}")
+            c_nv.set("descr", "openppt_harmonized_nav")
+        rewritten += 1
+
+    for i in range(keep_n, orig_n):
+        if _remove_el(tab_entries[i][0]):
+            removed += 1
+        for bg_el, _, _ in paired_bgs.get(i, []):
+            if _remove_el(bg_el):
+                removed += 1
+
+    if keep_n < orig_n and dividers:
+        max_kept_x = orig_left + (keep_n - 1) * new_step + new_slot_w if keep_n >= 2 else (tab_entries[0][1][0] + tab_entries[0][1][2])
+        for div_el, div_box, _ in dividers:
+            if div_box[0] >= max_kept_x - 4.0 or len(dividers) > max(0, keep_n - 1):
+                if _remove_el(div_el):
+                    removed += 1
+
+    _prune_dangling_connectors(root)
+    return {"tabs_rewritten": rewritten, "surplus_removed": removed}
+
+
+def scrub_layout_master_donor_chrome(
+    root: ET._Element,
+    *,
+    sw_pt: float = 960.0,
+    sh_pt: float = 540.0,
+    extra_forbidden: Sequence[str] = (),
+    aggressive_corner_hf: bool = True,
+) -> int:
+    """Remove non-placeholder donor brand, template cue, or corner header/footer text on layouts/masters."""
+    sp_tree = root.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+    if sp_tree is None:
+        return 0
+    extra_toks = [str(x).strip().lower() for x in (extra_forbidden or []) if str(x).strip()]
+    removed = 0
+    to_remove: list[ET._Element] = []
+
+    for tag, el, box, _ in _iter_world_shapes(sp_tree):
+        if tag != "sp" or _shape_is_placeholder(el):
+            continue
+        c_nv = el.find(f"{qn('p:nvSpPr')}/{qn('p:cNvPr')}")
+        if c_nv is not None and (
+            c_nv.get("descr") == "openppt_harmonized_nav"
+            or (c_nv.get("name") or "").startswith("openppt_nav_tab_")
+        ):
+            continue
+        if _shape_is_field_only(el):
+            continue
+        txt = "".join(t.text or "" for t in el.findall(".//" + qn("a:t"))).strip()
+        if not txt:
+            continue
+
+        txt_low = txt.lower()
+        is_explicit_bad = bool(_LAYOUT_FORBIDDEN_RE.search(txt)) or any(tok in txt_low for tok in extra_toks)
+        x, y, w, h = box
+        in_top_corner = -15.0 <= y <= 56.0 and h <= 56.0 and w <= sw_pt * 0.48
+        in_bot_footer = y >= sh_pt - 52.0 and h <= 48.0 and w <= sw_pt * 0.60
+        is_safe_label = txt_low in _GENERIC_LAYOUT_LABELS or txt.isdigit()
+        if is_explicit_bad or (aggressive_corner_hf and (in_top_corner or in_bot_footer) and not is_safe_label):
+            to_remove.append(el)
+
+    for el in to_remove:
+        parent = el.getparent()
+        if parent is not None:
+            parent.remove(el)
+            removed += 1
+
+    if removed:
+        _prune_dangling_connectors(root)
+    return removed
 
 
 def auto_build_harmonize_spec(
@@ -353,16 +792,50 @@ def auto_build_harmonize_spec(
         if sc > best_score:
             best_score = sc
             anchor_ref = i
+    is_light = mode == "scientific"
+    active_col = "FFFFFF" if is_light else "FFD966"
+    inactive_col = "CBD5E1" if is_light else "DCEBFF"
+    tabs = [c.strip()[:8] for c in (chapters or []) if c.strip()][:6] or ["背景", "痛点", "架构", "实测", "规划"]
+
+    has_layout_nav_or_text = False
+    seen_layouts: set[int] = set()
+    for sl in prs.slides:
+        lay = sl.slide_layout
+        if id(lay) in seen_layouts:
+            continue
+        seen_layouts.add(id(lay))
+        lay_tree = lay._element.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+        if lay_tree is not None and detect_layout_top_nav(lay_tree, sw_pt, sh_pt) is not None:
+            has_layout_nav_or_text = True
+            break
+        for chk_el in (lay._element, lay.slide_master._element):
+            chk_tree = chk_el.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+            if chk_tree is None:
+                continue
+            for sp_n in chk_tree.findall(".//" + qn("p:sp")):
+                if not _shape_is_placeholder(sp_n) and not _shape_is_field_only(sp_n):
+                    if "".join(t.text or "" for t in sp_n.findall(".//" + qn("a:t"))).strip():
+                        has_layout_nav_or_text = True
+                        break
+            if has_layout_nav_or_text:
+                break
+        if has_layout_nav_or_text:
+            break
+
     if anchor_ref is None:
+        if has_layout_nav_or_text:
+            return {
+                "tabs": tabs,
+                "active_col": active_col,
+                "inactive_col": inactive_col,
+                "harmonize_layouts": True,
+                "slides": {},
+            }
         return {"slides": {}}
 
-    is_light = mode == "scientific"
     _, ref_tc = auto_detect_anchor_shell(prs.slides[anchor_ref - 1], sw_pt, sh_pt)
     ref_hdr_els = auto_detect_anchor_header_chrome(prs.slides[anchor_ref - 1], sw_pt, sh_pt) if (mode == "flagship_3d" and ref_tc is None) else []
     need_graft_anchor_header = bool(mode == "flagship_3d" and ref_tc is None and ref_hdr_els)
-    active_col = "FFFFFF" if is_light else "FFD966"
-    inactive_col = "CBD5E1" if is_light else "DCEBFF"
-    tabs = [c.strip()[:6] for c in (chapters or []) if c.strip()][:6] or ["背景", "痛点", "架构", "实测", "规划"]
 
     slides_cfg: dict[int, dict[str, Any]] = {}
     for i, meta in enumerate(sequence, start=1):
@@ -426,6 +899,7 @@ def auto_build_harmonize_spec(
         "tabs": tabs,
         "active_col": active_col,
         "inactive_col": inactive_col,
+        "harmonize_layouts": True,
         "slides": slides_cfg,
     }
 
@@ -440,22 +914,25 @@ def harmonize_assembled_shell(
     sw_pt = float(prs.slide_width) / EMU_PER_PT
     sh_pt = float(prs.slide_height) / EMU_PER_PT
     slides_cfg = spec.get("slides") or {}
-    if not slides_cfg:
+    harmonize_layouts = bool(spec.get("harmonize_layouts", True))
+    stats = {
+        "backdrops_unified": 0,
+        "top_bars_grafted": 0,
+        "native_bars_styled": 0,
+        "shapes_removed": 0,
+        "layout_navs_harmonized": 0,
+        "layout_shapes_removed": 0,
+    }
+    if not slides_cfg and not harmonize_layouts:
         if str(pptx_path) != str(out_pptx):
             prs.save(str(out_pptx))
-        return {"backdrops_unified": 0, "top_bars_grafted": 0, "native_bars_styled": 0, "shapes_removed": 0}
+        return stats
 
-    ref_idx = int(spec.get("anchor_ref_slide", 2)) - 1
-    ref_idx = max(0, min(len(prs.slides) - 1, ref_idx))
-    ref_slide = prs.slides[ref_idx]
-    ref_tree = ref_slide.shapes._spTree
-
-    if "backdrop_indices" in spec and "top_chrome_index" in spec:
-        backdrop_src = [ref_tree[i] for i in spec["backdrop_indices"]]
-        top_chrome_src = ref_tree[int(spec["top_chrome_index"])] if spec["top_chrome_index"] is not None else None
-    else:
-        backdrop_src, top_chrome_src = auto_detect_anchor_shell(ref_slide, sw_pt, sh_pt)
-    anchor_header_els = auto_detect_anchor_header_chrome(ref_slide, sw_pt, sh_pt) if top_chrome_src is None else []
+    tabs = spec.get("tabs") or ["背景", "痛点", "架构", "实测", "规划"]
+    title_sub = spec.get("title_subpath")
+    tab_subs = spec.get("tab_subpaths", ())
+    act_col = spec.get("active_col", "FFD966")
+    inact_col = spec.get("inactive_col", "DCEBFF")
 
     def _replace_hdr_sp_text(sp_el: ET._Element, new_txt: str) -> None:
         clean_txt = new_txt.replace("\u00b7", " ").replace("\u30fb", " ").strip()
@@ -473,16 +950,27 @@ def harmonize_assembled_shell(
         for extra_p in ps[1:]:
             tx_body.remove(extra_p)
 
-    ref_cSld = ref_slide._element.find(qn("p:cSld"))
-    ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
+    if slides_cfg:
+        ref_idx = int(spec.get("anchor_ref_slide", 2)) - 1
+        ref_idx = max(0, min(len(prs.slides) - 1, ref_idx))
+        ref_slide = prs.slides[ref_idx]
+        ref_tree = ref_slide.shapes._spTree
 
-    tabs = spec.get("tabs", [])
-    title_sub = spec.get("title_subpath")
-    tab_subs = spec.get("tab_subpaths", ())
-    act_col = spec.get("active_col", "FFD966")
-    inact_col = spec.get("inactive_col", "DCEBFF")
+        if "backdrop_indices" in spec and "top_chrome_index" in spec:
+            backdrop_src = [ref_tree[i] for i in spec["backdrop_indices"]]
+            top_chrome_src = ref_tree[int(spec["top_chrome_index"])] if spec["top_chrome_index"] is not None else None
+        else:
+            backdrop_src, top_chrome_src = auto_detect_anchor_shell(ref_slide, sw_pt, sh_pt)
+        anchor_header_els = auto_detect_anchor_header_chrome(ref_slide, sw_pt, sh_pt) if top_chrome_src is None else []
 
-    stats = {"backdrops_unified": 0, "top_bars_grafted": 0, "native_bars_styled": 0, "shapes_removed": 0}
+        ref_cSld = ref_slide._element.find(qn("p:cSld"))
+        ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
+    else:
+        ref_slide = prs.slides[0] if prs.slides else None
+        ref_tree = None
+        backdrop_src, top_chrome_src = [], None
+        anchor_header_els = []
+        ref_bg = None
 
     for s_key, s_cfg in slides_cfg.items():
         pno = int(s_key)
@@ -634,6 +1122,77 @@ def harmonize_assembled_shell(
                     title_written = True
                 sp_tree.append(cloned_el)
             stats["top_bars_grafted"] += 1
+
+    if harmonize_layouts:
+        slides_cfg_by_no = {int(k): v for k, v in slides_cfg.items()}
+        layout_to_slides: dict[int, list[int]] = {}
+        unique_layouts: list[Any] = []
+        unique_masters: list[Any] = []
+        seen_master_ids: set[int] = set()
+        for pno, sl in enumerate(prs.slides, start=1):
+            lay = sl.slide_layout
+            lid = id(lay)
+            if lid not in layout_to_slides:
+                layout_to_slides[lid] = []
+                unique_layouts.append(lay)
+            layout_to_slides[lid].append(pno)
+            mst = lay.slide_master
+            if id(mst) not in seen_master_ids:
+                seen_master_ids.add(id(mst))
+                unique_masters.append(mst)
+
+        for lay in unique_layouts:
+            ref_pnos = layout_to_slides[id(lay)]
+            all_have_slide_nav = all(
+                auto_detect_anchor_shell(prs.slides[pno - 1], sw_pt, sh_pt)[1] is not None
+                for pno in ref_pnos
+            )
+            act_tabs = {
+                slides_cfg_by_no[pno].get("active_tab")
+                for pno in ref_pnos
+                if pno in slides_cfg_by_no and slides_cfg_by_no[pno].get("active_tab") is not None
+            }
+            act_idx = next(iter(act_tabs)) if (len(ref_pnos) == 1 and len(act_tabs) == 1) else None
+            nav_res = harmonize_layout_top_nav_tree(
+                lay._element,
+                tabs,
+                sw_pt=sw_pt,
+                sh_pt=sh_pt,
+                active_tab_idx=act_idx,
+                active_col=act_col,
+                inactive_col=inact_col if act_idx is not None else None,
+                remove_entire_bar=all_have_slide_nav,
+            )
+            if nav_res["tabs_rewritten"] > 0:
+                stats["layout_navs_harmonized"] += 1
+            stats["layout_shapes_removed"] += nav_res["surplus_removed"]
+            stats["layout_shapes_removed"] += scrub_layout_master_donor_chrome(
+                lay._element,
+                sw_pt=sw_pt,
+                sh_pt=sh_pt,
+                aggressive_corner_hf=True,
+            )
+
+        for mst in unique_masters:
+            nav_res_m = harmonize_layout_top_nav_tree(
+                mst._element,
+                tabs,
+                sw_pt=sw_pt,
+                sh_pt=sh_pt,
+                active_tab_idx=None,
+                active_col=act_col,
+                inactive_col=None,
+                remove_entire_bar=False,
+            )
+            if nav_res_m["tabs_rewritten"] > 0:
+                stats["layout_navs_harmonized"] += 1
+            stats["layout_shapes_removed"] += nav_res_m["surplus_removed"]
+            stats["layout_shapes_removed"] += scrub_layout_master_donor_chrome(
+                mst._element,
+                sw_pt=sw_pt,
+                sh_pt=sh_pt,
+                aggressive_corner_hf=True,
+            )
 
     Path(out_pptx).parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(out_pptx))

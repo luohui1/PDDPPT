@@ -2,46 +2,133 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace as dc_replace
+import inspect
 import io
 import json
 from pathlib import Path
 import posixpath
 import re
+import tempfile
 from typing import Any, Optional
 import zipfile
 
 from lxml import etree as ET
+import numpy as np
 import openpyxl
 from PIL import Image
 
-from ..engines.charts_tables import VIEW3D_CHART_TYPES, build_standalone_chart_parts
-from ..ir import resolve_peak_callout, validate_chart_data
+from ..engines.charts_tables import (
+    VIEW3D_CHART_TYPES,
+    analyze_chart_trend,
+    build_standalone_chart_parts,
+    mount_chart_visual_overlays,
+)
+from ..ir import CHART_TYPES_ALL, resolve_peak_callout, validate_chart_data
 from ..ooxml.package import A_NS, C_NS, CT_NS, P_NS, R_NS, REL_NS
-from ..ooxml.primitives import attach_text_body, inject_picture_box, make_shape_sp
+from ..ooxml.primitives import attach_text_body, make_connector_cxn, make_shape_sp
 from ..ooxml.typography import measure_text, substitute_cjk_or_latin_font
-from ..palettes import best_text_on, get_palette, wcag_contrast
-from ..privacy.sanitizer import audit_pptx_privacy, sanitize_pptx_zmap
-from ..visuals.domain_artists import render_hud_edge_flare_rgba
+from ..palettes import (
+    Palette,
+    best_text_on,
+    clamp_hex,
+    enforce_text_contrast,
+    get_palette,
+    harmonious_text_color_on,
+    relative_luminance,
+    wcag_contrast,
+)
+from ..assembler.shell_harmonizer import (
+    _prune_dangling_connectors,
+    detect_layout_top_nav,
+    harmonize_layout_top_nav_tree,
+    scrub_layout_master_donor_chrome,
+)
+from ..components.registry import render_visual_component
+from ..privacy.sanitizer import CORNER_BRAND_RE, INSTITUTION_RE, audit_pptx_privacy, sanitize_pptx_zmap
 from ..visuals.visual_compositor import composite_replacement_image
-from ..visuals.visual_constraints import verify_visual_assets
-from .slot_contract import _iter_tree_world, _rels_path, _resolve_rel, _slide_paths_and_size, cjk_units, extract_slot_contract
+from ..visuals.visual_constraints import audit_visual_submission, verify_visual_assets
+from .slot_contract import (
+    _analyze_media_semantics,
+    _extract_theme_colors,
+    _iter_tree_world,
+    _rels_path,
+    _resolve_color_el,
+    _resolve_rel,
+    _slide_paths_and_size,
+    cjk_units,
+    extract_slot_contract,
+)
+from .spec_validator import validate_and_autofix_rewrite_spec
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 
 # Symbol and theme-reference font tokens left untouched
-THEME_OR_SYMBOL_FONTS: set[str] = {
-    "+mj-ea",
-    "+mn-ea",
-    "+mj-lt",
-    "+mn-lt",
+SYMBOL_BULLET_FONTS: set[str] = {
     "Wingdings",
     "Wingdings 2",
     "Wingdings 3",
     "Webdings",
     "Symbol",
     "Arial Unicode MS",
+    "ZapfDingbats",
 }
+
+THEME_OR_SYMBOL_FONTS: set[str] = {
+    "+mj-ea",
+    "+mn-ea",
+    "+mj-lt",
+    "+mn-lt",
+    *SYMBOL_BULLET_FONTS,
+}
+
+_PRESERVED_BULLET_FONTS: set[str] = {
+    *THEME_OR_SYMBOL_FONTS,
+    "Arial",
+    "Calibri",
+    "Times New Roman",
+    "Segoe UI Symbol",
+}
+
+_PUA_BULLET_FALLBACK: dict[str, str] = {
+    "\uf06c": "•",
+    "\uf06e": "▪",
+    "\uf071": "▪",
+    "\uf075": "◆",
+    "\uf076": "❖",
+    "\uf0a7": "▪",
+    "\uf0b7": "•",
+    "\uf0d8": "▸",
+    "\uf0fc": "✓",
+}
+
+
+def _is_symbol_font(face: Optional[str]) -> bool:
+    f = (face or "").strip()
+    if not f:
+        return False
+    low = f.lower()
+    return f in SYMBOL_BULLET_FONTS or low.startswith(("wingding", "webding", "symbol", "zapfdingbat"))
+
+
+def _is_preserved_bullet_font(face: Optional[str]) -> bool:
+    f = (face or "").strip()
+    return _is_symbol_font(f) or f in _PRESERVED_BULLET_FONTS
+
+
+def _replace_orphan_pua_bullets(text: str) -> str:
+    if not text:
+        return text
+    changed = False
+    chars: list[str] = []
+    for ch in text:
+        if 0xF000 <= ord(ch) <= 0xF0FF:
+            chars.append(_PUA_BULLET_FALLBACK.get(ch, "•"))
+            changed = True
+        else:
+            chars.append(ch)
+    return "".join(chars) if changed else text
 
 FORBIDDEN_BODY_DISPLAY_FONTS: set[str] = {
     "优设标题黑",
@@ -71,7 +158,8 @@ FONT_ALIAS_MAP: dict[str, str] = {
     "思源宋体 CN Regular": "Source Han Serif CN",
     "思源宋体 CN Medium": "Source Han Serif CN Medium",
     "思源宋体 CN Bold": "Source Han Serif CN Bold",
-    "思源宋体 CN Heavy": "Source Han Serif SC Heavy",
+    "思源宋体 CN Heavy": "Source Han Serif CN Heavy",
+    "Source Han Serif SC Heavy": "Noto Serif SC Bold",
 }
 
 # Installed Windows / Linux / macOS fonts accepted verbatim without substitution
@@ -217,7 +305,7 @@ MASTER_WATERMARK_RE = re.compile(
 
 
 def _strip_middle_dots(text: str) -> str:
-    return text.replace("\u00b7", " ").replace("・", " ")
+    return text.replace("\u00b7", " ").replace("\u30fb", " ")
 
 
 def _map_font_alias(name: Optional[str]) -> str:
@@ -249,7 +337,25 @@ def _coerce_font_profile(raw_profile: Optional[dict[str, Any]]) -> dict[str, Any
     }
 
 
-def _set_typeface(rpr: ET._Element, ea_font: str, latin_font: str) -> None:
+def _insert_fill_into_rpr(rpr: ET._Element, fill_el: ET._Element) -> None:
+    """Insert a DrawingML fill element in strict ECMA-376 `<a:rPr>` order (right after `<a:ln>`)."""
+    for fill_tag in ("solidFill", "gradFill", "noFill", "pattFill", "blipFill", "grpFill"):
+        for old in list(rpr.findall(f"{{{A_NS}}}{fill_tag}")):
+            rpr.remove(old)
+    ln_tag = f"{{{A_NS}}}ln"
+    pos = 0
+    for idx, ch in enumerate(rpr):
+        if ch.tag == ln_tag:
+            pos = idx + 1
+    rpr.insert(pos, fill_el)
+
+
+def _set_typeface(
+    rpr: ET._Element,
+    ea_font: str,
+    latin_font: str,
+    cs_font: Optional[str] = None,
+) -> None:
     """Set `<a:latin>`, `<a:ea>`, and `<a:cs>` in strict OOXML `<a:rPr>` child order."""
     for tname in ("latin", "ea", "cs"):
         el = rpr.find(f"{{{A_NS}}}{tname}")
@@ -267,7 +373,8 @@ def _set_typeface(rpr: ET._Element, ea_font: str, latin_font: str) -> None:
         if ch.tag in insert_before:
             pos = i
             break
-    for off, (tname, face) in enumerate((("latin", latin_font), ("ea", ea_font), ("cs", latin_font))):
+    eff_cs = cs_font or latin_font
+    for off, (tname, face) in enumerate((("latin", latin_font), ("ea", ea_font), ("cs", eff_cs))):
         el = ET.Element(f"{{{A_NS}}}{tname}")
         el.set("typeface", face)
         rpr.insert(pos + off, el)
@@ -348,21 +455,29 @@ def _normalize_rpr(
     if color_override is not None:
         hex_c = str(color_override).strip().lstrip("#").upper()
         if re.fullmatch(r"[0-9A-Fa-f]{6}", hex_c):
-            for fill_tag in ("solidFill", "gradFill", "noFill", "pattFill", "blipFill"):
-                old = rpr.find(f"{{{A_NS}}}{fill_tag}")
-                if old is not None:
-                    rpr.remove(old)
             sf = ET.Element(f"{{{A_NS}}}solidFill")
             ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hex_c)
-            rpr.insert(0, sf)
+            _insert_fill_into_rpr(rpr, sf)
 
     ea_el = rpr.find(f"{{{A_NS}}}ea")
     lat_el = rpr.find(f"{{{A_NS}}}latin")
-    orig_ea = ea_el.get("typeface", "") if ea_el is not None else ""
-    orig_lat = lat_el.get("typeface", "") if lat_el is not None else ""
+    cs_el = rpr.find(f"{{{A_NS}}}cs")
+    orig_ea = ea_el.get("typeface", "").strip() if ea_el is not None else ""
+    orig_lat = lat_el.get("typeface", "").strip() if lat_el is not None else ""
+    orig_cs = cs_el.get("typeface", "").strip() if cs_el is not None else ""
+    if lat_el is not None and orig_lat in ("+mj-ea", "+mn-ea"):
+        orig_lat = "+mj-lt" if orig_lat == "+mj-ea" else "+mn-lt"
+        lat_el.set("typeface", orig_lat)
+    if cs_el is not None and orig_cs in ("+mj-ea", "+mn-ea"):
+        orig_cs = "+mj-lt" if orig_cs == "+mj-ea" else "+mn-lt"
+        cs_el.set("typeface", orig_cs)
+    if ea_el is not None and orig_ea in ("+mj-lt", "+mn-lt"):
+        orig_ea = "+mj-ea" if orig_ea == "+mj-lt" else "+mn-ea"
+        ea_el.set("typeface", orig_ea)
     orig_any = orig_ea or orig_lat
-    if orig_any in THEME_OR_SYMBOL_FONTS and not font_ea_override and not font_latin_override:
-        return
+    if (orig_any in THEME_OR_SYMBOL_FONTS or _is_symbol_font(orig_lat) or _is_symbol_font(orig_ea)) and not font_ea_override and not font_latin_override:
+        if (orig_ea in THEME_OR_SYMBOL_FONTS or not orig_ea) and (orig_lat in THEME_OR_SYMBOL_FONTS or not orig_lat):
+            return
 
     cur_sz_str = rpr.get("sz")
     eff_pt = int(cur_sz_str) / 100.0 if cur_sz_str and cur_sz_str.isdigit() else fallback_pt
@@ -378,14 +493,17 @@ def _normalize_rpr(
         is_sentence=is_sentence,
     )
 
-    final_ea = _map_font_alias(font_ea_override) if font_ea_override else picked_ea
+    final_ea = _map_font_alias(font_ea_override) if font_ea_override else (orig_ea if _is_symbol_font(orig_ea) else picked_ea)
     if font_latin_override:
         final_lat = _map_font_alias(font_latin_override)
+    elif _is_symbol_font(orig_lat):
+        final_lat = orig_lat
     elif font_ea_override and font_ea_override in VERIFIED_WIN_FONTS:
         final_lat = final_ea
     else:
         final_lat = picked_lat
-    _set_typeface(rpr, final_ea, final_lat)
+    final_cs = orig_cs if _is_symbol_font(orig_cs) else final_lat
+    _set_typeface(rpr, final_ea, final_lat, cs_font=final_cs)
 
 
 def _set_paragraph_text_preserve_style(
@@ -416,8 +534,19 @@ def _set_paragraph_text_preserve_style(
     if def_rpr is not None and def_rpr.get("sz", "").isdigit():
         def_pt = int(def_rpr.get("sz", "1400")) / 100.0
 
+    first_r_tmp = p_el.find(f"{{{A_NS}}}r")
+    first_rpr_tmp = first_r_tmp.find(f"{{{A_NS}}}rPr") if first_r_tmp is not None else None
+    run_pt_hint = (
+        int(first_rpr_tmp.get("sz")) / 100.0
+        if (first_rpr_tmp is not None and (first_rpr_tmp.get("sz") or "").isdigit())
+        else (
+            int(template_rPr.get("sz")) / 100.0
+            if (template_rPr is not None and (template_rPr.get("sz") or "").isdigit())
+            else def_pt
+        )
+    )
     eff_line_spc_pct = line_spc_pct
-    if eff_line_spc_pct is None and text_u >= 15.0 and def_pt <= 18.0 and (sz_override is None or float(sz_override) <= 18.0):
+    if eff_line_spc_pct is None and text_u >= 15.0 and run_pt_hint <= 18.0 and (sz_override is None or float(sz_override) <= 18.0):
         old_ls = ppr_existing.find(f"{{{A_NS}}}lnSpc") if ppr_existing is not None else None
         spc_pct_el = old_ls.find(f"{{{A_NS}}}spcPct") if old_ls is not None else None
         cur_spc_val = int(spc_pct_el.get("val", "0")) if spc_pct_el is not None and (spc_pct_el.get("val") or "").isdigit() else 0
@@ -596,24 +725,39 @@ def apply_slot_spec(
     )
     orig_u = cjk_units(orig_full)
 
-    # Proportional gentle auto-fit guard only when no explicit `sz` override was supplied
-    auto_scale = 1.0
-    if opts.get("sz") is None and orig_u >= 1.8:
-        new_full = (
-            "\n".join(str(x) for x in t_val)
-            if isinstance(t_val, list)
-            else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
-        )
-        new_u = cjk_units(new_full)
-        if new_u > 1.12 * orig_u:
-            auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
-
     tmpl_rPr = None
     for p in target_ps:
         r0 = p.find(f"{{{A_NS}}}r")
         if r0 is not None and r0.find(f"{{{A_NS}}}rPr") is not None:
             tmpl_rPr = copy.deepcopy(r0.find(f"{{{A_NS}}}rPr"))
             break
+
+    # Proportional gentle auto-fit guard only when no explicit `sz` override was supplied
+    auto_scale = 1.0
+    if opts.get("sz") is None:
+        new_full = (
+            "\n".join(str(x) for x in t_val)
+            if isinstance(t_val, list)
+            else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
+        )
+        new_u = cjk_units(new_full)
+        if orig_u >= 1.8 and new_u > 1.12 * orig_u:
+            auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+        lines_list = new_full.splitlines()
+        if len(lines_list) >= 2:
+            ext_el = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
+            box_h_pt = (int(ext_el.get("cy", "0")) / EMU_PER_PT) if ext_el is not None and (ext_el.get("cy") or "").isdigit() else 0.0
+            tmpl_sz_str = tmpl_rPr.get("sz", "") if tmpl_rPr is not None else ""
+            if not tmpl_sz_str:
+                def_rpr_0 = target_ps[0].find(f"{{{A_NS}}}pPr/{{{A_NS}}}defRPr")
+                tmpl_sz_str = def_rpr_0.get("sz", "") if def_rpr_0 is not None else ""
+            tmpl_sz_pt = (int(tmpl_sz_str) / 100.0) if tmpl_sz_str.isdigit() else 0.0
+            if box_h_pt > 20.0 and tmpl_sz_pt >= 18.0:
+                spc_el = target_ps[0].find(f"{{{A_NS}}}pPr/{{{A_NS}}}lnSpc/{{{A_NS}}}spcPct")
+                ln_mult = (int(spc_el.get("val", "120000")) / 100000.0) if spc_el is not None and (spc_el.get("val") or "").isdigit() else 1.20
+                est_h_pt = len(lines_list) * tmpl_sz_pt * max(1.26, ln_mult)
+                if est_h_pt > box_h_pt * 0.94:
+                    auto_scale = min(auto_scale, max(0.76, (box_h_pt * 0.90) / est_h_pt))
 
     kwargs: dict[str, Any] = dict(
         font_profile=font_profile,
@@ -713,6 +857,23 @@ def update_table_in_place(
                     if val is not None:
                         cell_map[(ri, ci)] = val
 
+    row_default_fills: dict[int, ET._Element] = {}
+    for ri_pre, tr_pre in enumerate(rows):
+        tcs_pre = tr_pre.findall(f"{{{A_NS}}}tc")
+        explicit_fills: list[ET._Element] = []
+        non_empty_n = 0
+        for tc_pre in tcs_pre:
+            txt_pre = "".join(t.text or "" for t in tc_pre.findall(f".//{{{A_NS}}}t")).strip()
+            if txt_pre:
+                non_empty_n += 1
+            for rpr_pre in tc_pre.findall(f".//{{{A_NS}}}rPr"):
+                sf_pre = rpr_pre.find(f"{{{A_NS}}}solidFill")
+                if sf_pre is not None and len(sf_pre) > 0:
+                    explicit_fills.append(copy.deepcopy(sf_pre))
+                    break
+        if explicit_fills and len(explicit_fills) >= max(1, (non_empty_n + 1) // 2):
+            row_default_fills[ri_pre] = explicit_fills[0]
+
     for (ri, ci), spec in cell_map.items():
         if ri < 0 or ri >= len(rows):
             continue
@@ -730,6 +891,10 @@ def update_table_in_place(
         ps = txBody.findall(f"{{{A_NS}}}p")
         if not ps:
             ps = [ET.SubElement(txBody, f"{{{A_NS}}}p")]
+        orig_had_r_fill = any(
+            (rpr_i.find(f"{{{A_NS}}}solidFill") is not None and len(rpr_i.find(f"{{{A_NS}}}solidFill")) > 0)
+            for rpr_i in ps[0].findall(f".//{{{A_NS}}}rPr")
+        )
         orig_cell_txt = "".join(t.text or "" for p_i in ps for t in p_i.findall(f".//{{{A_NS}}}t")).strip()
         orig_u = cjk_units(orig_cell_txt)
         new_u = cjk_units(str(t_val))
@@ -740,17 +905,26 @@ def update_table_in_place(
             if ci < len(col_widths_pt) and col_widths_pt[ci] > 20.0 and new_u * 10.5 > col_widths_pt[ci] * 1.15:
                 cell_scale = min(cell_scale, max(0.75, (col_widths_pt[ci] * 1.1) / max(1.0, new_u * 10.5)))
 
+        eff_cell_col = opts.get("col", default_col_override)
         _set_paragraph_text_preserve_style(
             ps[0],
             str(t_val),
             font_profile=font_profile,
             sz_override=opts.get("sz", default_sz_override),
             bold_override=opts.get("b"),
-            color_override=opts.get("col", default_col_override),
+            color_override=eff_cell_col,
             algn_override=opts.get("algn"),
             min_pt_floor=opts.get("min_pt", default_min_body_pt),
             scale_factor=cell_scale,
         )
+        if eff_cell_col is None and not orig_had_r_fill and ri in row_default_fills:
+            tmpl_sf = row_default_fills[ri]
+            for rpr_el in ps[0].findall(f"./{{{A_NS}}}r/{{{A_NS}}}rPr"):
+                if rpr_el.find(f"{{{A_NS}}}solidFill") is None:
+                    rpr_el.insert(0, copy.deepcopy(tmpl_sf))
+            end_rpr = ps[0].find(f"./{{{A_NS}}}endParaRPr")
+            if end_rpr is not None and end_rpr.find(f"{{{A_NS}}}solidFill") is None:
+                end_rpr.insert(0, copy.deepcopy(tmpl_sf))
         for extra in ps[1:]:
             txBody.remove(extra)
 
@@ -793,6 +967,132 @@ def _update_chart_cache(ref_container: Optional[ET._Element], values: list[Any],
         v_el.text = str(val)
 
 
+def _infer_3d_chart_type_from_donor(chart_bytes: bytes, *, is_dark_stage: bool) -> str:
+    """Map any donor chart XML deterministically to one of the 9 pure 3D volumetric chart types."""
+    root = ET.fromstring(chart_bytes)
+    if (
+        root.find(f".//{{{C_NS}}}pieChart") is not None
+        or root.find(f".//{{{C_NS}}}doughnutChart") is not None
+        or root.find(f".//{{{C_NS}}}pie3DChart") is not None
+    ):
+        return "pie_3d"
+    if root.find(f".//{{{C_NS}}}areaChart") is not None or root.find(f".//{{{C_NS}}}area3DChart") is not None:
+        return "area_3d"
+    if any((bd.get("val") or "").strip() == "bar" for bd in root.findall(f".//{{{C_NS}}}barDir")):
+        return "bar_3d"
+    if any((gr.get("val") or "").strip() == "percentStacked" for gr in root.findall(f".//{{{C_NS}}}grouping")):
+        return "percent_stacked_column_3d"
+    if any((gr.get("val") or "").strip() == "stacked" for gr in root.findall(f".//{{{C_NS}}}grouping")):
+        return "stacked_column_3d"
+    return "cylinder_3d" if is_dark_stage else "column_3d"
+
+
+def _adapt_palette_to_slide_polarity(pal: Palette, slide_is_dark: bool) -> Palette:
+    """Keep brand/series hues while aligning stage/card/text ink polarity to actual slide backdrop."""
+    if pal.is_dark_stage and not slide_is_dark:
+        return dc_replace(
+            pal,
+            mode="scientific",
+            stage_bg="F8FAFC",
+            stage_bg_alt="EFF4FA",
+            card_bg="FFFFFF",
+            card_border="CBD5E1",
+            text_main="0F172A",
+            text_muted="475569",
+        )
+    if (not pal.is_dark_stage) and slide_is_dark:
+        return dc_replace(
+            pal,
+            mode="flagship_3d",
+            stage_bg="081226",
+            stage_bg_alt="10203E",
+            card_bg="132544",
+            card_border=pal.accent,
+            text_main="F8FAFC",
+            text_muted="CBD5E1",
+        )
+    return pal
+
+
+def _resolve_upgrade_chart_type(
+    raw_chart_type: Any,
+    donor_xml_bytes: bytes,
+    *,
+    is_dark_stage: bool,
+) -> str:
+    ct_s = str(raw_chart_type or "").strip().lower()
+    if ct_s in CHART_TYPES_ALL:
+        return ct_s
+    return _infer_3d_chart_type_from_donor(donor_xml_bytes, is_dark_stage=is_dark_stage)
+
+
+def _extract_donor_chart_payload(chart_bytes: bytes) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Read cached title, categories, and series from a donor chart XML without inventing numbers."""
+    root = ET.fromstring(chart_bytes)
+    t_nodes = root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}p")
+    donor_title = ""
+    if t_nodes:
+        donor_title = "".join(t.text or "" for t in t_nodes[0].findall(f".//{{{A_NS}}}t")).strip()
+
+    def _read_pts(cache_el: ET._Element | None) -> list[str]:
+        if cache_el is None:
+            return []
+        pts: list[tuple[int, str]] = []
+        for idx_fallback, pt in enumerate(cache_el.findall(f"{{{C_NS}}}pt")):
+            raw_idx = pt.get("idx")
+            pi = int(raw_idx) if raw_idx and raw_idx.isdigit() else idx_fallback
+            v_el = pt.find(f"{{{C_NS}}}v")
+            pts.append((pi, (v_el.text or "").strip() if v_el is not None else ""))
+        pts.sort(key=lambda item: item[0])
+        return [val for _, val in pts]
+
+    donor_cats: list[str] = []
+    donor_series: list[dict[str, Any]] = []
+    for si, ser in enumerate(root.findall(f".//{{{C_NS}}}ser")):
+        if not donor_cats:
+            for c_tag in ("cat", "xVal"):
+                c_node = ser.find(f"{{{C_NS}}}{c_tag}")
+                if c_node is not None:
+                    c_cache = c_node.find(f".//{{{C_NS}}}strCache")
+                    if c_cache is None:
+                        c_cache = c_node.find(f".//{{{C_NS}}}numCache")
+                    cand_cats = _read_pts(c_cache)
+                    if cand_cats:
+                        donor_cats = cand_cats
+                        break
+        s_name = f"Series {si + 1}"
+        tx = ser.find(f"{{{C_NS}}}tx")
+        if tx is not None:
+            tx_cache = tx.find(f".//{{{C_NS}}}strCache")
+            tx_vals = _read_pts(tx_cache)
+            if tx_vals and tx_vals[0]:
+                s_name = tx_vals[0]
+            else:
+                v_el = tx.find(f"{{{C_NS}}}v")
+                if v_el is not None and (v_el.text or "").strip():
+                    s_name = (v_el.text or "").strip()
+        vals: list[float] = []
+        for v_tag in ("val", "yVal"):
+            v_node = ser.find(f"{{{C_NS}}}{v_tag}")
+            if v_node is not None:
+                raw_nums = _read_pts(v_node.find(f".//{{{C_NS}}}numCache"))
+                if raw_nums:
+                    parsed: list[float] = []
+                    ok = True
+                    for item in raw_nums:
+                        try:
+                            parsed.append(float(item))
+                        except ValueError:
+                            ok = False
+                            break
+                    if ok:
+                        vals = parsed
+                        break
+        if vals:
+            donor_series.append({"name": s_name, "values": vals})
+    return donor_title, donor_cats, donor_series
+
+
 def update_chart_in_place(
     zmap: dict[str, bytes],
     chart_part: str,
@@ -804,15 +1104,29 @@ def update_chart_in_place(
     palette_name: Optional[str] = None,
     ct_defaults: Optional[dict[str, str]] = None,
 ) -> bool:
-    """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place."""
+    """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place as pure 3D."""
     if chart_part not in zmap:
         return False
 
-    if chart_spec.get("chart_type") and str(chart_spec.get("chart_type")) != "auto":
-        issues = validate_chart_data(chart_spec)
+    donor_bytes = zmap[chart_part]
+    eff_ct = _resolve_upgrade_chart_type(
+        chart_spec.get("chart_type"),
+        donor_bytes,
+        is_dark_stage=is_dark_stage,
+    )
+    donor_title, donor_cats, donor_series = _extract_donor_chart_payload(donor_bytes)
+    has_explicit_data = ("categories" in chart_spec) or ("series" in chart_spec)
+    eff_cats = chart_spec.get("categories") if "categories" in chart_spec else donor_cats
+    raw_ser = chart_spec.get("series") if "series" in chart_spec else donor_series
+
+    if has_explicit_data or (eff_cats and raw_ser):
+        validation_spec = dict(chart_spec)
+        validation_spec["chart_type"] = eff_ct
+        validation_spec["categories"] = eff_cats
+        validation_spec["series"] = raw_ser
+        issues = validate_chart_data(validation_spec)
         if issues:
             raise ValueError("; ".join(item["detail"] for item in issues))
-        raw_ser = chart_spec.get("series")
         spec_series: list[dict[str, Any]] = []
         if isinstance(raw_ser, dict):
             spec_series = [{"name": str(k), "values": list(v)} for k, v in raw_ser.items()]
@@ -822,25 +1136,34 @@ def update_chart_in_place(
                     spec_series.append({"name": str(s.get("name", "Series")), "values": list(s.get("values", []))})
         eff_mode = "flagship_3d" if is_dark_stage else "scientific"
         eff_pal_name = str(palette_name or ("neon_blue" if is_dark_stage else "nsfc_navy"))
-        pal = get_palette(eff_pal_name, mode=eff_mode)
+        pal = _adapt_palette_to_slide_polarity(get_palette(eff_pal_name, mode=eff_mode), is_dark_stage)
         fp_coerced = _coerce_font_profile(font_profile)
         chart_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC")
         raw_pc = chart_spec.get("peak_callout", "")
         clean_pc: str | bool = raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or ""))
+        eff_title = _strip_middle_dots(str(chart_spec.get("title") or donor_title or ""))
         c_payload = {
-            "chart_type": chart_spec.get("chart_type"),
-            "title": _strip_middle_dots(str(chart_spec.get("title") or "")),
+            "chart_type": eff_ct,
+            "title": eff_title,
             "unit": _strip_middle_dots(str(chart_spec.get("unit") or "")),
-            "categories": [_strip_middle_dots(str(c)) for c in (chart_spec.get("categories") or [])],
+            "categories": [_strip_middle_dots(str(c)) for c in (eff_cats or [])],
             "series": spec_series,
             "peak_callout": clean_pc,
             "show_pedestal": bool(chart_spec.get("show_pedestal", True)),
+            "show_trend_arrow": chart_spec.get("show_trend_arrow", False),
             "colors": list(chart_spec.get("colors") or []),
             "compact_labels": chart_spec.get("compact_labels"),
             "hide_data_labels": bool(chart_spec.get("hide_data_labels", False)),
             "num_fmt": str(chart_spec.get("num_fmt") or ""),
         }
-        chart_bytes, xlsx_bytes = build_standalone_chart_parts(c_payload, pal, chart_font, xlsx_rel_id="rId1")
+        inc_title = bool(chart_spec.get("include_internal_title", True))
+        chart_bytes, xlsx_bytes = build_standalone_chart_parts(
+            c_payload,
+            pal,
+            chart_font,
+            xlsx_rel_id="rId1",
+            include_internal_title=inc_title,
+        )
 
         target_xlsx = xlsx_part
         if not target_xlsx:
@@ -963,6 +1286,7 @@ def update_chart_in_place(
 
     is_circular = (
         root.find(f".//{{{C_NS}}}pieChart") is not None
+        or root.find(f".//{{{C_NS}}}pie3DChart") is not None
         or root.find(f".//{{{C_NS}}}doughnutChart") is not None
     )
     if chart_spec.get("hide_data_labels"):
@@ -1173,9 +1497,21 @@ def replace_picture_in_place(
     accent_rgb: tuple[int, int, int] = (0, 212, 255),
 ) -> bool:
     """Replace a `<p:pic>` media asset cleanly, stripping `extLst`/`tile` overrides and compositing stage blend."""
-    img_p = Path(src_img_path)
-    if not img_p.is_file():
-        return False
+    raw_src = str(src_img_path or "").strip()
+    img_bytes: bytes | None = None
+    if raw_src.startswith("data:image/"):
+        import base64 as _b64
+
+        if "," not in raw_src:
+            return False
+        try:
+            img_bytes = _b64.b64decode(raw_src.split(",", 1)[1], validate=False)
+        except Exception:
+            return False
+    else:
+        img_p = Path(src_img_path)
+        if not img_p.is_file():
+            return False
 
     blip = pic_el.find(f".//{{{A_NS}}}blip")
     if blip is None:
@@ -1197,7 +1533,8 @@ def replace_picture_in_place(
         )
     )
 
-    with Image.open(img_p) as im:
+    img_source = io.BytesIO(img_bytes) if img_bytes is not None else Path(src_img_path)
+    with Image.open(img_source) as im:
         blob, ext = composite_replacement_image(
             im,
             box_pt,
@@ -1388,6 +1725,9 @@ def normalize_package_fonts(
             touched = False
             for tag_name in ("rPr", "defRPr", "endParaRPr"):
                 for rpr in root.findall(f".//{{{A_NS}}}{tag_name}"):
+                    parent = rpr.getparent()
+                    if parent is not None and parent.tag == f"{{{A_NS}}}buFont":
+                        continue
                     ea_el = rpr.find(f"{{{A_NS}}}ea")
                     lat_el = rpr.find(f"{{{A_NS}}}latin")
                     cs_el = rpr.find(f"{{{A_NS}}}cs")
@@ -1395,24 +1735,88 @@ def normalize_package_fonts(
                         continue
                     orig_ea = ea_el.get("typeface", "").strip() if ea_el is not None else ""
                     orig_lat = lat_el.get("typeface", "").strip() if lat_el is not None else ""
+                    orig_cs = cs_el.get("typeface", "").strip() if cs_el is not None else ""
+                    if lat_el is not None and orig_lat in ("+mj-ea", "+mn-ea"):
+                        orig_lat = "+mj-lt" if orig_lat == "+mj-ea" else "+mn-lt"
+                        lat_el.set("typeface", orig_lat)
+                        touched = True
+                    if cs_el is not None and orig_cs in ("+mj-ea", "+mn-ea"):
+                        orig_cs = "+mj-lt" if orig_cs == "+mj-ea" else "+mn-lt"
+                        cs_el.set("typeface", orig_cs)
+                        touched = True
+                    if ea_el is not None and orig_ea in ("+mj-lt", "+mn-lt"):
+                        orig_ea = "+mj-ea" if orig_ea == "+mj-lt" else "+mn-ea"
+                        ea_el.set("typeface", orig_ea)
+                        touched = True
                     orig_any = orig_ea or orig_lat
-                    if not orig_any or orig_any in THEME_OR_SYMBOL_FONTS:
+                    if not orig_any:
+                        continue
+                    # Preserve symbol/bullet fonts cleanly without collapsing Wingdings/Webdings/Symbol
+                    ea_sym = _is_symbol_font(orig_ea)
+                    lat_sym = _is_symbol_font(orig_lat)
+                    cs_sym = _is_symbol_font(orig_cs)
+                    if (orig_ea in THEME_OR_SYMBOL_FONTS or not orig_ea) and (orig_lat in THEME_OR_SYMBOL_FONTS or not orig_lat):
                         continue
                     # Map alias names if any; replace unverified names with hierarchy-matched font
                     mapped_ea = _map_font_alias(orig_ea) if orig_ea else ""
                     mapped_lat = _map_font_alias(orig_lat) if orig_lat else ""
-                    ea_ok = (not orig_ea) or (mapped_ea in allowed)
-                    lat_ok = (not orig_lat) or (mapped_lat in allowed)
+                    ea_ok = (not orig_ea) or ea_sym or (mapped_ea in allowed)
+                    lat_ok = (not orig_lat) or lat_sym or (mapped_lat in allowed)
                     if ea_ok and lat_ok and mapped_ea == orig_ea and mapped_lat == orig_lat:
                         continue
                     sz_str = rpr.get("sz")
                     pt = int(sz_str) / 100.0 if sz_str and sz_str.isdigit() else 12.0
                     is_bold = rpr.get("b") in ("1", "true")
                     picked_ea, picked_lat = _pick_font_for_run(pt, is_bold, orig_any, fp)
-                    final_ea = mapped_ea if (orig_ea and mapped_ea in allowed) else picked_ea
-                    final_lat = mapped_lat if (orig_lat and mapped_lat in allowed) else picked_lat
-                    _set_typeface(rpr, final_ea, final_lat)
+                    final_ea = orig_ea if ea_sym else (mapped_ea if (orig_ea and mapped_ea in allowed) else picked_ea)
+                    final_lat = orig_lat if lat_sym else (mapped_lat if (orig_lat and mapped_lat in allowed) else picked_lat)
+                    final_cs = orig_cs if cs_sym else final_lat
+                    _set_typeface(rpr, final_ea, final_lat, cs_font=final_cs)
                     touched = True
+
+            # Preserve <a:buFont> for Wingdings/Webdings/Symbol/Arial/Calibri and sanitize orphan PUA bullet chars
+            for p_node in root.iter():
+                if not p_node.tag.endswith(("pPr", "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr")):
+                    continue
+                bu_font = p_node.find(f"{{{A_NS}}}buFont")
+                bu_char = p_node.find(f"{{{A_NS}}}buChar")
+                bf_face = (bu_font.get("typeface") or "").strip() if bu_font is not None else ""
+                has_sym_bu = _is_symbol_font(bf_face)
+                if bu_char is not None:
+                    ch = bu_char.get("char") or ""
+                    if not has_sym_bu:
+                        clean_ch = _replace_orphan_pua_bullets(ch)
+                        if clean_ch != ch:
+                            bu_char.set("char", clean_ch)
+                            touched = True
+                if bu_font is not None and bf_face and not _is_preserved_bullet_font(bf_face):
+                    mapped_bf = _map_font_alias(bf_face)
+                    if mapped_bf not in allowed:
+                        bu_font.set("typeface", fp["body_latin"])
+                        touched = True
+                    elif mapped_bf != bf_face:
+                        bu_font.set("typeface", mapped_bf)
+                        touched = True
+
+            # Convert orphan Private-Use bullet codepoints in non-symbol text runs so they never render as tofu
+            for r_node in root.findall(f".//{{{A_NS}}}r"):
+                rpr = r_node.find(f"{{{A_NS}}}rPr")
+                is_sym_run = False
+                if rpr is not None:
+                    for tag_n in ("latin", "ea", "cs", "sym"):
+                        fel = rpr.find(f"{{{A_NS}}}{tag_n}")
+                        if fel is not None and _is_symbol_font(fel.get("typeface")):
+                            is_sym_run = True
+                            break
+                if is_sym_run:
+                    continue
+                for t_el in r_node.findall(f"{{{A_NS}}}t"):
+                    if t_el.text:
+                        clean_t = _replace_orphan_pua_bullets(t_el.text)
+                        if clean_t != t_el.text:
+                            t_el.text = clean_t
+                            touched = True
+
             if touched:
                 zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
                 changed_parts += 1
@@ -1430,46 +1834,227 @@ def _hex_luminance(hex_val: str) -> Optional[float]:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def _collect_active_layout_and_master_parts(
+    zmap: dict[str, bytes],
+    slide_parts: list[str],
+) -> tuple[list[str], list[str], dict[str, list[int]], dict[int, str]]:
+    """Trace active slideLayout and slideMaster parts referenced by slides in order."""
+    active_layouts: list[str] = []
+    seen_layouts: set[str] = set()
+    layout_to_slides: dict[str, list[int]] = {}
+    slide_to_layout: dict[int, str] = {}
+
+    for s_idx, sp_part in enumerate(slide_parts, start=1):
+        rels_p = _rels_path(sp_part)
+        if rels_p not in zmap:
+            continue
+        for rel in ET.fromstring(zmap[rels_p]):
+            if rel.get("TargetMode") == "External":
+                continue
+            if (rel.get("Type") or "").endswith("/slideLayout"):
+                tgt = _resolve_rel(sp_part, rel.get("Target", ""))
+                if tgt in zmap:
+                    slide_to_layout[s_idx] = tgt
+                    layout_to_slides.setdefault(tgt, []).append(s_idx)
+                    if tgt not in seen_layouts:
+                        seen_layouts.add(tgt)
+                        active_layouts.append(tgt)
+                    break
+
+    active_masters: list[str] = []
+    seen_masters: set[str] = set()
+    for lay_part in active_layouts:
+        rels_p = _rels_path(lay_part)
+        if rels_p not in zmap:
+            continue
+        for rel in ET.fromstring(zmap[rels_p]):
+            if rel.get("TargetMode") == "External":
+                continue
+            if (rel.get("Type") or "").endswith("/slideMaster"):
+                tgt = _resolve_rel(lay_part, rel.get("Target", ""))
+                if tgt in zmap and tgt not in seen_masters:
+                    seen_masters.add(tgt)
+                    active_masters.append(tgt)
+                break
+
+    return active_layouts, active_masters, layout_to_slides, slide_to_layout
+
+
+def _hex_chroma(hex_val: str) -> float:
+    hx = (hex_val or "").strip().lstrip("#")
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", hx):
+        return 0.0
+    r = int(hx[0:2], 16) / 255.0
+    g = int(hx[2:4], 16) / 255.0
+    b = int(hx[4:6], 16) / 255.0
+    return max(r, g, b) - min(r, g, b)
+
+
+def _extract_container_lums(
+    container: ET._Element,
+    theme_colors: Optional[dict[str, str]],
+) -> list[float]:
+    lums: list[float] = []
+    tmap = theme_colors or {}
+    for clr in container.findall(f".//{{{A_NS}}}srgbClr"):
+        lum = _hex_luminance(clr.get("val", ""))
+        if lum is not None:
+            lums.append(lum)
+    if tmap:
+        for sch in container.findall(f".//{{{A_NS}}}schemeClr"):
+            key = (sch.get("val") or "").strip()
+            if key in tmap:
+                parent = sch.getparent()
+                resolved = _resolve_color_el(parent, tmap) if parent is not None else None
+                if resolved is not None and resolved[1] > 0.15:
+                    lum = _hex_luminance(resolved[0])
+                    if lum is not None:
+                        lums.append(lum)
+    return lums
+
+
+def _has_full_canvas_pic(root_cand: Optional[ET._Element], slide_area: float) -> bool:
+    if root_cand is None:
+        return False
+    sp_tree = root_cand.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return False
+    return any(ln == "pic" and (box[2] * box[3]) >= slide_area * 0.55 for ln, _, box in _iter_tree_world(sp_tree))
+
+
+def _sample_full_canvas_pic_lum(
+    root_cand: Optional[ET._Element],
+    part_path: Optional[str],
+    zmap: Optional[dict[str, bytes]],
+    slide_area: float,
+) -> Optional[float]:
+    if root_cand is None or not part_path or not zmap:
+        return None
+    sp_tree = root_cand.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return None
+    rels_p = _rels_path(part_path)
+    if rels_p not in zmap:
+        return None
+    r_map = {
+        rel.get("Id") or "": _resolve_rel(part_path, rel.get("Target", ""))
+        for rel in ET.fromstring(zmap[rels_p])
+        if rel.get("TargetMode") != "External"
+    }
+    for ln, el, box in _iter_tree_world(sp_tree):
+        if ln == "pic" and (box[2] * box[3]) >= slide_area * 0.55:
+            blip = el.find(f".//{{{A_NS}}}blip")
+            rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
+            blob = zmap.get(r_map.get(rid, ""))
+            if not blob:
+                continue
+            try:
+                with Image.open(io.BytesIO(blob)) as im:
+                    thumb = im.convert("RGB").resize((24, 24), Image.Resampling.BILINEAR)
+                    pxs = list(thumb.getdata())
+                    return sum((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 for r, g, b in pxs) / max(1, len(pxs))
+            except Exception:
+                continue
+    return None
+
+
 def _detect_slide_dark_stage(
     sl_root: ET._Element,
     font_profile: dict[str, Any],
     slide_size_pt: tuple[float, float],
+    *,
+    theme_colors: Optional[dict[str, str]] = None,
+    layout_root: Optional[ET._Element] = None,
+    master_root: Optional[ET._Element] = None,
+    zmap: Optional[dict[str, bytes]] = None,
+    slide_part: Optional[str] = None,
+    layout_part: Optional[str] = None,
+    master_part: Optional[str] = None,
 ) -> bool:
-    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
-    if c_sld is not None:
-        bg_el = c_sld.find(f"{{{P_NS}}}bg")
-        if bg_el is not None:
-            bg_lums = [
-                lum
-                for clr in bg_el.findall(f".//{{{A_NS}}}srgbClr")
-                if (lum := _hex_luminance(clr.get("val", ""))) is not None
-            ]
-            if bg_lums:
-                return (sum(bg_lums) / len(bg_lums)) < 0.35
+    slide_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
 
-        sp_tree = c_sld.find(f"{{{P_NS}}}spTree")
-        if sp_tree is not None:
-            slide_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
-            for ln, el, box in _iter_tree_world(sp_tree):
-                if ln == "sp" and (box[2] * box[3]) >= slide_area * 0.45:
-                    sp_pr = el.find(f"{{{P_NS}}}spPr")
-                    if sp_pr is not None:
-                        bd_lums = [
-                            lum
-                            for clr in sp_pr.findall(f".//{{{A_NS}}}srgbClr")
-                            if (lum := _hex_luminance(clr.get("val", ""))) is not None
-                        ]
-                        if bd_lums:
-                            mean_l = sum(bd_lums) / len(bd_lums)
-                            if mean_l < 0.35:
-                                return True
-                            if mean_l > 0.65:
-                                return False
+    def _full_sp_darkness(root_cand: Optional[ET._Element]) -> Optional[bool]:
+        if root_cand is None:
+            return None
+        sp_tree = root_cand.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if sp_tree is None:
+            return None
+        for ln, el, box in _iter_tree_world(sp_tree):
+            if ln == "sp" and (box[2] * box[3]) >= slide_area * 0.45:
+                sp_pr = el.find(f"{{{P_NS}}}spPr")
+                if sp_pr is not None:
+                    bd_lums = _extract_container_lums(sp_pr, theme_colors)
+                    if bd_lums:
+                        mean_l = sum(bd_lums) / len(bd_lums)
+                        if mean_l < 0.35:
+                            return True
+                        if mean_l > 0.65:
+                            return False
+        return None
 
+    # 1. Topmost slide full-canvas shape (covers pictures/bg)
+    res_sl_sp = _full_sp_darkness(sl_root)
+    if res_sl_sp is not None:
+        return res_sl_sp
+
+    # 2. Full-canvas backdrop picture on slide or layout (occludes <p:bg>)
+    has_pic_bd = _has_full_canvas_pic(sl_root, slide_area) or _has_full_canvas_pic(layout_root, slide_area)
+    if has_pic_bd:
+        for rc, rp in ((sl_root, slide_part), (layout_root, layout_part), (master_root, master_part)):
+            pic_lum = _sample_full_canvas_pic_lum(rc, rp, zmap, slide_area)
+            if pic_lum is not None:
+                if pic_lum < 0.45:
+                    return True
+                if pic_lum > 0.65:
+                    return False
+
+    # 3. Layout/Master full-canvas shape
+    for rc_sp in (layout_root, master_root):
+        res_lay_sp = _full_sp_darkness(rc_sp)
+        if res_lay_sp is not None:
+            return res_lay_sp
+
+    # 4. Slide/layout/master <p:bg> (covers <p:bgPr> and <p:bgRef><a:schemeClr val="bg1"/></p:bgRef>)
+    if not has_pic_bd:
+        for root_cand, cand_part in ((sl_root, slide_part), (layout_root, layout_part), (master_root, master_part)):
+            if root_cand is None:
+                continue
+            c_sld = root_cand.find(f"{{{P_NS}}}cSld")
+            bg_el = c_sld.find(f"{{{P_NS}}}bg") if c_sld is not None else None
+            if bg_el is not None:
+                bg_lums = _extract_container_lums(bg_el, theme_colors)
+                if bg_lums:
+                    return (sum(bg_lums) / len(bg_lums)) < 0.35
+                if cand_part and zmap:
+                    bg_blip = bg_el.find(f".//{{{A_NS}}}blip")
+                    if bg_blip is not None:
+                        rid = bg_blip.get(f"{{{R_NS}}}embed", "")
+                        rels_p = _rels_path(cand_part)
+                        if rid and rels_p in zmap:
+                            for rel in ET.fromstring(zmap[rels_p]):
+                                if rel.get("Id") == rid:
+                                    blob = zmap.get(_resolve_rel(cand_part, rel.get("Target", "")))
+                                    if blob:
+                                        try:
+                                            with Image.open(io.BytesIO(blob)) as im:
+                                                pxs = list(im.convert("RGB").resize((24, 24), Image.Resampling.BILINEAR).getdata())
+                                                ml = sum((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0 for r, g, b in pxs) / max(1, len(pxs))
+                                                return ml < 0.45
+                                        except Exception:
+                                            pass
+
+    # 5. Text run brightness (only when background across slide/layout/master could not be resolved)
     run_lums: list[float] = []
     for rpr in sl_root.findall(f".//{{{A_NS}}}rPr"):
         sf = rpr.find(f"{{{A_NS}}}solidFill")
         if sf is not None:
+            if theme_colors:
+                res = _resolve_color_el(sf, theme_colors)
+                if res is not None:
+                    lum = _hex_luminance(res[0])
+                    if lum is not None:
+                        run_lums.append(lum)
+                        continue
             clr = sf.find(f"{{{A_NS}}}srgbClr")
             if clr is not None:
                 lum = _hex_luminance(clr.get("val", ""))
@@ -1483,15 +2068,1002 @@ def _detect_slide_dark_stage(
         if dark_n > len(run_lums) * 0.5:
             return False
 
-    return font_profile.get("display_ea") in ("优设标题黑", "Noto Serif SC", "Source Han Serif SC Heavy")
+    return False
+
+
+def _slide_needs_orphaned_dark_stage_restore(
+    sl_root: ET._Element,
+    layout_root: Optional[ET._Element],
+    master_root: Optional[ET._Element],
+    theme_colors: Optional[dict[str, str]],
+    slide_size_pt: tuple[float, float],
+) -> bool:
+    """Detect dark donor slides whose inherited background vanished against a light master `bg1`."""
+    slide_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+    if _has_full_canvas_pic(sl_root, slide_area) or _has_full_canvas_pic(layout_root, slide_area):
+        return False
+    for rc in (sl_root, layout_root):
+        if rc is None:
+            continue
+        c_sld = rc.find(f"{{{P_NS}}}cSld")
+        if c_sld is not None and c_sld.find(f"{{{P_NS}}}bg") is not None:
+            return False
+    if master_root is not None:
+        m_csld = master_root.find(f"{{{P_NS}}}cSld")
+        m_bg = m_csld.find(f"{{{P_NS}}}bg") if m_csld is not None else None
+        if m_bg is not None:
+            m_lums = _extract_container_lums(m_bg, theme_colors)
+            if m_lums and (sum(m_lums) / len(m_lums)) < 0.55:
+                return False
+
+    sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return False
+    unfilled_lums: list[float] = []
+    for sp_el in sp_tree.findall(f".//{{{P_NS}}}sp"):
+        if _shape_has_opaque_fill(sp_el):
+            continue
+        for rpr in sp_el.findall(f".//{{{A_NS}}}rPr"):
+            sf = rpr.find(f"{{{A_NS}}}solidFill")
+            if sf is None:
+                continue
+            if theme_colors:
+                res = _resolve_color_el(sf, theme_colors)
+                if res is not None:
+                    lum = _hex_luminance(res[0])
+                    if lum is not None:
+                        unfilled_lums.append(lum)
+                        continue
+            clr = sf.find(f"{{{A_NS}}}srgbClr")
+            if clr is not None:
+                lum = _hex_luminance(clr.get("val", ""))
+                if lum is not None:
+                    unfilled_lums.append(lum)
+    if len(unfilled_lums) < 2:
+        return False
+    bright_cnt = sum(1 for lum in unfilled_lums if lum >= 0.72)
+    return bright_cnt >= len(unfilled_lums) * 0.55
+
+
+def _is_light_mask_fill(
+    sp_el: ET._Element,
+    theme_colors: dict[str, str],
+) -> tuple[bool, bool]:
+    """Return `(is_light_mask, is_opaque_white_solid)` for an empty `<p:sp>`."""
+    sp_pr = sp_el.find(f"{{{P_NS}}}spPr")
+    if sp_pr is None:
+        return (False, False)
+
+    sf = sp_pr.find(f"{{{A_NS}}}solidFill")
+    if sf is not None:
+        sc = sf.find(f"{{{A_NS}}}schemeClr")
+        if sc is not None:
+            val_low = (sc.get("val") or "").strip().lower()
+            al_el = sc.find(f"{{{A_NS}}}alpha")
+            raw_al = int(al_el.get("val", "100000")) if al_el is not None and (al_el.get("val") or "").isdigit() else 100000
+            resolved = _resolve_color_el(sf, theme_colors) if theme_colors else None
+            if resolved is not None:
+                lum = _hex_luminance(resolved[0])
+                chroma = _hex_chroma(resolved[0])
+                eff_al = resolved[1]
+                is_light = bool(val_low in ("bg1", "lt1", "lt2", "tx2") and lum is not None and lum >= 0.72 and eff_al > 0.05)
+                is_white = bool(val_low in ("bg1", "lt1", "lt2") and lum is not None and lum >= 0.88 and chroma <= 0.12 and eff_al >= 0.50)
+                return (is_light, is_white)
+            is_light = val_low in ("bg1", "lt1", "tx2") and raw_al > 5000
+            is_white = val_low in ("bg1", "lt1") and raw_al >= 50000
+            return (is_light, is_white)
+
+        sr = sf.find(f"{{{A_NS}}}srgbClr")
+        if sr is not None:
+            resolved = _resolve_color_el(sf, theme_colors)
+            if resolved is not None:
+                lum = _hex_luminance(resolved[0])
+                chroma = _hex_chroma(resolved[0])
+                eff_al = resolved[1]
+                is_light = bool(lum is not None and lum >= 0.72 and eff_al > 0.05)
+                is_white = bool(lum is not None and lum >= 0.88 and chroma <= 0.12 and eff_al >= 0.50)
+                return (is_light, is_white)
+        return (False, False)
+
+    gf = sp_pr.find(f"{{{A_NS}}}gradFill")
+    if gf is not None:
+        stops: list[tuple[float, float, float, str]] = []
+        for gs in gf.findall(f"./{{{A_NS}}}gsLst/{{{A_NS}}}gs"):
+            sc = gs.find(f"{{{A_NS}}}schemeClr")
+            s_key = (sc.get("val") or "").strip().lower() if sc is not None else ""
+            res = _resolve_color_el(gs, theme_colors)
+            if res is not None:
+                lum = _hex_luminance(res[0])
+                if lum is not None:
+                    stops.append((lum, _hex_chroma(res[0]), res[1], s_key))
+            elif s_key in ("bg1", "lt1"):
+                al_el = sc.find(f"{{{A_NS}}}alpha")
+                raw_al = (int(al_el.get("val", "100000")) / 100000.0) if al_el is not None and (al_el.get("val") or "").isdigit() else 1.0
+                stops.append((1.0, 0.0, raw_al, s_key))
+        vis = [st for st in stops if st[2] > 0.05]
+        if vis and any(st[2] >= 0.35 for st in vis):
+            if all((st[0] >= 0.80 and st[1] <= 0.22) or st[3] in ("bg1", "lt1") for st in vis):
+                return (True, False)
+        return (False, False)
+
+    has_explicit_fill = any(
+        sp_pr.find(f"{{{A_NS}}}{ft}") is not None
+        for ft in ("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
+    )
+    if not has_explicit_fill:
+        fill_ref = sp_el.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef")
+        if fill_ref is not None and (fill_ref.get("idx") or "0") != "0":
+            res = _resolve_color_el(fill_ref, theme_colors)
+            if res is not None:
+                lum = _hex_luminance(res[0])
+                if lum is not None and lum >= 0.80 and _hex_chroma(res[0]) <= 0.22 and res[1] > 0.05:
+                    return (True, False)
+    return (False, False)
+
+
+def _collect_dark_mask_shapes(
+    sp_tree: ET._Element,
+    theme_colors: dict[str, str],
+) -> list[ET._Element]:
+    """Identify light-filled `-mask` shapes and orphan white rectangles across `<p:spTree>` and `<p:grpSp>`."""
+    empty_sps: list[tuple[ET._Element, tuple[float, float, float, float], str]] = []
+    dark_text_centers: list[tuple[float, float]] = []
+    frame_boxes: list[tuple[float, float, float, float]] = []
+
+    for ln, el, box in _iter_tree_world(sp_tree):
+        if ln == "graphicFrame":
+            frame_boxes.append(box)
+            continue
+        if ln != "sp" or el.find(f".//{{{P_NS}}}ph") is not None:
+            continue
+        tx_body = el.find(f"{{{P_NS}}}txBody")
+        txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
+        if not txt:
+            c_nv = el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+            nm = (c_nv.get("name") or "").strip() if c_nv is not None else ""
+            empty_sps.append((el, box, nm))
+        else:
+            sp_pr = el.find(f"{{{P_NS}}}spPr")
+            has_own_fill = sp_pr is not None and (
+                sp_pr.find(f"{{{A_NS}}}solidFill") is not None or sp_pr.find(f"{{{A_NS}}}gradFill") is not None
+            )
+            if not has_own_fill:
+                lums = _extract_container_lums(tx_body, theme_colors)
+                if lums and (sum(lums) / len(lums)) < 0.45:
+                    dark_text_centers.append((box[0] + box[2] * 0.5, box[1] + box[3] * 0.5))
+
+    mask_els: list[ET._Element] = []
+    for el, box, nm in empty_sps:
+        is_light_any, is_opaque_white = _is_light_mask_fill(el, theme_colors)
+        if nm.lower().endswith("-mask") and is_light_any:
+            mask_els.append(el)
+            continue
+        if is_opaque_white and box[2] >= 55.0 and box[3] >= 40.0:
+            geom = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}prstGeom")
+            prst = (geom.get("prst") or "rect").strip() if geom is not None else "rect"
+            if prst != "rect":
+                continue
+            bx0, by0, bw, bh = box
+            bx1, by1 = bx0 + bw, by0 + bh
+            has_dark_txt = any(bx0 <= cx <= bx1 and by0 <= cy <= by1 for cx, cy in dark_text_centers)
+            box_area = max(1.0, bw * bh)
+            has_frame = any(
+                max(0.0, min(bx1, fx + fw) - max(bx0, fx)) * max(0.0, min(by1, fy + fh) - max(by0, fy)) >= box_area * 0.30
+                for fx, fy, fw, fh in frame_boxes
+            )
+            if not has_dark_txt and not has_frame:
+                mask_els.append(el)
+
+    return mask_els
+
+
+def _remove_elements_and_prune(
+    root: ET._Element,
+    rels_el: Optional[ET._Element],
+    els: list[ET._Element],
+) -> int:
+    if not els:
+        return 0
+    removed_ids = {
+        v
+        for shape in els
+        for node in shape.iter()
+        for k, v in node.attrib.items()
+        if k.startswith(f"{{{R_NS}}}")
+    }
+    removed_count = 0
+    for el_rm in els:
+        parent = el_rm.getparent()
+        if parent is not None:
+            parent.remove(el_rm)
+            removed_count += 1
+    if removed_count:
+        _prune_dangling_connectors(root)
+    if removed_ids and rels_el is not None:
+        removed_ids.difference_update(
+            v
+            for node in root.iter()
+            for k, v in node.attrib.items()
+            if k.startswith(f"{{{R_NS}}}")
+        )
+        for rel in list(rels_el):
+            if rel.get("Id") in removed_ids:
+                rels_el.remove(rel)
+    return removed_count
+
+
+def _slide_has_native_top_nav(sl_root: ET._Element, sw_pt: float) -> bool:
+    sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return False
+    for ch in sp_tree:
+        if ch.tag.split("}")[-1] != "grpSp":
+            continue
+        xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+        if xf is None:
+            continue
+        off = xf.find(f"{{{A_NS}}}off")
+        ext = xf.find(f"{{{A_NS}}}ext")
+        if off is None or ext is None:
+            continue
+        y = int(off.get("y", "0") or 0) / EMU_PER_PT
+        w = int(ext.get("cx", "0") or 0) / EMU_PER_PT
+        h = int(ext.get("cy", "0") or 0) / EMU_PER_PT
+        if -15.0 <= y <= 24.0 and h <= 68.0 and w >= sw_pt * 0.50:
+            return True
+    return False
+
+
+def _box_overlap_ratio(cover_box: tuple[float, float, float, float], target_box: tuple[float, float, float, float]) -> float:
+    cx, cy, cw, ch = cover_box
+    tx, ty, tw, th = target_box
+    t_area = tw * th
+    if t_area <= 1e-6 or cw <= 0.0 or ch <= 0.0:
+        return 0.0
+    ix = max(0.0, min(cx + cw, tx + tw) - max(cx, tx))
+    iy = max(0.0, min(cy + ch, ty + th) - max(cy, ty))
+    return (ix * iy) / t_area
+
+
+def _is_ghost_calligraphy_blur_png(
+    pic_el: ET._Element,
+    media_part: str,
+    zmap: dict[str, bytes],
+) -> bool:
+    """Return True if `<p:pic>` is a semi-transparent translucent raster PNG glow/calligraphy blur."""
+    if not media_part or not media_part.lower().endswith(".png") or media_part not in zmap:
+        return False
+    blip = pic_el.find(f".//{{{A_NS}}}blip")
+    if blip is None or blip.find(f".//{{{ASVG_NS}}}svgBlip") is not None:
+        return False
+    if pic_el.find(f"{{{P_NS}}}blipFill/{{{A_NS}}}tile") is not None:
+        return False
+    try:
+        with Image.open(io.BytesIO(zmap[media_part])) as im:
+            has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+            if not has_alpha:
+                return False
+            alpha = np.array(im.convert("RGBA"), dtype=np.uint8)[..., 3]
+    except Exception:
+        return False
+    visible_frac = float((alpha > 8).mean())
+    translucent_frac = float(((alpha > 8) & (alpha < 245)).mean())
+    opaque_frac = float((alpha >= 245).mean())
+    return bool(0.02 <= visible_frac <= 0.88 and translucent_frac >= 0.02 and translucent_frac >= opaque_frac * 0.8)
+
+
+def _rpr_effective_lum(
+    rpr: ET._Element,
+    theme_colors: dict[str, str],
+) -> Optional[float]:
+    sf = rpr.find(f"{{{A_NS}}}solidFill")
+    if sf is not None:
+        res = _resolve_color_el(sf, theme_colors)
+        if res is not None:
+            return relative_luminance(res[0])
+        srgb = sf.find(f"{{{A_NS}}}srgbClr")
+        if srgb is not None and srgb.get("val"):
+            return _hex_luminance(srgb.get("val", ""))
+    gf = rpr.find(f"{{{A_NS}}}gradFill")
+    if gf is not None:
+        effs = [c for c in (_resolve_color_el(gs, theme_colors) for gs in gf.findall(f"{{{A_NS}}}gsLst/{{{A_NS}}}gs")) if c is not None]
+        if effs:
+            return max(relative_luminance(h) for h, _ in effs)
+    return None
+
+
+def _lock_rewritten_char_cluster_polarity(
+    cluster_els: list[ET._Element],
+    theme_colors: dict[str, str],
+    light_hex: str,
+) -> int:
+    """Ensure rewritten dark-stage hero char_cluster runs never stay dark (<0.25 luminance)."""
+    safe_light = clamp_hex(light_hex, "FFFFFF")
+    tx1_lum = _hex_luminance(clamp_hex(theme_colors.get("tx1", "000000"), "000000"))
+    tx1_val = tx1_lum if tx1_lum is not None else 0.0
+    locked = 0
+    for sp_el in cluster_els:
+        tx_body = sp_el.find(f"{{{P_NS}}}txBody")
+        if tx_body is None:
+            continue
+        def_rprs = list(tx_body.findall(f".//{{{A_NS}}}pPr/{{{A_NS}}}defRPr"))
+        run_rprs = list(tx_body.findall(f".//{{{A_NS}}}r/{{{A_NS}}}rPr"))
+        def_lums = [l for l in (_rpr_effective_lum(d, theme_colors) for d in def_rprs) if l is not None]
+        fallback_lum = def_lums[0] if def_lums else tx1_val
+        targets = run_rprs if run_rprs else def_rprs
+        for rpr in targets:
+            lum = _rpr_effective_lum(rpr, theme_colors)
+            eff_lum = lum if lum is not None else fallback_lum
+            if eff_lum < 0.25:
+                sf_new = ET.Element(f"{{{A_NS}}}solidFill")
+                ET.SubElement(sf_new, f"{{{A_NS}}}srgbClr", val=safe_light)
+                _insert_fill_into_rpr(rpr, sf_new)
+                locked += 1
+    return locked
+
+
+def _collect_ghost_blur_cluster_pics(
+    rewritten_clusters: list[list[tuple[str, ET._Element, tuple[float, float, float, float], int]]],
+    pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]],
+    pic_world_indices: list[int],
+    pic_specs: dict[int, Any],
+    hide_pic_ids: set[int],
+    already_removed_ids: set[int],
+    r_map: dict[str, str],
+    zmap: dict[str, bytes],
+    slide_area: float,
+) -> list[ET._Element]:
+    """Identify decorative semi-transparent PNG brush blurs behind rewritten hero char_clusters."""
+    ghost_els: list[ET._Element] = []
+    chosen_ids: set[int] = set(already_removed_ids)
+    for cluster_items in rewritten_clusters:
+        if len(cluster_items) < 2:
+            continue
+        c_min_widx = min(w_idx for _, _, _, w_idx in cluster_items)
+        c_boxes = [box for _, _, box, _ in cluster_items]
+        ux0 = min(b[0] for b in c_boxes)
+        uy0 = min(b[1] for b in c_boxes)
+        ux1 = max(b[0] + b[2] for b in c_boxes)
+        uy1 = max(b[1] + b[3] for b in c_boxes)
+        union_box = (ux0, uy0, max(1.0, ux1 - ux0), max(1.0, uy1 - uy0))
+
+        for pi, ((pic_el, p_box), p_widx) in enumerate(zip(pic_items, pic_world_indices)):
+            if pi in hide_pic_ids or pi in pic_specs or id(pic_el) in chosen_ids:
+                continue
+            if p_widx >= c_min_widx:
+                continue
+            if (p_box[2] * p_box[3]) >= 0.70 * slide_area:
+                continue
+            ov_union = _box_overlap_ratio(p_box, union_box)
+            max_char_ov = max(_box_overlap_ratio(p_box, cb) for cb in c_boxes)
+            if ov_union < 0.40 and max_char_ov < 0.50:
+                continue
+            blip = pic_el.find(f".//{{{A_NS}}}blip")
+            rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
+            media_part = r_map.get(rid, "")
+            if _is_ghost_calligraphy_blur_png(pic_el, media_part, zmap):
+                ghost_els.append(pic_el)
+                chosen_ids.add(id(pic_el))
+    return ghost_els
+
+
+def _next_sp_tree_shape_id(sp_tree: ET._Element) -> int:
+    """Return the next unused numeric cNvPr id within a slide spTree."""
+    return (
+        max(
+            (int(c.get("id", "0")) for c in sp_tree.findall(f".//{{{P_NS}}}cNvPr") if (c.get("id") or "").isdigit()),
+            default=100,
+        )
+        + 1
+    )
+
+
+def _prune_orphan_rels(root: ET._Element, rels_el: Optional[ET._Element], candidate_rids: list[str]) -> None:
+    """Remove candidate relationship IDs from `rels_el` once no node in `root` references them."""
+    if not candidate_rids or rels_el is None:
+        return
+    still_used = {
+        v
+        for node in root.iter()
+        for k, v in node.attrib.items()
+        if k.startswith(f"{{{R_NS}}}")
+    }
+    to_drop = set(candidate_rids) - still_used
+    if not to_drop:
+        return
+    for rel in list(rels_el):
+        if rel.get("Id") in to_drop:
+            rels_el.remove(rel)
+
+
+def _bg_blip_is_domain_scene(
+    root_el: Optional[ET._Element],
+    owner_part: Optional[str],
+    zmap: dict[str, bytes],
+) -> tuple[bool, Optional[str]]:
+    """Return (is_domain_scene_bg, media_part) for a slide/layout `<p:bg><p:bgPr><a:blipFill>`."""
+    if root_el is None or not owner_part:
+        return (False, None)
+    bg_pr = root_el.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg/{{{P_NS}}}bgPr")
+    if bg_pr is None:
+        return (False, None)
+    blip = bg_pr.find(f"{{{A_NS}}}blipFill/{{{A_NS}}}blip")
+    if blip is None:
+        return (False, None)
+    rid = blip.get(f"{{{R_NS}}}embed") or ""
+    if not rid:
+        return (False, None)
+    rels_p = _rels_path(owner_part)
+    if rels_p not in zmap:
+        return (False, None)
+    rels_root = ET.fromstring(zmap[rels_p])
+    media_part: Optional[str] = None
+    for rel in rels_root:
+        if rel.get("Id") == rid and rel.get("TargetMode") != "External":
+            media_part = _resolve_rel(owner_part, rel.get("Target", ""))
+            break
+    if not media_part or media_part not in zmap:
+        return (False, None)
+    sem = _analyze_media_semantics(zmap[media_part])
+    is_domain = bool(sem.get("is_photographic") and sem.get("is_high_edge_variance"))
+    return (is_domain, media_part)
+
+
+def _apply_stage_gradient_bg(
+    sl_root: ET._Element,
+    palette: Palette,
+    *,
+    solid_hex: Optional[str] = None,
+    gradient_pair: Optional[tuple[str, str]] = None,
+) -> list[str]:
+    """Replace `<p:bg>` cleanly with a native palette stage `<a:gradFill>` (or solid fill) and return old rIds."""
+    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
+    if c_sld is None:
+        return []
+    old_rids: list[str] = []
+    for old_bg in list(c_sld.findall(f"{{{P_NS}}}bg")):
+        for node in old_bg.iter():
+            for ak, av in node.attrib.items():
+                if ak.startswith(f"{{{R_NS}}}") and av:
+                    old_rids.append(av)
+        c_sld.remove(old_bg)
+
+    new_bg = ET.Element(f"{{{P_NS}}}bg")
+    bg_pr = ET.SubElement(new_bg, f"{{{P_NS}}}bgPr")
+    if solid_hex:
+        sf = ET.SubElement(bg_pr, f"{{{A_NS}}}solidFill")
+        ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=clamp_hex(solid_hex, palette.stage_bg))
+    else:
+        c0, c1 = gradient_pair if gradient_pair else (palette.stage_bg, palette.stage_bg_alt)
+        gf = ET.SubElement(bg_pr, f"{{{A_NS}}}gradFill", rotWithShape="1")
+        gs_lst = ET.SubElement(gf, f"{{{A_NS}}}gsLst")
+        gs0 = ET.SubElement(gs_lst, f"{{{A_NS}}}gs", pos="0")
+        ET.SubElement(gs0, f"{{{A_NS}}}srgbClr", val=clamp_hex(c0, palette.stage_bg))
+        gs1 = ET.SubElement(gs_lst, f"{{{A_NS}}}gs", pos="100000")
+        ET.SubElement(gs1, f"{{{A_NS}}}srgbClr", val=clamp_hex(c1, palette.stage_bg_alt))
+        ET.SubElement(gf, f"{{{A_NS}}}lin", ang="2700000", scaled="1")
+    ET.SubElement(bg_pr, f"{{{A_NS}}}effectLst")
+    c_sld.insert(0, new_bg)
+    return old_rids
+
+
+def _shape_has_opaque_fill(sp_el: ET._Element) -> bool:
+    """Return True if shape spPr defines a visibly opaque solid/gradient fill."""
+    sp_pr = sp_el.find(f"{{{P_NS}}}spPr")
+    if sp_pr is None or sp_pr.find(f"{{{A_NS}}}noFill") is not None:
+        return False
+    sf = sp_pr.find(f"{{{A_NS}}}solidFill")
+    if sf is not None:
+        for clr in list(sf):
+            a_el = clr.find(f"{{{A_NS}}}alpha")
+            if a_el is not None and (a_el.get("val") or "").isdigit():
+                if int(a_el.get("val") or "100000") < 45000:
+                    return False
+        return True
+    gf = sp_pr.find(f"{{{A_NS}}}gradFill")
+    if gf is not None:
+        for gs in gf.findall(f".//{{{A_NS}}}gs"):
+            for clr in list(gs):
+                a_el = clr.find(f"{{{A_NS}}}alpha")
+                if a_el is None or not (a_el.get("val") or "").isdigit() or int(a_el.get("val") or "100000") >= 45000:
+                    return True
+        return False
+    return False
+
+
+def _inject_native_diagram_entry(
+    sp_tree: ET._Element,
+    nd_entry: dict[str, Any],
+    palette: Palette,
+    callout_font: str,
+    next_sp_id: int,
+    *,
+    slide_root: Optional[ET._Element] = None,
+    design_world: Optional[str] = None,
+) -> tuple[int, int]:
+    """Inject an editable native OOXML diagram block onto `sp_tree` and return `(added_shapes, next_id)`."""
+    kind = str(nd_entry.get("kind") or "native_arch_layers").strip()
+    raw_box = nd_entry.get("box_pt") or nd_entry.get("box") or [54.0, 120.0, 852.0, 340.0]
+    if isinstance(raw_box, (list, tuple)) and len(raw_box) >= 4:
+        x_in, y_in, w_in, h_in = (max(0.25, float(raw_box[i]) / 72.0) if i >= 2 else float(raw_box[i]) / 72.0 for i in range(4))
+    else:
+        x_in, y_in, w_in, h_in = 0.75, 1.65, 11.8, 4.72
+    diag_spec = dict(nd_entry.get("spec") or {})
+    if "title" in nd_entry and "title" not in diag_spec:
+        diag_spec["title"] = nd_entry["title"]
+    eff_world = diag_spec.get("design_world") or nd_entry.get("design_world") or design_world
+
+    eff_slide_root = slide_root if slide_root is not None else sp_tree.getparent().getparent() if sp_tree.getparent() is not None else None
+    if eff_slide_root is None:
+        eff_slide_root = ET.Element(f"{{{P_NS}}}sld")
+        cs_tmp = ET.SubElement(eff_slide_root, f"{{{P_NS}}}cSld")
+        cs_tmp.append(sp_tree)
+
+    # Prefer shared M2 component engine when present, inspecting signature safely
+    try:
+        from ..components import native_diagrams as _m2_nd  # type: ignore
+
+        fn = getattr(_m2_nd, "inject_native_diagram_into_slide", None)
+        if callable(fn):
+            sig = inspect.signature(fn)
+            kw: dict[str, Any] = {}
+            cand_args = {
+                "slide_root": eff_slide_root,
+                "sp_tree": sp_tree,
+                "kind": kind,
+                "box_pt": (x_in * 72.0, y_in * 72.0, w_in * 72.0, h_in * 72.0),
+                "box_in": (x_in, y_in, w_in, h_in),
+                "spec": diag_spec,
+                "palette": palette,
+                "design_world": eff_world,
+                "font_family": callout_font,
+                "start_id": next_sp_id,
+                "next_id": next_sp_id,
+                "next_id_start": next_sp_id,
+            }
+            for pname in sig.parameters:
+                if pname in cand_args:
+                    kw[pname] = cand_args[pname]
+            before_n = len(sp_tree)
+            res = fn(**kw)
+            new_els = list(sp_tree)[before_n:]
+            added = len(new_els)
+            kind_pfx = {
+                "native_arch_layers": "nd_arch_",
+                "native_process_flow": "nd_flow_",
+                "native_kpi_bento": "nd_kpi_",
+                "native_versus_matrix": "nd_vs_",
+            }.get(kind, "nd_")
+            for n_el in new_els:
+                for cnv in n_el.findall(f".//{{{P_NS}}}cNvPr"):
+                    cur_nm = (cnv.get("name") or "").strip()
+                    if cur_nm and not cur_nm.startswith(("nd_", "openppt_")):
+                        cnv.set("name", f"{kind_pfx}{cur_nm}")
+            if isinstance(res, int) and res >= next_sp_id and added > 0:
+                return (added, res)
+            if added > 0:
+                return (added, _next_sp_tree_shape_id(sp_tree))
+    except ImportError:
+        pass
+    except Exception:
+        # Fall through cleanly to deterministic native OOXML fallback
+        pass
+
+    cur_id = next_sp_id
+    added_shapes = 0
+    is_dark = palette.is_dark_stage
+    card_fill = palette.stage_bg_alt if is_dark else palette.card_bg
+    alt_fill = palette.card_bg if is_dark else palette.stage_bg_alt
+    border_hex = palette.card_border
+    text_on_card = harmonious_text_color_on(card_fill, palette, min_ratio=4.5)
+    sub_ink = palette.text_muted if wcag_contrast(palette.text_muted, card_fill) >= 4.0 else text_on_card
+    series_cycle = list(palette.chart_series) or [palette.accent, palette.primary, palette.highlight]
+
+    def _clean(v: Any, fallback: str = "") -> str:
+        s = _strip_middle_dots(str(v if v is not None else fallback)).strip()
+        return s
+
+    if kind == "native_process_flow":
+        raw_steps = list(diag_spec.get("steps") or diag_spec.get("stages") or diag_spec.get("items") or [])
+        if not raw_steps:
+            raw_steps = [
+                {"title": "Stage 1", "detail": "Input acquisition"},
+                {"title": "Stage 2", "detail": "Core processing"},
+                {"title": "Stage 3", "detail": "Verified output"},
+            ]
+        n = max(1, min(6, len(raw_steps)))
+        gap_in = min(0.28, w_in * 0.04) if n > 1 else 0.0
+        cw = (w_in - gap_in * (n - 1)) / n
+        prev_right: Optional[tuple[float, float]] = None
+        for idx, item in enumerate(raw_steps[:n]):
+            if isinstance(item, dict):
+                ttl = _clean(item.get("title") or item.get("step") or item.get("label") or f"Step {idx + 1}")
+                det = _clean(item.get("detail") or item.get("subtitle") or item.get("desc") or "")
+            else:
+                ttl = _clean(item)
+                det = ""
+            cx = x_in + idx * (cw + gap_in)
+            acc = series_cycle[idx % len(series_cycle)]
+            sp = make_shape_sp(
+                cur_id,
+                f"nd_flow_card_{idx + 1}",
+                cx,
+                y_in,
+                cw,
+                h_in,
+                prst="roundRect",
+                corner_radius_in=0.10,
+                solid_hex=card_fill,
+                border_hex=border_hex,
+                border_pt=1.0,
+            )
+            cur_id += 1
+            badge_h = min(0.38, h_in * 0.24)
+            badge = make_shape_sp(
+                cur_id,
+                f"nd_flow_pill_{idx + 1}",
+                cx + 0.10,
+                y_in + 0.10,
+                max(0.42, cw - 0.20),
+                badge_h,
+                prst="roundRect",
+                corner_radius_in=0.14,
+                solid_hex=acc,
+            )
+            cur_id += 1
+            badge_fg = harmonious_text_color_on(acc, palette, min_ratio=4.5)
+            attach_text_body(
+                badge,
+                [f"0{idx + 1}  {ttl}" if ttl else f"0{idx + 1}"],
+                font_family=callout_font,
+                font_pt=11.0,
+                min_font_pt=8.0,
+                bold=True,
+                color_hex=badge_fg,
+                align="l",
+                anchor="ctr",
+                box_in=(max(0.35, cw - 0.24), badge_h),
+                space_after_pt=0.0,
+            )
+            body_lines = [det] if det else [ttl]
+            attach_text_body(
+                sp,
+                body_lines,
+                font_family=callout_font,
+                font_pt=11.5,
+                min_font_pt=8.0,
+                bold=False,
+                color_hex=text_on_card,
+                align="l",
+                anchor="t",
+                t_ins_in=badge_h + 0.20,
+                box_in=(cw, h_in),
+                space_after_pt=3.0,
+            )
+            sp_tree.append(sp)
+            sp_tree.append(badge)
+            added_shapes += 2
+            if prev_right is not None and gap_in >= 0.08:
+                ax, ay = prev_right
+                cxn = make_connector_cxn(
+                    cur_id,
+                    f"nd_flow_arrow_{idx}",
+                    ax + 0.02,
+                    ay,
+                    max(0.06, gap_in - 0.04),
+                    0.0,
+                    color_hex=palette.accent,
+                    width_pt=1.75,
+                    arrow_end=True,
+                )
+                cur_id += 1
+                sp_tree.append(cxn)
+                added_shapes += 1
+            prev_right = (cx + cw, y_in + h_in * 0.5)
+        return (added_shapes, cur_id)
+
+    if kind == "native_kpi_bento":
+        raw_cards = list(diag_spec.get("cards") or diag_spec.get("metrics") or diag_spec.get("items") or [])
+        if not raw_cards:
+            raw_cards = [
+                {"value": "99.4%", "label": "Primary Metric"},
+                {"value": "3.2x", "label": "Throughput Gain"},
+            ]
+        n = max(1, min(6, len(raw_cards)))
+        cols = n if n <= 3 else (2 if n == 4 else 3)
+        rows = (n + cols - 1) // cols
+        g_x = min(0.20, w_in * 0.03) if cols > 1 else 0.0
+        g_y = min(0.20, h_in * 0.05) if rows > 1 else 0.0
+        cw = (w_in - g_x * (cols - 1)) / cols
+        ch = (h_in - g_y * (rows - 1)) / rows
+        for idx, item in enumerate(raw_cards[:n]):
+            r_i = idx // cols
+            c_i = idx % cols
+            cx = x_in + c_i * (cw + g_x)
+            cy = y_in + r_i * (ch + g_y)
+            acc = series_cycle[idx % len(series_cycle)]
+            if isinstance(item, dict):
+                val_s = _clean(item.get("value") or item.get("metric") or item.get("kpi") or "--")
+                lbl_s = _clean(item.get("label") or item.get("title") or item.get("name") or "")
+                det_s = _clean(item.get("detail") or item.get("delta") or "")
+            else:
+                val_s = _clean(item)
+                lbl_s = ""
+                det_s = ""
+            card = make_shape_sp(
+                cur_id,
+                f"nd_kpi_card_{idx + 1}",
+                cx,
+                cy,
+                cw,
+                ch,
+                prst="roundRect",
+                corner_radius_in=0.10,
+                solid_hex=card_fill,
+                border_hex=border_hex,
+                border_pt=1.0,
+            )
+            cur_id += 1
+            strip = make_shape_sp(
+                cur_id,
+                f"nd_kpi_bar_{idx + 1}",
+                cx,
+                cy,
+                cw,
+                0.08,
+                prst="rect",
+                solid_hex=acc,
+            )
+            cur_id += 1
+            val_ink = acc if wcag_contrast(acc, card_fill) >= 4.0 else text_on_card
+            attach_text_body(
+                card,
+                [p for p in (val_s, lbl_s, det_s) if p],
+                font_family=callout_font,
+                font_pt=min(20.0, max(12.0, ch * 9.0)),
+                min_font_pt=8.5,
+                bold=True,
+                color_hex=val_ink if not lbl_s else text_on_card,
+                align="l",
+                anchor="ctr",
+                t_ins_in=0.16,
+                box_in=(cw, ch),
+                space_after_pt=3.0,
+            )
+            sp_tree.append(card)
+            sp_tree.append(strip)
+            added_shapes += 2
+        return (added_shapes, cur_id)
+
+    if kind == "native_versus_matrix":
+        left_obj = diag_spec.get("left") if isinstance(diag_spec.get("left"), dict) else {}
+        right_obj = diag_spec.get("right") if isinstance(diag_spec.get("right"), dict) else {}
+        cols_list = diag_spec.get("columns") if isinstance(diag_spec.get("columns"), list) else []
+        if not left_obj and len(cols_list) >= 1 and isinstance(cols_list[0], dict):
+            left_obj = cols_list[0]
+        if not right_obj and len(cols_list) >= 2 and isinstance(cols_list[1], dict):
+            right_obj = cols_list[1]
+        if not left_obj and not right_obj and isinstance(diag_spec.get("rows"), list):
+            l_items = [_clean(f"{r.get('criterion', '')}: {r.get('left', '')}") for r in diag_spec["rows"] if isinstance(r, dict)]
+            r_items = [_clean(f"{r.get('criterion', '')}: {r.get('right', '')}") for r in diag_spec["rows"] if isinstance(r, dict)]
+            left_obj = {"title": _clean(diag_spec.get("left_title") or "Baseline"), "items": l_items}
+            right_obj = {"title": _clean(diag_spec.get("right_title") or "Proposed"), "items": r_items}
+        gap_in = min(0.32, w_in * 0.06)
+        panel_w = (w_in - gap_in) * 0.5
+        hdr_h = min(0.48, h_in * 0.18)
+        for p_idx, (obj, p_acc) in enumerate(((left_obj, palette.primary), (right_obj, palette.accent))):
+            px = x_in + p_idx * (panel_w + gap_in)
+            panel = make_shape_sp(
+                cur_id,
+                f"nd_vs_panel_{p_idx + 1}",
+                px,
+                y_in,
+                panel_w,
+                h_in,
+                prst="roundRect",
+                corner_radius_in=0.10,
+                solid_hex=card_fill if p_idx == 0 else alt_fill,
+                border_hex=border_hex,
+                border_pt=1.0,
+            )
+            cur_id += 1
+            hdr = make_shape_sp(
+                cur_id,
+                f"nd_vs_hdr_{p_idx + 1}",
+                px,
+                y_in,
+                panel_w,
+                hdr_h,
+                prst="rect",
+                solid_hex=p_acc,
+            )
+            cur_id += 1
+            hdr_fg = harmonious_text_color_on(p_acc, palette, min_ratio=4.5)
+            p_title = _clean(obj.get("title") or obj.get("name") or ("Option A" if p_idx == 0 else "Option B"))
+            attach_text_body(
+                hdr,
+                [p_title],
+                font_family=callout_font,
+                font_pt=12.5,
+                min_font_pt=8.5,
+                bold=True,
+                color_hex=hdr_fg,
+                align="ctr",
+                anchor="ctr",
+                box_in=(panel_w, hdr_h),
+                space_after_pt=0.0,
+            )
+            pts = [_clean(x) for x in (obj.get("items") or obj.get("points") or [obj.get("summary") or ""]) if _clean(x)]
+            if pts:
+                p_ink = harmonious_text_color_on(card_fill if p_idx == 0 else alt_fill, palette, min_ratio=4.5)
+                attach_text_body(
+                    panel,
+                    pts[:6],
+                    font_family=callout_font,
+                    font_pt=11.0,
+                    min_font_pt=8.0,
+                    color_hex=p_ink,
+                    align="l",
+                    anchor="t",
+                    t_ins_in=hdr_h + 0.16,
+                    box_in=(panel_w, h_in),
+                    space_after_pt=4.0,
+                )
+            sp_tree.append(panel)
+            sp_tree.append(hdr)
+            added_shapes += 2
+        vs_s = min(0.42, gap_in + 0.14)
+        vs_pill = make_shape_sp(
+            cur_id,
+            "nd_vs_badge",
+            x_in + panel_w + (gap_in - vs_s) * 0.5,
+            y_in + h_in * 0.5 - vs_s * 0.5,
+            vs_s,
+            vs_s,
+            prst="ellipse",
+            solid_hex=palette.highlight,
+        )
+        cur_id += 1
+        attach_text_body(
+            vs_pill,
+            ["VS"],
+            font_family=callout_font,
+            font_pt=9.5,
+            min_font_pt=7.0,
+            bold=True,
+            color_hex=harmonious_text_color_on(palette.highlight, palette, min_ratio=4.5),
+            align="ctr",
+            anchor="ctr",
+            box_in=(vs_s, vs_s),
+            space_after_pt=0.0,
+        )
+        sp_tree.append(vs_pill)
+        added_shapes += 1
+        return (added_shapes, cur_id)
+
+    # Default: native_arch_layers (stacked horizontal layers with connectors)
+    raw_layers = list(diag_spec.get("layers") or diag_spec.get("items") or diag_spec.get("rows") or [])
+    if not raw_layers:
+        raw_layers = [
+            {"title": "Experience & Presentation Layer", "subtitle": "User workflows and live telemetry"},
+            {"title": "Orchestration & Inference Engine", "subtitle": "Domain routing and verification"},
+            {"title": "Foundation & Data Infrastructure", "subtitle": "Unified schema and persistent storage"},
+        ]
+    n = max(1, min(6, len(raw_layers)))
+    gap_y = min(0.18, h_in * 0.05) if n > 1 else 0.0
+    lh = (h_in - gap_y * (n - 1)) / n
+    badge_w = min(2.35, max(1.2, w_in * 0.26))
+    for idx, item in enumerate(raw_layers[:n]):
+        if isinstance(item, dict):
+            ttl = _clean(item.get("title") or item.get("name") or item.get("label") or f"Layer {idx + 1}")
+            nodes_joined = "  |  ".join(_clean(x) for x in (item.get("nodes") or item.get("items") or []) if _clean(x))
+            sub = _clean(item.get("subtitle") or item.get("detail") or nodes_joined)
+        else:
+            ttl = _clean(item)
+            sub = ""
+        ly = y_in + idx * (lh + gap_y)
+        acc = series_cycle[idx % len(series_cycle)]
+        band = make_shape_sp(
+            cur_id,
+            f"nd_arch_band_{idx + 1}",
+            x_in,
+            ly,
+            w_in,
+            lh,
+            prst="roundRect",
+            corner_radius_in=0.08,
+            solid_hex=card_fill if idx % 2 == 0 else alt_fill,
+            border_hex=border_hex,
+            border_pt=1.0,
+        )
+        cur_id += 1
+        tag = make_shape_sp(
+            cur_id,
+            f"nd_arch_tag_{idx + 1}",
+            x_in + 0.08,
+            ly + 0.08,
+            badge_w,
+            max(0.24, lh - 0.16),
+            prst="roundRect",
+            corner_radius_in=0.08,
+            solid_hex=acc,
+        )
+        cur_id += 1
+        attach_text_body(
+            tag,
+            [ttl],
+            font_family=callout_font,
+            font_pt=11.0,
+            min_font_pt=8.0,
+            bold=True,
+            color_hex=harmonious_text_color_on(acc, palette, min_ratio=4.5),
+            align="ctr",
+            anchor="ctr",
+            box_in=(badge_w, max(0.24, lh - 0.16)),
+            space_after_pt=0.0,
+        )
+        band_fill_i = card_fill if idx % 2 == 0 else alt_fill
+        band_ink = harmonious_text_color_on(band_fill_i, palette, min_ratio=4.5)
+        attach_text_body(
+            band,
+            [sub if sub else ttl],
+            font_family=callout_font,
+            font_pt=11.0,
+            min_font_pt=8.0,
+            color_hex=band_ink if sub else sub_ink,
+            align="l",
+            anchor="ctr",
+            l_ins_in=badge_w + 0.22,
+            box_in=(w_in, lh),
+            space_after_pt=0.0,
+        )
+        sp_tree.append(band)
+        sp_tree.append(tag)
+        added_shapes += 2
+        if idx + 1 < n and gap_y >= 0.08:
+            cxn = make_connector_cxn(
+                cur_id,
+                f"nd_arch_arrow_{idx + 1}",
+                x_in + w_in * 0.5,
+                ly + lh + 0.01,
+                0.0,
+                max(0.05, gap_y - 0.02),
+                color_hex=palette.accent,
+                width_pt=1.5,
+                arrow_end=True,
+            )
+            cur_id += 1
+            sp_tree.append(cxn)
+            added_shapes += 1
+    return (added_shapes, cur_id)
 
 
 def rewrite_deck_in_place(
     src_pptx: str | Path,
     rewrite_spec: dict[str, Any] | str | Path,
     out_pptx: str | Path | None = None,
+    *,
+    sanitize_donor_residue: bool | None = None,
 ) -> dict[str, Any]:
     """Faithfully rewrite an assembled deck according to `rewrite_spec.json` and post-audit it."""
+    with tempfile.TemporaryDirectory(prefix="openppt_comp_") as tmp_dir:
+        return _rewrite_deck_in_place_with_tmp(
+            src_pptx,
+            rewrite_spec,
+            out_pptx,
+            Path(tmp_dir),
+            sanitize_donor_residue=sanitize_donor_residue,
+        )
+
+
+def _rewrite_deck_in_place_with_tmp(
+    src_pptx: str | Path,
+    rewrite_spec: dict[str, Any] | str | Path,
+    out_pptx: str | Path | None,
+    comp_tmp_dir: Path,
+    *,
+    sanitize_donor_residue: bool | None = None,
+) -> dict[str, Any]:
     if isinstance(rewrite_spec, (str, Path)):
         spec = json.loads(Path(rewrite_spec).read_text(encoding="utf-8"))
     else:
@@ -1511,8 +3083,43 @@ def rewrite_deck_in_place(
 
     slide_parts, slide_size_pt = _slide_paths_and_size(zmap)
 
-    # Expand sync_groups and detected donor brands from contract when provided
+    # Load contract when provided so validator, sync_groups, and visual audit share context
     contract_hint = spec.get("contract")
+    c_data = None
+    if contract_hint:
+        c_data = (
+            json.loads(Path(contract_hint).read_text(encoding="utf-8"))
+            if isinstance(contract_hint, (str, Path))
+            else contract_hint
+        )
+
+    resolved_style_hint = (
+        spec.get("style")
+        or (c_data.get("resolved_style") if isinstance(c_data, dict) else None)
+    )
+    eff_visual_mode = str(spec.get("mode") or "")
+    if eff_visual_mode not in ("flagship_3d", "scientific"):
+        rs_low = str(resolved_style_hint or "").lower()
+        if any(k in rs_low for k in ("nsfc", "scientific", "academic", "crimson_award", "teal_lab", "warm_academic", "slate_minimal")):
+            eff_visual_mode = "scientific"
+        elif resolved_style_hint or font_profile.get("display_ea") in ("优设标题黑", "Noto Serif SC", "Source Han Serif SC Heavy", "创客贴金刚体", "OPPOSans H"):
+            eff_visual_mode = "flagship_3d"
+        else:
+            eff_visual_mode = "scientific"
+
+    c_for_autofix = c_data if isinstance(c_data, dict) else extract_slot_contract(src_p)
+    use_autofix = bool(spec.get("autofix", True))
+    cleaned_spec, spec_validation = validate_and_autofix_rewrite_spec(
+        c_for_autofix,
+        spec,
+        mode=eff_visual_mode,
+        autofix=use_autofix,
+    )
+    if use_autofix:
+        spec = cleaned_spec
+        font_profile = _coerce_font_profile(spec.get("font_profile"))
+
+    # Expand sync_groups and detected donor brands from contract when provided
     per_slide_specs: dict[int, dict[str, Any]] = {}
     raw_slides = spec.get("slides", {})
     if isinstance(raw_slides, dict):
@@ -1521,14 +3128,6 @@ def rewrite_deck_in_place(
     elif isinstance(raw_slides, list):
         for item in raw_slides:
             per_slide_specs[int(item["slide"])] = copy.deepcopy(item)
-
-    c_data = None
-    if contract_hint:
-        c_data = (
-            json.loads(Path(contract_hint).read_text(encoding="utf-8"))
-            if isinstance(contract_hint, (str, Path))
-            else contract_hint
-        )
 
     sync_map = spec.get("sync_groups", {})
     if sync_map and c_data:
@@ -1543,21 +3142,38 @@ def rewrite_deck_in_place(
                 sl_slots.setdefault(occ["slot_id"], new_val)
 
     merged_extra_forbidden = [str(x) for x in (spec.get("extra_forbidden") or []) if str(x).strip()]
-    if isinstance(c_data, dict):
+    contract_for_brands = c_data if isinstance(c_data, dict) else c_for_autofix
+    raw_kb = spec.get("keep_branding")
+    if raw_kb is None and isinstance(contract_for_brands, dict):
+        raw_kb = contract_for_brands.get("keep_branding")
+    keep_branding = bool(raw_kb)
+    if isinstance(contract_for_brands, dict) and not keep_branding:
         user_written_texts: list[str] = [str(v) for v in (sync_map or {}).values()]
         for sv in per_slide_specs.values():
             for sl_val in (sv.get("slots") or {}).values():
                 if isinstance(sl_val, dict):
-                    user_written_texts.append(str(sl_val.get("text") or ""))
+                    user_written_texts.append(str(sl_val.get("text") or sl_val.get("t") or ""))
                 else:
                     user_written_texts.append(str(sl_val or ""))
         joined_user_texts = "\n".join(user_written_texts)
-        for brand in c_data.get("detected_donor_brands") or []:
+        for brand in contract_for_brands.get("detected_donor_brands") or []:
             b_str = str(brand).strip()
             if not b_str or b_str.startswith("logo:") or len(b_str) < 3:
                 continue
             if b_str not in joined_user_texts and b_str not in merged_extra_forbidden:
                 merged_extra_forbidden.append(b_str)
+
+    contract_slides_by_no = (
+        {int(sl.get("slide", 0)): sl for sl in (c_for_autofix.get("slides") or []) if isinstance(sl, dict)}
+        if isinstance(c_for_autofix, dict)
+        else {}
+    )
+
+    theme_colors = _extract_theme_colors(zmap)
+    active_layouts, active_masters, layout_to_slides, slide_to_layout = _collect_active_layout_and_master_parts(
+        zmap,
+        slide_parts,
+    )
 
     # Track [Content_Types].xml extensions
     ct_root = ET.fromstring(zmap["[Content_Types].xml"])
@@ -1566,69 +3182,283 @@ def rewrite_deck_in_place(
         if el.tag.split("}")[-1] == "Default":
             ct_defaults[(el.get("Extension") or "").lower()] = el.get("ContentType") or ""
 
-    resolved_style_hint = (
-        spec.get("style")
-        or (c_data.get("resolved_style") if isinstance(c_data, dict) else None)
-    )
-    eff_visual_mode = str(spec.get("mode") or "")
-    if eff_visual_mode not in ("flagship_3d", "scientific"):
-        rs_low = str(resolved_style_hint or "").lower()
-        if any(k in rs_low for k in ("nsfc", "scientific", "academic", "crimson_award", "teal_lab")):
-            eff_visual_mode = "scientific"
-        elif resolved_style_hint or font_profile.get("display_ea") in ("优设标题黑", "Noto Serif SC", "Source Han Serif SC Heavy", "创客贴金刚体", "OPPOSans H"):
-            eff_visual_mode = "flagship_3d"
-        else:
-            eff_visual_mode = "scientific"
+    if sanitize_donor_residue is not None:
+        eff_sanitize_donor = bool(sanitize_donor_residue)
+    elif spec.get("sanitize_donor_residue") is not None:
+        eff_sanitize_donor = bool(spec.get("sanitize_donor_residue"))
+    else:
+        eff_sanitize_donor = not keep_branding
+
+    neutralized_donor_media: list[dict[str, Any]] = []
+    neutralized_pics: set[tuple[int, int]] = set()
+    slides_keeping_layout_bg: dict[str, bool] = {}
+    layout_pal_map: dict[str, Palette] = {}
 
     pic_counter = [1]
-    stats = {"slots_updated": 0, "slots_hidden": 0, "charts_updated": 0, "tables_updated": 0, "pics_replaced": 0, "pics_hidden": 0}
+    stats = {
+        "slots_updated": 0,
+        "slots_hidden": 0,
+        "charts_updated": 0,
+        "tables_updated": 0,
+        "pics_replaced": 0,
+        "pics_hidden": 0,
+        "masks_removed": 0,
+        "native_diagrams_inserted": 0,
+    }
     chart_data_errors: list[dict[str, Any]] = []
     fp_coerced = _coerce_font_profile(font_profile)
     callout_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC Medium")
+    spec_for_visual_updates: dict[tuple[int, int], dict[str, Any]] = {}
+
+    layout_to_master: dict[str, str] = {}
+    for lay_p in active_layouts:
+        lrels_p = _rels_path(lay_p)
+        if lrels_p in zmap:
+            for rel in ET.fromstring(zmap[lrels_p]):
+                if rel.get("TargetMode") != "External" and (rel.get("Type") or "").endswith("/slideMaster"):
+                    mtgt = _resolve_rel(lay_p, rel.get("Target", ""))
+                    if mtgt in zmap:
+                        layout_to_master[lay_p] = mtgt
+                    break
+
+    deck_hint_is_dark = False
+    if resolved_style_hint:
+        try:
+            deck_hint_is_dark = get_palette(str(resolved_style_hint), mode=eff_visual_mode).is_dark_stage
+        except Exception:
+            deck_hint_is_dark = False
+
+    slide_dark_map: dict[int, bool] = {}
+    slide_native_nav_map: dict[int, bool] = {}
+    for s_idx, sp_part in enumerate(slide_parts, start=1):
+        sl_root = ET.fromstring(zmap[sp_part])
+        lay_part = slide_to_layout.get(s_idx)
+        lay_root = ET.fromstring(zmap[lay_part]) if lay_part and lay_part in zmap else None
+        mst_part = layout_to_master.get(lay_part) if lay_part else None
+        mst_root = ET.fromstring(zmap[mst_part]) if mst_part and mst_part in zmap else None
+        if (
+            eff_sanitize_donor
+            and deck_hint_is_dark
+            and not bool((per_slide_specs.get(s_idx) or {}).get("keep_bg"))
+            and _slide_needs_orphaned_dark_stage_restore(sl_root, lay_root, mst_root, theme_colors, slide_size_pt)
+        ):
+            restore_pal = _adapt_palette_to_slide_polarity(
+                get_palette(str(resolved_style_hint or "neon_blue"), mode="flagship_3d"),
+                True,
+            )
+            _apply_stage_gradient_bg(sl_root, restore_pal)
+            zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            neutralized_donor_media.append(
+                {
+                    "slide": s_idx,
+                    "kind": "orphaned_dark_slide_bg_restored",
+                    "action": "applied_dark_stage_gradient",
+                }
+            )
+        slide_dark_map[s_idx] = _detect_slide_dark_stage(
+            sl_root,
+            font_profile,
+            slide_size_pt,
+            theme_colors=theme_colors,
+            layout_root=lay_root,
+            master_root=mst_root,
+            zmap=zmap,
+            slide_part=sp_part,
+            layout_part=lay_part,
+            master_part=mst_part,
+        )
+        slide_native_nav_map[s_idx] = _slide_has_native_top_nav(sl_root, slide_size_pt[0])
+
+    # Derive explicit or sync-group chapter tabs when supplied
+    raw_tabs_opt = spec.get("tabs") or spec.get("chapters")
+    derived_tabs: Optional[list[str]] = None
+    if isinstance(raw_tabs_opt, (list, tuple)):
+        clean_opt = [_strip_middle_dots(str(x)).strip()[:8] for x in raw_tabs_opt if str(x).strip()]
+        if clean_opt:
+            derived_tabs = clean_opt[:6]
+    if derived_tabs is None and sync_map and isinstance(c_for_autofix, dict):
+        nav_tab_gids: list[str] = []
+        for sl_c in c_for_autofix.get("slides") or []:
+            for sl_slot in sl_c.get("slots") or []:
+                if sl_slot.get("role_hint") == "nav_tab" and sl_slot.get("sync_group"):
+                    gid = str(sl_slot["sync_group"])
+                    if gid not in nav_tab_gids:
+                        nav_tab_gids.append(gid)
+        if len(nav_tab_gids) >= 3:
+            cand_tabs = [
+                _strip_middle_dots(str(sync_map[gid])).strip()[:8]
+                for gid in nav_tab_gids
+                if gid in sync_map and str(sync_map[gid]).strip()
+            ]
+            if len(cand_tabs) >= 3:
+                derived_tabs = cand_tabs[:6]
+
+    forbidden_check_tokens = [
+        tok.lower()
+        for tok in (list(FORBIDDEN_PATTERNS) + list(merged_extra_forbidden))
+        if str(tok).strip()
+    ]
+
+    for aux_part in active_layouts + active_masters:
+        aux_root = ET.fromstring(zmap[aux_part])
+        aux_tree = aux_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if aux_tree is None:
+            continue
+        aux_changed = False
+
+        # Scrub middle dots across non-placeholder shapes in active layout/master XML parts
+        for sp in aux_tree.findall(f".//{{{P_NS}}}sp"):
+            if sp.find(f".//{{{P_NS}}}ph") is not None:
+                continue
+            for t_el in sp.findall(f".//{{{A_NS}}}t"):
+                if t_el.text and ("\u00b7" in t_el.text or "\u30fb" in t_el.text):
+                    t_el.text = _strip_middle_dots(t_el.text)
+                    aux_changed = True
+
+        # Rewrite/clean layout top-nav tabs when chapters/tabs supplied or donor brands detected
+        nav_info = detect_layout_top_nav(aux_tree, slide_size_pt[0], slide_size_pt[1])
+        if nav_info is not None:
+            has_unharmonized_donor = False
+            for tab_sp, _, _, tab_tx in nav_info["tabs"]:
+                c_nv = tab_sp.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+                is_harm = bool(
+                    c_nv is not None
+                    and (
+                        c_nv.get("descr") == "openppt_harmonized_nav"
+                        or (c_nv.get("name") or "").startswith("openppt_nav_tab_")
+                    )
+                )
+                if is_harm:
+                    continue
+                t_low = tab_tx.lower()
+                if (
+                    any(tok in t_low for tok in forbidden_check_tokens)
+                    or MASTER_WATERMARK_RE.search(tab_tx)
+                    or CORNER_BRAND_RE.search(tab_tx)
+                    or INSTITUTION_RE.search(tab_tx)
+                ):
+                    has_unharmonized_donor = True
+                    break
+            if derived_tabs is not None or has_unharmonized_donor:
+                ref_pnos = layout_to_slides.get(aux_part, [])
+                all_slide_nav = bool(ref_pnos) and all(slide_native_nav_map.get(pno, False) for pno in ref_pnos)
+                eff_tabs = derived_tabs or ["背景", "痛点", "架构", "实测", "规划"]
+                nav_res = harmonize_layout_top_nav_tree(
+                    aux_root,
+                    eff_tabs,
+                    sw_pt=slide_size_pt[0],
+                    sh_pt=slide_size_pt[1],
+                    active_tab_idx=None,
+                    title_font=fp_coerced["display_ea"],
+                    tab_font=fp_coerced["body_bold_ea"],
+                    remove_entire_bar=all_slide_nav,
+                )
+                if nav_res["tabs_rewritten"] > 0 or nav_res["surplus_removed"] > 0:
+                    aux_changed = True
+
+        # Remove explicit forbidden/donor brand non-placeholder shapes in active layouts/masters
+        if scrub_layout_master_donor_chrome(
+            aux_root,
+            sw_pt=slide_size_pt[0],
+            sh_pt=slide_size_pt[1],
+            extra_forbidden=merged_extra_forbidden,
+            aggressive_corner_hf=False,
+        ):
+            aux_changed = True
+
+        # Remove dark-stage light mask rectangles inside active dark slideLayouts (incl. grpSp)
+        aux_rels_p = _rels_path(aux_part)
+        aux_rels = ET.fromstring(zmap[aux_rels_p]) if aux_rels_p in zmap else None
+        if aux_part in active_layouts:
+            ref_pnos = layout_to_slides.get(aux_part, [])
+            lay_is_dark = (
+                (bool(ref_pnos) and all(slide_dark_map.get(pno, False) for pno in ref_pnos))
+                or _detect_slide_dark_stage(
+                    aux_root,
+                    font_profile,
+                    slide_size_pt,
+                    theme_colors=theme_colors,
+                    zmap=zmap,
+                    slide_part=aux_part,
+                )
+            )
+            if lay_is_dark:
+                lay_masks = _collect_dark_mask_shapes(aux_tree, theme_colors)
+                if lay_masks:
+                    stats["masks_removed"] += _remove_elements_and_prune(aux_root, aux_rels, lay_masks)
+                    aux_changed = True
+
+        if aux_changed:
+            zmap[aux_part] = ET.tostring(aux_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            if aux_rels is not None:
+                zmap[aux_rels_p] = ET.tostring(aux_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
-        sl_spec = per_slide_specs.get(s_idx)
-        if not sl_spec:
-            continue
+        sl_spec_raw = per_slide_specs.get(s_idx)
+        sl_spec = sl_spec_raw or {}
         sl_root = ET.fromstring(zmap[sp_part])
         sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is None:
             continue
-        slide_is_dark = _detect_slide_dark_stage(sl_root, font_profile, slide_size_pt)
-        pal_for_slide = get_palette(
-            str(resolved_style_hint or ("neon_blue" if slide_is_dark else "nsfc_navy")),
-            mode="flagship_3d" if slide_is_dark else "scientific",
+        slide_is_dark = slide_dark_map.get(s_idx, False)
+        rels_p = _rels_path(sp_part)
+        sl_rels = ET.fromstring(zmap[rels_p]) if rels_p in zmap else ET.Element(f"{{{REL_NS}}}Relationships")
+
+        pal_for_slide = _adapt_palette_to_slide_polarity(
+            get_palette(
+                str(resolved_style_hint or ("neon_blue" if slide_is_dark else "nsfc_navy")),
+                mode="flagship_3d" if slide_is_dark else "scientific",
+            ),
+            slide_is_dark,
         )
+        lay_part = slide_to_layout.get(s_idx)
+        raw_rep_bg = sl_spec.get("replace_bg", spec.get("replace_bg"))
+        keep_slide_bg = bool(sl_spec.get("keep_bg"))
+        if lay_part:
+            layout_pal_map.setdefault(lay_part, pal_for_slide)
+            if not eff_sanitize_donor or keep_slide_bg or raw_rep_bg not in (None, False):
+                slides_keeping_layout_bg[lay_part] = True
+
+        if not sl_spec_raw and not eff_sanitize_donor:
+            if slide_is_dark:
+                mask_remove_els = _collect_dark_mask_shapes(sp_tree, theme_colors)
+                if mask_remove_els:
+                    stats["masks_removed"] += _remove_elements_and_prune(sl_root, sl_rels, mask_remove_els)
+                    zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                    zmap[rels_p] = ET.tostring(sl_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            continue
+
         max_sp_id = max(
             (int(c.get("id", "0")) for c in sp_tree.findall(f".//{{{P_NS}}}cNvPr") if (c.get("id") or "").isdigit()),
             default=100,
         )
 
-        rels_p = _rels_path(sp_part)
-        sl_rels = ET.fromstring(zmap[rels_p]) if rels_p in zmap else ET.Element(f"{{{REL_NS}}}Relationships")
         r_map = {r.get("Id") or "": _resolve_rel(sp_part, r.get("Target", "")) for r in sl_rels if r.get("TargetMode") != "External"}
 
         sp_items: list[tuple[str, ET._Element]] = []
+        sp_meta: dict[str, tuple[ET._Element, tuple[float, float, float, float], int]] = {}
         pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
+        pic_world_indices: list[int] = []
         chart_items: list[tuple[str, Optional[str]]] = []
         chart_frames: list[ET._Element] = []
         chart_boxes: list[tuple[float, float, float, float]] = []
         table_items: list[ET._Element] = []
+        mask_remove_els = _collect_dark_mask_shapes(sp_tree, theme_colors) if slide_is_dark else []
 
         slot_i = 0
-        for ln, el, box in _iter_tree_world(sp_tree):
+        for world_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
-                if tx_body is None:
-                    continue
-                txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip()
+                txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
                 if not txt:
                     continue
                 sid = f"s{s_idx:02d}_t{slot_i:02d}"
                 sp_items.append((sid, el))
+                sp_meta[sid] = (el, box, world_idx)
                 slot_i += 1
             elif ln == "pic":
                 pic_items.append((el, box))
+                pic_world_indices.append(world_idx)
             elif ln == "graphicFrame":
                 ch_ref = el.find(f".//{{{C_NS}}}chart")
                 if ch_ref is not None:
@@ -1648,10 +3478,12 @@ def rewrite_deck_in_place(
 
         # 1. Hide specified slots/pics cleanly BEFORE slot edits, or collect to remove after
         hide_slot_ids = {str(x) for x in sl_spec.get("hide_slots", [])}
-        to_remove_els: list[ET._Element] = []
+        to_remove_els: list[ET._Element] = list(mask_remove_els)
+        stats["masks_removed"] += len(mask_remove_els)
 
         slot_specs_raw = sl_spec.get("slots", {})
         by_key: dict[str, Any] = {str(k): v for k, v in slot_specs_raw.items()}
+        updated_sids: set[str] = set()
         for idx, (sid, sp_el) in enumerate(sp_items):
             if sid in hide_slot_ids or str(idx) in hide_slot_ids:
                 to_remove_els.append(sp_el)
@@ -1663,25 +3495,83 @@ def rewrite_deck_in_place(
             if sp_val is not None:
                 if apply_slot_spec(sp_el, sp_val, font_profile):
                     stats["slots_updated"] += 1
+                    updated_sids.add(sid)
 
-        # 2. Pictures replace & hide
-        hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])}
+        # 2. Pictures replace, native-diagram displacement, & donor residue neutralization
+        sl_contract = contract_slides_by_no.get(s_idx, {})
+        contract_pics_by_idx: dict[int, dict[str, Any]] = {}
+        for cp in (sl_contract.get("pics") or []) + (sl_contract.get("replaceable_pics") or []):
+            if isinstance(cp, dict) and cp.get("pic_idx") is not None:
+                contract_pics_by_idx[int(cp["pic_idx"])] = cp
+
+        nd_entries = [nd for nd in (sl_spec.get("native_diagrams") or []) if isinstance(nd, dict)]
+        nd_replace_pic_ids: set[int] = set()
+        for nd in nd_entries:
+            for rpi in nd.get("replace_pic_idxs") or []:
+                nd_replace_pic_ids.add(int(rpi))
+                neutralized_pics.add((s_idx, int(rpi)))
+
+        hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])} | nd_replace_pic_ids
+        keep_pics_ids = {int(x) for x in (sl_spec.get("keep_pics") or [])}
         pic_specs = {int(k): v for k, v in sl_spec.get("pics", {}).items()}
+        slide_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+        bg_replaced_on_slide = False
+
         for pi, (pic_el, p_box) in enumerate(pic_items):
             if pi in hide_pic_ids:
                 to_remove_els.append(pic_el)
                 stats["pics_hidden"] += 1
+                if pi in nd_replace_pic_ids:
+                    neutralized_donor_media.append(
+                        {"slide": s_idx, "kind": "native_diagram_displaced_pic", "pic_idx": pi, "action": "removed_shape"}
+                    )
                 continue
             if pi in pic_specs:
                 pv = pic_specs[pi]
                 if isinstance(pv, dict) and pv.get("hide"):
                     to_remove_els.append(pic_el)
                     stats["pics_hidden"] += 1
+                    neutralized_pics.add((s_idx, pi))
                 else:
+                    raw_blend_set = isinstance(pv, dict) and ("blend" in pv or "blend_mode" in pv)
+                    comp_raw = str(pv.get("component") or "").strip() if isinstance(pv, dict) else ""
                     src_img = pv.get("src", "") if isinstance(pv, dict) else str(pv)
                     fit_m = pv.get("fit", "cover") if isinstance(pv, dict) else "cover"
                     kind_m = str((pv.get("kind") or pv.get("asset_kind") or "")).strip().lower() if isinstance(pv, dict) else ""
                     raw_blend = (pv.get("blend") or pv.get("blend_mode") or "auto") if isinstance(pv, dict) else "auto"
+                    if not src_img and comp_raw:
+                        comp_short = comp_raw.split(":", 1)[-1].lower()
+                        bw_pt, bh_pt = float(p_box[2]), float(p_box[3])
+                        slot_ar = (bw_pt / bh_pt) if bh_pt > 1.0 else 1.6
+                        target_w = max(1200, min(2000, int(round(1000 * slot_ar))))
+                        props_val = dict(pv.get("props") or {}) if isinstance(pv.get("props"), dict) else {}
+                        comp_png = comp_tmp_dir / f"s{s_idx:02d}_p{pi:02d}_{comp_short}.png"
+                        render_visual_component(
+                            comp_raw,
+                            props_val,
+                            style=str(resolved_style_hint or ("neon_blue" if slide_is_dark else "nsfc_navy")),
+                            mode="flagship_3d" if slide_is_dark else "scientific",
+                            out_path=comp_png,
+                            size=(target_w, 1000),
+                        )
+                        src_img = str(comp_png)
+                        pv_upd = dict(pv)
+                        pv_upd["src"] = src_img
+                        if comp_short == "ui_dashboard" and not kind_m:
+                            raw_ls = props_val.get("light_surface")
+                            if raw_ls is None or bool(raw_ls):
+                                kind_m = "ui_screenshot"
+                                pv_upd["kind"] = "ui_screenshot"
+                        if "fit" not in pv_upd and abs((target_w / 1000.0) - slot_ar) / max(0.1, slot_ar) > 0.15:
+                            fit_m = "contain"
+                            pv_upd["fit"] = "contain"
+                        if not raw_blend_set:
+                            if kind_m in ("ui_screenshot", "screenshot", "app_ui"):
+                                raw_blend = "ui_device_frame"
+                            else:
+                                raw_blend = "raw"
+                            pv_upd["blend"] = raw_blend
+                        spec_for_visual_updates[(s_idx, pi)] = pv_upd
                     blend_m = (
                         "ui_device_frame"
                         if (raw_blend == "auto" and kind_m in ("ui_screenshot", "screenshot", "app_ui"))
@@ -1709,25 +3599,136 @@ def rewrite_deck_in_place(
                         accent_rgb=acc_rgb,
                     ):
                         stats["pics_replaced"] += 1
+                continue
+
+            if eff_sanitize_donor and pi not in keep_pics_ids:
+                p_info = contract_pics_by_idx.get(pi, {})
+                p_role = str(p_info.get("role") or "")
+                is_donor_cutout = (p_role == "cutout_subject_photo") or bool(p_info.get("is_donor_subject_risk"))
+                is_domain_pic_bg = (p_role == "backdrop_photo") and bool(p_info.get("is_domain_scene_bg"))
+                if not p_info:
+                    p_blip = pic_el.find(f".//{{{A_NS}}}blip")
+                    p_rid = p_blip.get(f"{{{R_NS}}}embed", "") if p_blip is not None else ""
+                    p_media = r_map.get(p_rid, "")
+                    if p_media and p_media in zmap and not p_media.lower().endswith(".svg"):
+                        p_sem = _analyze_media_semantics(zmap[p_media])
+                        p_area = float(p_box[2] * p_box[3])
+                        if p_area >= 0.65 * slide_area:
+                            is_domain_pic_bg = bool(p_sem.get("is_photographic") and p_sem.get("is_high_edge_variance"))
+                        elif (
+                            p_sem.get("alpha_frac", 0.0) >= 0.15
+                            and p_sem.get("is_photographic")
+                            and p_sem.get("core_opacity", 0.0) >= 0.16
+                            and min(p_box[2], p_box[3]) >= 28.0
+                            and p_area >= 900.0
+                        ):
+                            is_donor_cutout = True
+                if is_donor_cutout:
+                    to_remove_els.append(pic_el)
+                    stats["pics_hidden"] += 1
+                    neutralized_pics.add((s_idx, pi))
+                    neutralized_donor_media.append(
+                        {"slide": s_idx, "kind": "cutout_subject_photo", "pic_idx": pi, "action": "removed_shape"}
+                    )
+                elif is_domain_pic_bg and not keep_slide_bg and raw_rep_bg in (None, False):
+                    to_remove_els.append(pic_el)
+                    stats["pics_hidden"] += 1
+                    bg_replaced_on_slide = True
+                    neutralized_donor_media.append(
+                        {"slide": s_idx, "kind": "domain_scene_bg_pic", "pic_idx": pi, "action": "replaced_with_stage_gradient"}
+                    )
+
+        # Slide <p:bg> replacement / domain-scene background neutralization
+        if raw_rep_bg not in (None, False):
+            old_bg_rids: list[str] = []
+            if isinstance(raw_rep_bg, str) and re.fullmatch(r"#?[0-9A-Fa-f]{6}", raw_rep_bg.strip()):
+                old_bg_rids = _apply_stage_gradient_bg(sl_root, pal_for_slide, solid_hex=raw_rep_bg.strip())
+            elif isinstance(raw_rep_bg, dict):
+                raw_grad = raw_rep_bg.get("gradient") or raw_rep_bg.get("colors")
+                if isinstance(raw_grad, (list, tuple)) and len(raw_grad) >= 2:
+                    old_bg_rids = _apply_stage_gradient_bg(
+                        sl_root,
+                        pal_for_slide,
+                        gradient_pair=(str(raw_grad[0]), str(raw_grad[1])),
+                    )
+                elif raw_rep_bg.get("color"):
+                    old_bg_rids = _apply_stage_gradient_bg(sl_root, pal_for_slide, solid_hex=str(raw_rep_bg["color"]))
+            _prune_orphan_rels(sl_root, sl_rels, old_bg_rids)
+            bg_replaced_on_slide = bool(old_bg_rids or bg_replaced_on_slide)
+        elif eff_sanitize_donor and not keep_slide_bg:
+            sl_bg_is_domain, sl_bg_media = _bg_blip_is_domain_scene(sl_root, sp_part, zmap)
+            sl_bg_meta = sl_contract.get("slide_bg_media")
+            meta_is_domain = isinstance(sl_bg_meta, dict) and sl_bg_meta.get("kind") == "domain_scene_bg"
+            if sl_bg_is_domain or meta_is_domain or bg_replaced_on_slide:
+                old_bg_rids = _apply_stage_gradient_bg(sl_root, pal_for_slide)
+                _prune_orphan_rels(sl_root, sl_rels, old_bg_rids)
+                bg_replaced_on_slide = True
+                if sl_bg_is_domain or meta_is_domain:
+                    neutralized_donor_media.append(
+                        {
+                            "slide": s_idx,
+                            "kind": "domain_scene_bg",
+                            "media_part": sl_bg_media or (sl_bg_meta.get("part") if isinstance(sl_bg_meta, dict) else None),
+                            "action": "replaced_with_stage_gradient",
+                        }
+                    )
 
         hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
         hidden_tables = {int(i) for i in sl_spec.get("hide_tables", [])}
         to_remove_els.extend(chart_frames[i] for i in hidden_charts)
         to_remove_els.extend(table_items[i] for i in hidden_tables)
+
+        sl_scene = str(sl_spec.get("scene") or sl_contract.get("scene") or "").lower()
+        is_cover_or_closing = (
+            sl_scene in ("cover", "closing")
+            or s_idx == 1
+            or (s_idx == len(slide_parts) and len(slide_parts) >= 2 and not chart_items)
+        )
+        if is_cover_or_closing and updated_sids:
+            removed_id_set = {id(x) for x in to_remove_els}
+            rewritten_clusters: list[list[tuple[str, ET._Element, tuple[float, float, float, float], int]]] = []
+            for cluster in sl_contract.get("char_clusters") or []:
+                c_sids = [str(x) for x in (cluster.get("slot_ids") or [])]
+                if not any(sid in updated_sids for sid in c_sids):
+                    continue
+                c_items = [
+                    (sid, *sp_meta[sid])
+                    for sid in c_sids
+                    if sid in sp_meta and id(sp_meta[sid][0]) not in removed_id_set
+                ]
+                if len(c_items) >= 2:
+                    rewritten_clusters.append(c_items)
+                    if slide_is_dark:
+                        _lock_rewritten_char_cluster_polarity(
+                            [el for _, el, _, _ in c_items],
+                            theme_colors,
+                            pal_for_slide.light,
+                        )
+            if rewritten_clusters:
+                ghost_pics = _collect_ghost_blur_cluster_pics(
+                    rewritten_clusters,
+                    pic_items,
+                    pic_world_indices,
+                    pic_specs,
+                    hide_pic_ids,
+                    removed_id_set,
+                    r_map,
+                    zmap,
+                    slide_area,
+                )
+                if ghost_pics:
+                    to_remove_els.extend(ghost_pics)
+                    stats["pics_hidden"] += len(ghost_pics)
+                    stats["ghost_overlays_removed"] = stats.get("ghost_overlays_removed", 0) + len(ghost_pics)
+
         # Release only relationships owned exclusively by deleted shapes. The
         # package reachability pass then prunes their charts, XLSX and images.
-        removed_ids = {v for shape in to_remove_els for node in shape.iter()
-                       for k, v in node.attrib.items() if k.startswith(f"{{{R_NS}}}")}
-        for el_rm in to_remove_els:
-            parent = el_rm.getparent()
-            if parent is not None:
-                parent.remove(el_rm)
-        if removed_ids:
-            removed_ids.difference_update(v for node in sl_root.iter() for k, v in node.attrib.items()
-                                          if k.startswith(f"{{{R_NS}}}"))
-            for rel in list(sl_rels):
-                if rel.get("Id") in removed_ids:
-                    sl_rels.remove(rel)
+        _remove_elements_and_prune(sl_root, sl_rels, to_remove_els)
+
+        if bg_replaced_on_slide:
+            for _, sp_el in sp_items:
+                if sp_el.getparent() is not None and not _shape_has_opaque_fill(sp_el):
+                    enforce_text_contrast(sp_el, pal_for_slide.stage_bg, pal_for_slide, min_ratio=4.5)
 
         # 3. Native tables
         tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}
@@ -1740,7 +3741,7 @@ def rewrite_deck_in_place(
         for ci, (c_part, x_part) in enumerate(chart_items):
             if ci in hidden_charts or ci not in ch_specs:
                 continue
-            c_spec_i = ch_specs[ci]
+            c_spec_i = dict(ch_specs[ci]) if isinstance(ch_specs[ci], dict) else ch_specs[ci]
             if isinstance(c_spec_i, dict) and (
                 c_spec_i.get("chart_type") not in (None, "", "auto")
                 or c_spec_i.get("categories") is not None
@@ -1751,6 +3752,28 @@ def rewrite_deck_in_place(
                     if c_issues:
                         chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
                         continue
+            has_ext_chart_title = False
+            inc_internal_title = True
+            if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
+                cx_pt_chk, cy_pt_chk, cw_pt_chk, ch_pt_chk = chart_boxes[ci]
+                for chk_sid, (_, chk_box, _) in sp_meta.items():
+                    if chk_sid in hide_slot_ids:
+                        continue
+                    sx0, sy0, sw0, sh0 = chk_box
+                    h_ov = max(0.0, min(cx_pt_chk + cw_pt_chk, sx0 + sw0) - max(cx_pt_chk, sx0))
+                    if h_ov >= 0.30 * min(cw_pt_chk, sw0) and (cy_pt_chk - 38.0) <= (sy0 + sh0) <= (cy_pt_chk + 30.0):
+                        has_ext_chart_title = True
+                        break
+                if "include_internal_title" in c_spec_i:
+                    inc_internal_title = bool(c_spec_i.get("include_internal_title"))
+                elif (
+                    has_ext_chart_title
+                    and not str(c_spec_i.get("title") or "").strip()
+                    and not str(c_spec_i.get("unit") or "").strip()
+                ):
+                    inc_internal_title = False
+                    c_spec_i["include_internal_title"] = False
+            donor_chart_bytes = zmap.get(c_part, b"")
             if update_chart_in_place(
                 zmap,
                 c_part,
@@ -1765,67 +3788,76 @@ def rewrite_deck_in_place(
                 if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
                     cx_pt, cy_pt, cw_pt, ch_pt = chart_boxes[ci]
                     cx_in, cy_in, cw_in, ch_in = cx_pt / 72.0, cy_pt / 72.0, cw_pt / 72.0, ch_pt / 72.0
-                    eff_ct = str(c_spec_i.get("chart_type") or "").strip().lower()
-                    if (
-                        eff_ct in VIEW3D_CHART_TYPES
-                        and slide_is_dark
-                        and bool(c_spec_i.get("show_pedestal", True))
-                        and cw_in >= 1.5
-                        and ch_in >= 1.0
-                    ):
-                        ped_png = render_hud_edge_flare_rgba(pal_for_slide, size=(720, 36))
-                        ped_h = 0.08
-                        ped_w = round(max(1.8, cw_in * 0.72), 3)
-                        ped_x = round(cx_in + (cw_in - ped_w) * 0.5, 4)
-                        ped_y = round(cy_in + ch_in - 0.04, 4)
-                        anchor_node = chart_frames[ci]
-                        while anchor_node.getparent() is not None and anchor_node.getparent() is not sp_tree:
-                            anchor_node = anchor_node.getparent()
-                        ins_idx = list(sp_tree).index(anchor_node) if anchor_node.getparent() is sp_tree else len(sp_tree)
-                        max_sp_id += 1
-                        inject_picture_box(
-                            sp_tree,
-                            sl_rels,
-                            zmap,
-                            max_sp_id,
-                            f"openppt_chart_pedestal_{ci}",
-                            ped_png,
-                            ped_x,
-                            ped_y,
-                            ped_w,
-                            ped_h,
-                            prst="rect",
-                            corner_radius_in=None,
-                            preserve_rgba=True,
-                            insert_at=ins_idx,
-                            media_prefix="chped",
-                        )
-                        ct_defaults.setdefault("png", "image/png")
-
-                    raw_ser_c = c_spec_i.get("series")
+                    eff_ct = _resolve_upgrade_chart_type(
+                        c_spec_i.get("chart_type"),
+                        donor_chart_bytes or zmap.get(c_part, b""),
+                        is_dark_stage=slide_is_dark,
+                    )
+                    _, donor_cats_c, donor_ser_c = (
+                        _extract_donor_chart_payload(donor_chart_bytes) if donor_chart_bytes else ("", [], [])
+                    )
+                    cats_for_ov = list(c_spec_i.get("categories") or donor_cats_c)
+                    raw_ser_c = c_spec_i.get("series") if "series" in c_spec_i else donor_ser_c
                     ser_for_pc = (
                         [{"name": str(k), "values": list(v)} for k, v in raw_ser_c.items()]
                         if isinstance(raw_ser_c, dict)
                         else (raw_ser_c or [])
                     )
+                    raw_sta = c_spec_i.get("show_trend_arrow", False)
+                    trend_info = analyze_chart_trend(
+                        eff_ct,
+                        cats_for_ov,
+                        ser_for_pc,
+                        unit=str(c_spec_i.get("unit") or ""),
+                        show_trend_arrow=raw_sta if raw_sta is not None else False,
+                        is_dark=slide_is_dark,
+                    )
+                    show_ped = bool(
+                        eff_ct in VIEW3D_CHART_TYPES
+                        and slide_is_dark
+                        and bool(c_spec_i.get("show_pedestal", True))
+                    )
+                    if (show_ped or trend_info) and cw_in >= 1.5 and ch_in >= 1.0:
+                        max_sp_id = mount_chart_visual_overlays(
+                            sp_tree,
+                            sl_rels,
+                            zmap,
+                            max_sp_id + 1,
+                            pal_for_slide,
+                            callout_font,
+                            chart_type=eff_ct,
+                            chart_frame_el=chart_frames[ci],
+                            gf_box_in=(cx_in, cy_in, cw_in, ch_in),
+                            container_box_in=(cx_in, cy_in, cw_in, ch_in),
+                            show_pedestal=show_ped,
+                            trend_info=trend_info,
+                            name_prefix=f"openppt_chart_{ci}",
+                            pedestal_name=f"openppt_chart_pedestal_{ci}",
+                        ) - 1
+                        ct_defaults.setdefault("png", "image/png")
+
+                    raw_pc_flag = c_spec_i.get("peak_callout")
                     callout_txt = resolve_peak_callout(
-                        c_spec_i.get("peak_callout"),
-                        c_spec_i.get("categories"),
+                        raw_pc_flag,
+                        cats_for_ov,
                         ser_for_pc,
                         str(c_spec_i.get("unit") or ""),
                     )
                     if callout_txt and cw_in >= 1.6 and ch_in >= 1.0:
+                        slide_w_in = slide_size_pt[0] / 72.0
+                        slide_h_in = slide_size_pt[1] / 72.0
                         res_f, _ = substitute_cjk_or_latin_font(callout_font)
-                        m_txt = measure_text(callout_txt, res_f, 10.5, 4.0, 0.34, bold=True, margin_in=0.0, leading=1.15)
-                        badge_w = round(max(1.20, min(min(3.6, cw_in * 0.45), m_txt["max_width_pt"] / 72.0 + 0.36)), 3)
-                        badge_h = 0.32
-                        badge_x = round(cx_in + cw_in - badge_w - 0.14, 4)
-                        badge_y = round(max(0.25, cy_in + 0.06), 4)
-                        badge_fg = (
-                            pal_for_slide.highlight
-                            if wcag_contrast(pal_for_slide.highlight, pal_for_slide.card_bg) >= 4.5
-                            else ("FFFFFF" if slide_is_dark else best_text_on(pal_for_slide.card_bg, light_hex="FFFFFF", dark_hex=pal_for_slide.primary))
+                        m_txt = measure_text(callout_txt, res_f, 9.0, 3.4, 0.28, bold=True, margin_in=0.0, leading=1.12)
+                        max_badge_w = max(0.75, min(2.6, cw_in * 0.44 if inc_internal_title else cw_in * 0.56, cw_in - 0.24, slide_w_in - 0.36))
+                        badge_w = round(max(min(1.05, max_badge_w), min(max_badge_w, m_txt["max_width_pt"] / 72.0 + 0.26)), 3)
+                        badge_h = 0.25
+                        badge_x = round(
+                            max(0.18, min(cx_in + cw_in - badge_w - 0.12, slide_w_in - badge_w - 0.18)),
+                            4,
                         )
+                        badge_y_raw = (cy_in - 0.18) if (inc_internal_title and cw_in < 4.6 and cy_in >= 0.42) else (cy_in + 0.04)
+                        badge_y = round(max(0.20, min(badge_y_raw, slide_h_in - badge_h - 0.18)), 4)
+                        badge_fg = harmonious_text_color_on(pal_for_slide.card_bg, pal_for_slide, min_ratio=4.5)
                         max_sp_id += 1
                         badge_sp = make_shape_sp(
                             max_sp_id,
@@ -1835,22 +3867,22 @@ def rewrite_deck_in_place(
                             badge_w,
                             badge_h,
                             prst="roundRect",
-                            corner_radius_in=0.16,
+                            corner_radius_in=0.125,
                             solid_hex=pal_for_slide.card_bg,
                             solid_alpha=0.95 if slide_is_dark else 0.98,
-                            border_hex=pal_for_slide.highlight,
-                            border_pt=1.25,
-                            border_alpha=0.95,
+                            border_hex=pal_for_slide.highlight if slide_is_dark else pal_for_slide.primary,
+                            border_pt=1.0,
+                            border_alpha=0.90,
                             glow_hex=pal_for_slide.highlight if slide_is_dark else None,
-                            glow_rad_pt=6.0,
-                            glow_alpha=0.35,
+                            glow_rad_pt=5.0,
+                            glow_alpha=0.30,
                         )
                         attach_text_body(
                             badge_sp,
                             [callout_txt],
                             font_family=callout_font,
-                            font_pt=10.0,
-                            min_font_pt=8.0,
+                            font_pt=8.5,
+                            min_font_pt=6.5,
                             bold=True,
                             color_hex=badge_fg,
                             align="ctr",
@@ -1865,8 +3897,54 @@ def rewrite_deck_in_place(
                         )
                         sp_tree.append(badge_sp)
 
+        # 5. Native editable diagram blocks (native_arch_layers / flow / kpi_bento / versus_matrix)
+        if nd_entries:
+            cur_nd_id = _next_sp_tree_shape_id(sp_tree)
+            for nd_item in nd_entries:
+                added_n, cur_nd_id = _inject_native_diagram_entry(
+                    sp_tree,
+                    nd_item,
+                    pal_for_slide,
+                    callout_font,
+                    cur_nd_id,
+                    slide_root=sl_root,
+                    design_world=str(spec.get("design_world") or "") or None,
+                )
+                if added_n > 0:
+                    stats["native_diagrams_inserted"] += 1
+
         zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
         zmap[rels_p] = ET.tostring(sl_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    # Neutralize layout-level domain scene backgrounds only when no keeping slide depends on that layout
+    if eff_sanitize_donor:
+        fallback_pal = get_palette(
+            str(resolved_style_hint or ("neon_blue" if eff_visual_mode == "flagship_3d" else "nsfc_navy")),
+            mode=eff_visual_mode,
+        )
+        for lay_part in active_layouts:
+            if slides_keeping_layout_bg.get(lay_part):
+                continue
+            lay_root = ET.fromstring(zmap[lay_part])
+            is_dom_lay, lay_bg_media = _bg_blip_is_domain_scene(lay_root, lay_part, zmap)
+            if is_dom_lay:
+                lay_rels_p = _rels_path(lay_part)
+                lay_rels = ET.fromstring(zmap[lay_rels_p]) if lay_rels_p in zmap else None
+                lay_pal = layout_pal_map.get(lay_part) or fallback_pal
+                old_lay_rids = _apply_stage_gradient_bg(lay_root, lay_pal)
+                _prune_orphan_rels(lay_root, lay_rels, old_lay_rids)
+                zmap[lay_part] = ET.tostring(lay_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                if lay_rels is not None:
+                    zmap[lay_rels_p] = ET.tostring(lay_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                neutralized_donor_media.append(
+                    {
+                        "slide": 0,
+                        "part": lay_part,
+                        "kind": "domain_scene_bg_layout",
+                        "media_part": lay_bg_media,
+                        "action": "replaced_with_stage_gradient",
+                    }
+                )
 
     # Refresh Default Content_Types cleanly BEFORE Override elements per ECMA-376
     existing_exts = {(el.get("Extension") or "").lower() for el in ct_root if el.tag.split("}")[-1] == "Default"}
@@ -1880,6 +3958,7 @@ def rewrite_deck_in_place(
     stats["privacy_sanitize"] = sanitize_pptx_zmap(
         zmap,
         title=str(spec.get("title") or "OpenPPT Presentation"),
+        keep_branding=keep_branding,
     )
 
     dest_p.parent.mkdir(parents=True, exist_ok=True)
@@ -1888,18 +3967,73 @@ def rewrite_deck_in_place(
             zout.writestr(k, v)
 
     audit = audit_faithful_pptx(dest_p, extra_forbidden=merged_extra_forbidden)
-    c_for_visual = c_data if isinstance(c_data, dict) else extract_slot_contract(src_p)
-    visual_audit = verify_visual_assets(spec, c_for_visual, mode=eff_visual_mode)
+    c_for_visual = c_for_autofix
+    spec_for_visual = copy.deepcopy(spec)
+    if spec_for_visual_updates:
+        sv_slides = spec_for_visual.get("slides")
+        for (us_no, up_idx), up_pv in spec_for_visual_updates.items():
+            if isinstance(sv_slides, dict):
+                sl_entry = sv_slides.get(str(us_no)) or sv_slides.get(us_no)
+            elif isinstance(sv_slides, list):
+                sl_entry = next((it for it in sv_slides if isinstance(it, dict) and int(it.get("slide", -1)) == us_no), None)
+            else:
+                sl_entry = None
+            if isinstance(sl_entry, dict) and isinstance(sl_entry.get("pics"), dict):
+                p_dict = sl_entry["pics"]
+                if str(up_idx) in p_dict:
+                    p_dict[str(up_idx)] = up_pv
+                else:
+                    p_dict[up_idx] = up_pv
+    visual_audit = audit_visual_submission(
+        spec_for_visual,
+        c_for_visual,
+        mode=eff_visual_mode,
+        neutralized_pics=neutralized_pics,
+    )
     audit["visual_audit"] = visual_audit
     audit["visual_issues"] = int(visual_audit.get("visual_issues", 0))
     audit["chart_issues"] = chart_data_errors
-    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors)
+    audit["neutralized_donor_media"] = neutralized_donor_media
+
+    unresolved_spec_errors: list[dict[str, Any]] = []
+    hard_spec_types = {
+        "partial_char_cluster",
+        "invalid_override",
+        "missing_data",
+        "single_char_violation",
+        "invalid_visual_component",
+        "forbidden_donor_leak",
+        "middle_dot",
+        "low_contrast_col",
+    }
+    strict_spec = bool(spec.get("strict_validation") or spec.get("strict_spec") or not use_autofix)
+    if isinstance(spec_validation, dict):
+        for err in spec_validation.get("errors") or []:
+            if not isinstance(err, dict):
+                continue
+            etype = str(err.get("type") or "")
+            eslide = int(err.get("slide") or 0)
+            epic = err.get("pic_idx")
+            if etype == "unreplaced_donor_residue" and epic is not None and (eslide, int(epic)) in neutralized_pics:
+                continue
+            if etype == "omitted_content_photo":
+                if bool(spec.get("allow_visual_warnings", False)) or (epic is not None and (eslide, int(epic)) in neutralized_pics):
+                    continue
+                if not strict_spec:
+                    continue
+            if etype in hard_spec_types or strict_spec:
+                unresolved_spec_errors.append(err)
+
+    audit["spec_validation_errors"] = unresolved_spec_errors
+    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors) + len(unresolved_spec_errors)
     if not bool(spec.get("allow_visual_warnings", False)):
         audit["hard_issues"] = int(audit.get("hard_issues", 0)) + audit["visual_issues"]
     return {
         "out_pptx": str(dest_p),
         "slides": len(slide_parts),
         **stats,
+        **({"spec_validation": spec_validation} if spec_validation is not None else {}),
+        "neutralized_donor_media": neutralized_donor_media,
         "visual_audit": visual_audit,
         "audit": audit,
     }
@@ -1952,10 +4086,25 @@ def audit_faithful_pptx(
 
         texts = ["".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")) for sp in root.findall(f".//{{{P_NS}}}sp")]
         full_s = "\n".join(texts)
-        middle_dots += full_s.count("\u00b7") + full_s.count("・")
+        middle_dots += full_s.count("\u00b7") + full_s.count("\u30fb")
         for pat in patterns:
             if pat.lower() in full_s.lower():
                 leaks.append({"slide": s_idx, "pattern": pat})
+
+    active_layouts, active_masters, layout_to_slides, _ = _collect_active_layout_and_master_parts(zmap, slide_parts)
+    for aux_part in active_layouts + active_masters:
+        aux_root = ET.fromstring(zmap[aux_part])
+        aux_texts = [
+            "".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t"))
+            for sp in aux_root.findall(f".//{{{P_NS}}}sp")
+            if sp.find(f".//{{{P_NS}}}ph") is None
+        ]
+        aux_s = "\n".join(aux_texts)
+        middle_dots += aux_s.count("\u00b7") + aux_s.count("\u30fb")
+        ref_slide_no = layout_to_slides[aux_part][0] if aux_part in layout_to_slides else 0
+        for pat in patterns:
+            if pat.lower() in aux_s.lower():
+                leaks.append({"slide": ref_slide_no, "part": aux_part, "pattern": pat})
 
     for ch_part, blob in zmap.items():
         if ch_part.startswith(("ppt/charts/", "ppt/theme/theme")) and ch_part.endswith(".xml"):

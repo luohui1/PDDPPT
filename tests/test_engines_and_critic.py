@@ -132,7 +132,7 @@ def _make_full_12_archetype_brief(mode: str, palette: str) -> dict:
                     {"metric": "99.4%", "title": "长期运行可靠率", "body": "连续 720h 误码率 < 1e-12"},
                 ],
                 "chart": {
-                    "chart_type": "column",
+                    "chart_type": "column_3d",
                     "title": "不同架构吞吐密度对比",
                     "unit": "Gbps/mm",
                     "categories": ["传统铜互连", "常规硅光", "国际SOTA", "本文方案"],
@@ -245,3 +245,49 @@ def test_auto_split_overflowing_bento_slide() -> None:
     _, report = build_deck(brief, use_templates=False)
     assert report["slide_count"] == 2
     assert report["audit"]["hard_issues"] == 0
+
+
+def test_auditor_handles_empty_rpr_sz_without_crash() -> None:
+    """Shapes with <a:rPr> lacking numeric sz must not crash audit_and_repair_package."""
+    from lxml import etree as ET
+    from openppt.critic.auditor import audit_and_repair_package
+    from openppt.ooxml.package import A_NS, P_NS, xml_bytes
+    from openppt.palettes import get_palette
+
+    raw, _ = build_deck(
+        {
+            "topic": "Empty Sz Audit Safety",
+            "mode": "flagship_3d",
+            "palette": "neon_blue",
+            "slides": [{"archetype": "cover", "title": "Empty Sz Cover"}],
+        },
+        use_templates=False,
+    )
+    pkg = Package(raw)
+    s1 = pkg.slides()[0]
+    root = pkg.xml(s1)
+    sp_tree = root.find(f".//{{{P_NS}}}spTree")
+    assert sp_tree is not None
+    sp = ET.SubElement(sp_tree, f"{{{P_NS}}}sp")
+    nv = ET.SubElement(sp, f"{{{P_NS}}}nvSpPr")
+    ET.SubElement(nv, f"{{{P_NS}}}cNvPr", id="999", name="sz_less_shape")
+    ET.SubElement(nv, f"{{{P_NS}}}cNvSpPr")
+    ET.SubElement(nv, f"{{{P_NS}}}nvPr")
+    sp_pr = ET.SubElement(sp, f"{{{P_NS}}}spPr")
+    xf = ET.SubElement(sp_pr, f"{{{A_NS}}}xfrm")
+    ET.SubElement(xf, f"{{{A_NS}}}off", x="914400", y="914400")
+    ET.SubElement(xf, f"{{{A_NS}}}ext", cx="1828800", cy="457200")
+    ET.SubElement(sp_pr, f"{{{A_NS}}}prstGeom", prst="rect")
+    tx = ET.SubElement(sp, f"{{{P_NS}}}txBody")
+    ET.SubElement(tx, f"{{{A_NS}}}bodyPr")
+    ET.SubElement(tx, f"{{{A_NS}}}lstStyle")
+    p = ET.SubElement(tx, f"{{{A_NS}}}p")
+    r = ET.SubElement(p, f"{{{A_NS}}}r")
+    ET.SubElement(r, f"{{{A_NS}}}rPr", lang="en-US")  # deliberately omits sz!
+    t = ET.SubElement(r, f"{{{A_NS}}}t")
+    t.text = "Inherit sz"
+    pkg = Package(pkg.write({s1: xml_bytes(root)}))
+
+    repaired_pkg, report = audit_and_repair_package(pkg, get_palette("neon_blue", mode="flagship_3d"))
+    assert report["hard_issues"] == 0, report
+    assert repaired_pkg.validate() == []

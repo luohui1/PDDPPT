@@ -135,14 +135,13 @@ def _bind_data_frames(contract, slide, entry):
                             break
                     else:
                         target_ci = 0
-                        eff_ct = "column"
+                    eff_ct = "cylinder_3d"
                 bound_chart: dict[str, Any] = {
                     "title": chart_obj.title or _strip_md(slide.get("title") or ""),
                     "categories": cats,
                     "series": series,
+                    "chart_type": eff_ct,
                 }
-                if eff_ct != "auto":
-                    bound_chart["chart_type"] = eff_ct
                 if chart_obj.unit:
                     bound_chart["unit"] = chart_obj.unit
                 if "peak_callout" in chart:
@@ -153,6 +152,8 @@ def _bind_data_frames(contract, slide, entry):
                     bound_chart["show_pedestal"] = bool(chart["show_pedestal"])
                 elif not chart_obj.show_pedestal:
                     bound_chart["show_pedestal"] = False
+                if "show_trend_arrow" in chart:
+                    bound_chart["show_trend_arrow"] = chart_obj.show_trend_arrow
                 if chart_obj.colors:
                     bound_chart["colors"] = list(chart_obj.colors)
                 if chart_obj.compact_labels is not None:
@@ -393,9 +394,14 @@ def _build_slide_rewrite_entries(
 
 _EXPECTED_STYLE_HUE_BAND: dict[str, tuple[float, float]] = {
     "neon_blue": (188.0, 248.0),
+    "cobalt_light": (195.0, 248.0),
     "cyan_biotech": (165.0, 212.0),
     "emerald_cyber": (105.0, 175.0),
+    "emerald_fresh": (110.0, 178.0),
     "violet_cyber": (245.0, 315.0),
+    "warm_consumer": (8.0, 52.0),
+    "black_gold": (24.0, 56.0),
+    "crimson_red": (336.0, 20.0),
 }
 
 
@@ -407,11 +413,14 @@ def resolve_recolor_from_band(
     """Return source color band when anchor hue or family mismatches `resolved_style`."""
     if measured_hue is not None and resolved_style in _EXPECTED_STYLE_HUE_BAND:
         lo, hi = _EXPECTED_STYLE_HUE_BAND[resolved_style]
-        mh = float(measured_hue)
-        if not (lo <= mh <= hi):
+        mh = float(measured_hue) % 360.0
+        in_band = (lo <= mh <= hi) if lo <= hi else (mh >= lo or mh <= hi)
+        if not in_band:
+            if 180.0 <= mh <= 260.0:
+                return "blue"
             if 90.0 <= mh < 180.0:
                 return "green"
-            if 248.0 < mh <= 330.0:
+            if 260.0 < mh <= 330.0:
                 return "violet"
             if mh < 90.0 or mh > 330.0:
                 return "all_cool"

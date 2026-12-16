@@ -48,7 +48,7 @@ def _make_minimal_brief() -> dict:
                     {"metric": "2.1 pJ", "title": "单比特功耗", "body": "功耗降低 86%"},
                 ],
                 "chart": {
-                    "chart_type": "column",
+                    "chart_type": "column_3d",
                     "title": "吞吐对比",
                     "unit": "Gbps/mm",
                     "categories": ["基线 A", "基线 B", "本方案"],
@@ -335,7 +335,7 @@ def test_catalog_json_pii_scrub(tmp_path: Path) -> None:
         assert "\u00b7" not in h
         assert "\u30fb" not in h
     assert "示例姓名" in hdr1
-    assert "示范高校" in hdr1
+    assert "openpptx 大学" in hdr1
     assert " | " in hdr1
     assert "contact@example.com" in hdr2
     assert cleaned["capsules"][0]["orig_rel"] == "orig/cap1.pptx"
