@@ -17,7 +17,7 @@ from PIL import Image
 from .visual_constraints import compute_dhash_64, hamming_distance_64
 
 _HTTP_HEADERS = {
-    "User-Agent": "PDDPPTX-AssetSourcer/1.0 (https://github.com/luohui1/openppt; academic research presentation builder)"
+    "User-Agent": "PDDPPT-AssetSourcer/1.0 (https://github.com/luohui1/PDDPPT; academic research presentation builder)"
 }
 _ARXIV_ID_RE = re.compile(r"(?:arxiv[:/\s]*|abs/|pdf/|html/)?(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
 _FIG_CAP_RE = re.compile(r"^\s*(?:Figure|Fig\.?|图)\s*(\d+|[IVX]+)\b\s*[:.\-—]?\s*(.*)", re.IGNORECASE | re.DOTALL)

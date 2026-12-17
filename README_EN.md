@@ -29,7 +29,7 @@
 ---
 
 > [!NOTE]
-> **Brand & Package Naming**: The official brand name of this project is **PDDPPT**. To maintain seamless backward compatibility across existing scripts and AI Agent setups, the GitHub repository URL (`luohui1/openppt`), Python package name (`openppt`), CLI executable (`openppt`), and Agent Skill identifier (`openppt`) remain unchanged.
+> **CLI & Package Compatibility**: The official GitHub repository is **`luohui1/PDDPPT`**. Installing the package registers both **`pddppt`** and **`openppt`** as identical CLI entry points (keeping the internal Python module name `openppt` for seamless backward compatibility across existing scripts and AI Agent Skills).
 
 ## 📖 Overview
 
@@ -120,14 +120,14 @@ flowchart LR
 Installs the core engine together with cloud vault downloaders (`vault`), 300-DPI PDF extraction (`PyMuPDF`), and `u2net` neural foreground cutout (`rembg` + `onnxruntime`):
 
 ```bash
-pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/openppt.git"
+pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
 ```
 
 ### Option 2: Editable Source Clone
 
 ```bash
-git clone https://github.com/luohui1/openppt.git
-cd openppt
+git clone https://github.com/luohui1/PDDPPT.git
+cd PDDPPT
 pip install -e ".[vault,render]"
 ```
 
@@ -148,17 +148,17 @@ The repository root includes [`SKILL.md`](SKILL.md), engineered for 1-pass high-
 ### 1. Install the Agent Skill
 
 ```bash
-npx skills add luohui1/openppt
+npx skills add luohui1/PDDPPT
 ```
 
 Or clone directly into your agent's global skills folder:
 
 ```bash
 # Codex / Cursor / Antigravity global skills path
-git clone https://github.com/luohui1/openppt.git ~/.agents/skills/openppt
+git clone https://github.com/luohui1/PDDPPT.git ~/.agents/skills/pddppt
 
 # Claude Code skills path
-git clone https://github.com/luohui1/openppt.git ~/.claude/skills/openppt
+git clone https://github.com/luohui1/PDDPPT.git ~/.claude/skills/pddppt
 ```
 
 ### 2. Run as an MCP Server (`openppt mcp`)
