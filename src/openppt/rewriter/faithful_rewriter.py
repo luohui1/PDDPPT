@@ -222,7 +222,7 @@ MASTER_WATERMARK_RE = re.compile(
 
 
 def _strip_middle_dots(text: str) -> str:
-    return text.replace("\u00b7", " ").replace("・", " ")
+    return text.replace("\u00b7", " ").replace("\u30fb", " ")
 
 
 def _map_font_alias(name: Optional[str]) -> str:
@@ -2106,7 +2106,7 @@ def audit_faithful_pptx(
 
         texts = ["".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")) for sp in root.findall(f".//{{{P_NS}}}sp")]
         full_s = "\n".join(texts)
-        middle_dots += full_s.count("\u00b7") + full_s.count("・")
+        middle_dots += full_s.count("\u00b7") + full_s.count("\u30fb")
         for pat in patterns:
             if pat.lower() in full_s.lower():
                 leaks.append({"slide": s_idx, "pattern": pat})

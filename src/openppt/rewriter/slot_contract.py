@@ -43,7 +43,7 @@ def cjk_units(text: str) -> float:
 
 def norm_key(text: str) -> str:
     """Normalize text for cross-slide repeated label clustering."""
-    s = re.sub(r"[\s\r\n\t·・•]+", " ", str(text or "")).strip()
+    s = re.sub(r"[\s\r\n\t\u00b7\u30fb•]+", " ", str(text or "")).strip()
     return s.lower()
 
 

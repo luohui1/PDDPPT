@@ -300,7 +300,7 @@ def _style_nav_bar_group(
         t_el = r0.find(qn("a:t"))
         if t_el is None:
             t_el = ET.SubElement(r0, qn("a:t"))
-        t_el.text = text.replace("\u00b7", " ").replace("・", " ")
+        t_el.text = text.replace("\u00b7", " ").replace("\u30fb", " ")
         for extra_p in ps[1:]:
             tx_body.remove(extra_p)
 

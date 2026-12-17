@@ -176,9 +176,9 @@ def audit_and_repair_package(
 
         # 1. Scrub any accidental middle-dot characters inside <a:t>
         for t_el in root.findall(".//a:t", NS):
-            if t_el.text and ("\u00b7" in t_el.text or "·" in t_el.text):
+            if t_el.text and ("\u00b7" in t_el.text or "\u00b7" in t_el.text):
                 if auto_repair:
-                    t_el.text = t_el.text.replace("\u00b7", " | ").replace("·", " | ")
+                    t_el.text = t_el.text.replace("\u00b7", " | ").replace("\u00b7", " | ")
                     middle_dots_scrubbed += 1
                     modified = True
 
@@ -303,7 +303,7 @@ def audit_and_repair_package(
         1
         for sp in pkg.slides()
         for t in pkg.xml(sp).findall(".//a:t", NS)
-        if t.text and ("\u00b7" in t.text or "·" in t.text)
+        if t.text and ("\u00b7" in t.text or "\u00b7" in t.text)
     )
     avg_shapes = round(sum(s["vector_shapes"] for s in slide_reports) / max(1, len(slide_reports)), 1)
     media_parts = len([p for p in pkg.parts if p.startswith("ppt/media/")])
