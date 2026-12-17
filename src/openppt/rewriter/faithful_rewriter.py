@@ -768,6 +768,23 @@ def apply_slot_spec(
     )
     orig_u = cjk_units(orig_full)
 
+    # If caller passed a multi-item list into a shallow 1-line header/banner box, join onto 1 auto-fitted line
+    if (
+        box_pt is not None
+        and len(target_ps) == 1
+        and "\n" not in orig_full
+        and box_pt[3] <= (
+            max(
+                [int(r.get("sz", "0")) / 100.0 for p in target_ps for r in p.findall(f".//{{{A_NS}}}rPr") if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0]
+                or [14.0]
+            )
+            * 2.25
+        )
+        and isinstance(t_val, list)
+        and len(t_val) >= 2
+    ):
+        t_val = "  ".join(str(x).strip() for x in t_val if str(x).strip())
+
     # Proportional gentle auto-fit guard + physical single-line pill/badge orphan-wrap prevention
     orig_sz_vals = [
         int(rpr.get("sz", "0")) / 100.0
@@ -1028,6 +1045,24 @@ def update_table_in_place(
                 gc_i.set("w", str(max(381000, int(round(tot_w_emu * (wt / w_sum))))))
 
     col_widths_pt = [int(gc.get("w", "1270000")) / EMU_PER_PT for gc in grid_cols]
+
+    # Compact vertical cell padding and row height floor on dense >=6-row tables so they never expand into below-table captions
+    act_row_cnt = trim_rows if (trim_rows is not None and 1 <= trim_rows <= len(rows)) else len(rows)
+    if act_row_cnt >= 6:
+        default_min_body_pt = min(default_min_body_pt, 8.0)
+        if default_sz_override is None:
+            default_sz_override = 8.5
+        for r_c in rows[:act_row_cnt]:
+            if (r_c.get("h") or "").isdigit() and int(r_c.get("h", "0")) > 260000:
+                r_c.set("h", "245000")
+            for tc_c in r_c.findall(f"{{{A_NS}}}tc"):
+                tc_pr_c = tc_c.find(f"{{{A_NS}}}tcPr")
+                if tc_pr_c is None:
+                    tc_pr_c = ET.SubElement(tc_c, f"{{{A_NS}}}tcPr")
+                tc_pr_c.set("marT", "19050")
+                tc_pr_c.set("marB", "19050")
+                tc_pr_c.set("marL", "38100")
+                tc_pr_c.set("marR", "38100")
 
     for (ri, ci), spec in cell_map.items():
         if ri < 0 or ri >= len(rows):
