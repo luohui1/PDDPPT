@@ -1,36 +1,141 @@
-# OpenPPT
+<div align="center">
 
-**OpenPPT** is a dual-mode (**3D Commercial / Competition Flagship** and **Real-Paper Academic Scientific**) native editable `.pptx` assembly and 1-pass in-place rewriting engine + **AI Agent Skill** (`SKILL.md`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.png">
+  <img alt="PDDPPT Logo" src="docs/assets/logo-light.png" width="390">
+</picture>
 
-Instead of drawing toy boxes from scratch or destructively recoloring designer templates, OpenPPT browses and cross-assembles real designer templates in pure OOXML (`openppt catalog` + `openppt assemble --style auto`), preserves 100% of native designer palettes and multi-master backgrounds, auto-generates a 1-pass `spec_template.json`, extracts real 300-DPI figures from arXiv / PDF papers (`openppt paper-figs`), runs `u2net` neural foreground subject cutouts on floating 3D hero visuals, and rewrites every text slot, native `.xlsx`-backed 3D/2.5D `<c:chart>`, `<a:tbl>` matrix, and visual layer strictly in place (`openppt rewrite`).
+### 基于 371+ 套真实设计师母版、神经网络分层合成与原生 OOXML 无损改写的 AI 演示文稿引擎
 
-## Key Capabilities
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563EB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0D9488?style=flat-square)](LICENSE)
+[![Designer Vaults](https://img.shields.io/badge/真实母版库-371%2B%20套%20(零%20Token)-7C3AED?style=flat-square)](#charts-and-vaults)
+[![Native 3D Charts](https://img.shields.io/badge/原生%20.xlsx%20图表-22%20款%203D%2F2.5D-EA580C?style=flat-square)](#charts-and-vaults)
+[![Agent Skill & MCP](https://img.shields.io/badge/Agent%20生态-SKILL.md%20%7C%20CLI%20%7C%20MCP-059669?style=flat-square)](#agent-skill)
 
-- **Anti-Homogenization & Full Vault Diversity (`openppt catalog`)**: Stratified multi-style candidate browsing + cross-run stem recency cooldown unlocks all 170 flagship templates (9 dark & light 3D color families) and 201 scientific templates (6 academic palettes) without repetitive template lock-in.
-- **1-Pass High-Fidelity Rewriting (`spec_template.json`)**: Pre-wires visual reading-order slots, CJK width caps, `sync_groups`, table auto-trim/unmerge/rebalance, and `required_visuals` with `"layer_role"` (`floating_cutout` vs `framed_card` vs `paper_figure`).
-- **3-Layer Visual & Neural Cutout Engine**: Automatically strips stacked donor scene photo overlays (`donor_backdrop_overlay`), optically blurs single-layer donor street/photo backdrops in their native palette, and runs `u2net` (`rembg`) neural foreground segmentation + tight auto-zoom on floating 3D hero/pedestal visuals.
-- **Real Academic Paper Figure & External Image Sourcing**: `openppt paper-figs <arxiv_id_or_pdf>` extracts 300-DPI cropped paper figures, captions, and benchmark tables; `openppt fetch-images` fetches high-res open-access photography from Wikimedia Commons.
-- **22 Native Editable 3D / 2.5D Charts & 5 Sky Overlays**: Includes `cylinder_3d`, `cylinder_target_3d`, `column_3d`, `bar_3d`, `matrix_3d`, `stacked_column_3d`, `percent_stacked_column_3d`, `cone_3d`, `pyramid_3d`, `pie_3d`, `area_3d`, `gauge_half_25d`, `butterfly_25d`, `funnel_25d`, `glow_area_2d`, `combo_column_line`, `waterfall_2d`, `bubble_2d`, `radar_2d`, `doughnut_kpi`, `progress_bar_2d`, and `doughnut_2d` with `ribbon_3d`, `cagr_bridge`, `peak_crown`, `ranking_rail`, and `funnel_steps`.
-- **Zero-Leak Privacy Sanitization**: Built-in 7-layer `openppt sanitize` scrubs creator metadata, broken/local `.rels`, repeated corner emblems, competition watermarks, university crests, and orphan zip parts.
+**简体中文** | **[English](README_EN.md)**
 
-## Zero-Token Public Cloud Vaults
+[实拍画廊](#gallery) |
+[为什么选 PDDPPT](#why-pddppt) |
+[引擎架构](#architecture) |
+[30 秒安装](#install) |
+[Agent 接入](#agent-skill) |
+[一轮直出实战](#workflows) |
+[图表与母版库](#charts-and-vaults)
 
-Both cloud template vaults are **100% public** and work out-of-the-box with **zero API tokens** (cached locally under `.cache/openppt/` on demand):
+</div>
 
-- **3D Flagship Vault (ModelScope)**: `KongFU0/pptx-cool-vault-v12` (170 full 3D decks, 3,137 slides, 634 atomic 1-slide capsules, and 24 free commercial fonts)
-- **Academic Scientific Vault (Hugging Face + automatic `hf-mirror.com` failover)**: `Luohui1/scientific-pptx-templates` (201 scientific / NSFC / thesis / award templates)
+---
 
-## Installation
+> [!NOTE]
+> **品牌与包名说明**：本项目品牌正式定名为 **PDDPPT**。为保证现有工作流与 Agent 生态平滑兼容，当前 GitHub 仓库地址（`luohui1/openppt`）、Python 包名（`openppt`）、CLI 命令（`openppt`）与 Agent Skill 标识（`openppt`）保持不变，下方所有安装与调用指令均可直接复制运行。
 
-### Python Engine & CLI
+## 📖 项目简介
 
-Install directly from GitHub (includes `PyMuPDF` for `paper-figs` and `rembg` + `onnxruntime` for `u2net` neural subject cutout):
+大多数 AI 生成 PPT 方案要么**由大模型从零画简单方框**（审美单薄、毫无层次），要么**把网页/Markdown 截成死图**（进 PowerPoint 无法编辑），要么**暴力改色覆盖模板**（导致白页混入、供体配图穿帮、千篇一律同质化）。
 
-```bash
-pip install "openppt[vault,render] @ git+https://github.com/luohui1/openppt.git"
+**PDDPPT** 采用人类顶尖设计师真实的作图范式——**「真实高水平母版检索跨套拼装 + 原生配色与光影零损继承 + 三层视觉神经网络抠图合成 + 原生 OOXML / `.xlsx` 原位编译」**：
+
+- **双旗舰引擎覆盖全场景**：同时支持 **3D 商业路演 / 创新创业国赛旗舰线**（170 套、3,137 页高阶立体母版）与 **真实论文 / 国自然 / 硕博答辩学术旗舰线**（201 套科研母版 + `arXiv`/PDF 300-DPI 原图直提）。
+- **100% PowerPoint 原生可编辑**：产出的每一页文字框、`<a:tbl>` 数据表、内嵌 `.xlsx` 工作簿的 22 款 3D / 2.5D `<c:chart>` 图表与分层透明配图均为标准 OOXML 原生对象，双击即可在 Office / WPS 中二次精修。
+- **一轮直出（1-Pass Zero-Hard-Issue）**：组装阶段自动导出按视觉阅读序排列、带字宽上限与图层角色的 `spec_template.json`，任何支持工具调用的 AI Agent（Claude Code、Codex、Cursor、Gemini、Antigravity 等）一轮填写即可稳定直出高质量成品。
+
+---
+
+<a id="gallery"></a>
+
+## 🎨 实拍成品画廊
+
+> 以下全部页面均由 AI Agent 调用 `PDDPPT (openppt)` **一轮自动生成 `.pptx`** 后，经桌面版 Microsoft PowerPoint COM 引擎 1920x1080 直出渲染，未经任何人工二次修图。
+
+### 1. 3D 商业路演与竞赛旗舰线（`--mode flagship_3d`）
+覆盖科技青蓝、翡翠赛博、赤金国潮、黑金旗舰、冰蓝浅色立体、深空星链等 **9 大明暗色系**；自动剥离供体底层杂乱场景图，并通过内置 `u2net` 神经网络将 AI 生成的产品主体抠图悬浮于 3D 发光底座之上：
+
+<div align="center">
+  <img src="docs/assets/showcase_flagship.jpg" alt="PDDPPT 3D 商业与竞赛旗舰实拍" width="100%">
+</div>
+
+### 2. 真实 arXiv / PDF 学术文献与答辩旗舰线（`--mode scientific`）
+内置 `openppt paper-figs` 自动解析 arXiv 编号或本地论文 PDF，提取 **300-DPI 矢量级裁剪原图、图注与实验指标**，精准回填至国自然深蓝、学术绯红、Nature 青绿、高级灰等 6 大科研体系，并自动清除供体模板残留的高校校徽与角标：
+
+<div align="center">
+  <img src="docs/assets/showcase_academic.jpg" alt="PDDPPT 真实学术论文汇报实拍" width="100%">
+</div>
+
+### 3. 原生 `.xlsx` 驱动的 3D / 2.5D 图表与非遮挡天际组件库
+自研 **22 种原生 OOXML 图表编译器 + 5 类天际导引矢量组件**（CAGR 跃升拱桥、3D 渐变流光箭头、峰值皇冠引线、TOP 排名导轨、漏斗转化率阶梯），全部绑定真实内嵌 Excel 数据表并支持跨色系无损换肤：
+
+<div align="center">
+  <img src="docs/assets/showcase_charts.jpg" alt="PDDPPT 22款原生可编辑3D与2.5D图表全家福" width="100%">
+</div>
+
+---
+
+<a id="why-pddppt"></a>
+
+## ✨ 为什么选择 PDDPPT？
+
+| 核心维度 | 从零手绘框线型 AI PPT | Markdown / HTML 幻灯片 | 闭源商业 SaaS PPT | **PDDPPT (`openppt`)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **视觉审美上限** | 玩具级色块与单调矩形 | 网页排版感重，缺乏舞台张力 | 固定少量套壳网页皮肤 | **371+ 套人类设计师真实获奖与科研母版无损拼装** |
+| **PowerPoint 可编辑性** | 形状碎裂，缺少母版层级 | 导出 PDF/图片后不可编辑 | 常锁定版式或图表转死图 | **100% 原生文本框、`<a:tbl>` 表格与内嵌 `.xlsx` 图表** |
+| **主视觉与图层质感** | 方形底图生硬遮挡光效底座 | 仅支持普通矩形贴图 | 常残留原模板汽车/风景底图 | **三层背景分离 + `u2net` 神经抠图 + 实景自动光学虚化** |
+| **多轮生成防同质化** | 极易收敛为蓝底白框 | 固定 CSS 主题 | 同行业高频撞模板 | **`catalog` 9+6 色系分层轮转采样 + 跨轮次冷却防撞衫** |
+| **学术论文原图联动** | 编造虚假架构图与虚构数字 | 需手动截图粘贴 | 无法解析 PDF 论文原图 | **`paper-figs` 一键提取 arXiv/PDF 300-DPI 原图与三线表** |
+| **隐私与供体残留清洗** | 无母版概念 | 无 | 经常残留原校徽与赛事水印 | **7 层 `sanitize` 深度脱敏：清校徽、清角标、清作者元数据** |
+| **生态开放与使用成本** | 强绑定特定大模型 API | 需手写前端代码 | 按次收费，文档需上传云端 | **MIT 开源 / 零 Token 公有云母版直连 / 本地运行兼容任意 Agent** |
+
+### 六大底层工程突破
+
+1. **反同质化色系轮转选版（`openppt catalog`）**：将 170 套 3D 母版按 9 大深浅色系分层建库、201 套科研母版按 6 大学术色系建库，结合跨会话近期使用冷却权重（Recency Cooldown），彻底杜绝 AI 反复锁定同一套蓝色模板。
+2. **原生设计师配色与多母版继承保真**：`--style auto` 默认 100% 保留设计师调校的渐变、金属描边与局部强调色；跨多 `slideMaster` 抽页拼装时自动追溯主内容页活跃母版背景，彻底消除“深色套系混入白底供体页”。
+3. **三层视觉解耦与 `u2net` 神经网络主体抠图**：
+   - 自动识别并剥离供体叠层场景大图（`donor_backdrop_overlay`），同时精准保护半透明流光丝带与金属胶囊条；
+   - 对单层实景摄影底图（`z=0`）按原色相执行高斯光学虚化，退化为纯净舞台景深背景；
+   - 对悬浮/封面/底座主视觉槽位（`layer_role: "floating_cutout"`）自动运行 `rembg (u2net)` 显著主体分割、边缘去溢色与紧凑视口放大。
+4. **原生 `.xlsx` 内嵌 3D / 2.5D 图表与自适应表格重排**：所有三维圆柱、圆锥、金字塔、三维矩阵、2.5D 蝴蝶对比图与半环仪表盘均同步写入 `<c:chart>` XML 与内嵌 `.xlsx` 工作簿；表格改写支持自动解除合并单元格、按实际行列无损裁边与列宽重平衡。
+5. **真实论文 300-DPI 图表直提（`openppt paper-figs`）**：直接输入 `2501.12948` 等 arXiv ID、PDF 链接或本地 PDF，自动定位矢量绘图簇与内嵌图像，关联 `Figure N / 图 N` 图注并导出高清 PNG 与 `paper_digest.json`。
+6. **七层零泄漏隐私脱敏（`openppt sanitize`）**：自动清洗 `docProps/core.xml` 作者机构、本地绝对路径 `.rels`、跨页重复机构角标、高校校徽、竞赛水印、批注与悬空媒体包。
+
+---
+
+<a id="architecture"></a>
+
+## 🏗️ 引擎工作流与架构
+
+```mermaid
+flowchart LR
+    A["输入源: 路演主题 / arXiv ID / 本地 PDF"] --> B["选版与素材层: catalog 色系轮转 + paper-figs / fetch-images"]
+    B --> C["纯 OOXML 跨套组装器: assemble --style auto"]
+    C --> D["一轮契约生成: contract.json + spec_template.json"]
+    D --> E["Agent 创作填充: 文案槽位 + 真实数据 + 配图路径"]
+    E --> F["原位编译引擎: u2net 神经抠图 + .xlsx 3D 图表 + 表格自适应"]
+    F --> G["7 层隐私校徽脱敏与零硬伤审计: rewrite & sanitize"]
+    G --> H["交付成品: 100% 原生可编辑 .pptx + 1080p 实拍总览图"]
 ```
 
-Or clone and install in editable mode:
+---
+
+<a id="install"></a>
+
+## 🚀 快速安装
+
+### 环境要求
+- **Python**：`>= 3.11`
+- **操作系统**：
+  - **Windows / macOS / Linux 全平台**：完整支持母版云端拉取、跨套 OOXML 拼装、`paper-figs` 论文原图提取、`u2net` 神经网络抠图、`.xlsx` 三维图表编译、原位改写与隐私脱敏（**无需安装 Microsoft Office**）。
+  - **高清实拍渲染（`openppt render`）**：Windows 下自动调用本地 PowerPoint COM 直出 `1920x1080` PNG 与 `overview_grid.png`；Linux 下支持 LibreOffice + PyMuPDF 渲染回退。
+
+### 方式一：一行命令从 GitHub 直装（推荐）
+
+包含云端母版拉取（`vault`）、论文 PDF 提取（`PyMuPDF`）与 `u2net` 神经网络前景抠图（`rembg` + `onnxruntime`）全套能力：
+
+```bash
+pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/openppt.git"
+```
+
+### 方式二：克隆源码开发安装
 
 ```bash
 git clone https://github.com/luohui1/openppt.git
@@ -38,55 +143,202 @@ cd openppt
 pip install -e ".[vault,render]"
 ```
 
-### AI Agent Skill (`SKILL.md`)
+### （可选，首次执行一次）同步 24 款免费商用书法与标题字体
 
-Install with the Skills CLI or clone directly into your global `~/.agents/skills/openppt` folder:
+为确保 3D 国赛封面苍劲毛笔书法字与高阶科技标题字在本地渲染时不退化为系统默认黑体，首次安装后建议执行一次字体同步与 SHA-256 完整性校验：
+
+```bash
+openppt fonts --sync --verify
+```
+
+---
+
+<a id="agent-skill"></a>
+
+## 🤖 AI Agent Skill 与 MCP 接入
+
+**PDDPPT** 仓库根目录内置了专为大模型一轮直出打磨的 [`SKILL.md`](SKILL.md)。安装后，你的 AI 编程助手即可获得完整的选版、论文拆图、生图抠图、3D 图表编译与视觉质检能力。
+
+### 1. 一键安装 Agent Skill
+
+使用通用 Skills CLI 一键挂载（支持 Claude Code、Codex、Cursor、Windsurf、Cline 等）：
 
 ```bash
 npx skills add luohui1/openppt
-# or manually:
-git clone https://github.com/luohui1/openppt.git ~/.agents/skills/openppt
 ```
 
-## 1-Pass Quick Start
+或按你使用的客户端克隆至对应的全局 Skill 目录：
 
 ```bash
-# Optional once: sync & register all 24 free commercial display/calligraphy fonts
-openppt fonts --sync --verify
+# Codex / Cursor / Antigravity 全局通用目录
+git clone https://github.com/luohui1/openppt.git ~/.agents/skills/openppt
 
-# (Academic papers only) Extract 300-DPI figures, captions & tables from arXiv ID or PDF
-openppt paper-figs 2501.12948 -o paper_figs/
-
-# 1. Browse 10 diverse candidate templates & all 18 scenes (<0.3s)
-openppt catalog --topic "Your presentation topic" --mode flagship_3d --top-k 10
-
-# 2. Assemble chosen template in native designer colors & auto-generate spec_template.json
-openppt assemble \
-  --topic "Your presentation topic" \
-  --mode flagship_3d \
-  --style auto \
-  --anchor-query "<chosen_deck_from_catalog>" \
-  --scenes cover,pain_points,tech_architecture,market_charts,comparison_table,closing \
-  -o assembled.pptx \
-  --contract contract.json \
-  --spec-template spec_template.json
-
-# 3. Fill spec_template.json -> rewrite_spec.json and rewrite in 1 pass (hard_issues == 0)
-openppt rewrite assembled.pptx --spec rewrite_spec.json --contract contract.json -o final.pptx
-
-# 4. Render 1920x1080 PNG slides & overview_grid.png via PowerPoint COM (sequential)
-openppt render final.pptx -o renders/
+# Claude Code 专属目录
+git clone https://github.com/luohui1/openppt.git ~/.claude/skills/openppt
 ```
 
-## CLI & Server Interfaces
+### 2. 挂载为标准 MCP Server（`openppt mcp`）
 
-- `openppt catalog`: Browse stratified, recency-cooled candidate templates and all 18 scene types
-- `openppt paper-figs`: Extract 300-DPI cropped figures, captions, and `paper_digest.json` from an arXiv ID, PDF URL, or local `.pdf`
-- `openppt fetch-images`: Fetch open-access high-res visuals from Wikimedia Commons (`--dark-stage` supported)
-- `openppt assemble`: Splice cross-deck templates (`--mode flagship_3d | scientific`), preserve native colors (`--style auto`), and output `contract.json` + `spec_template.json`
-- `openppt rewrite`: Rewrite text slots, 3D/2.5D charts (`.xlsx` + XML), tables, and neural-cutout/layered visuals in place with full delivery audit
-- `openppt sanitize` / `openppt recolor` / `openppt build` / `openppt fonts` / `openppt audit` / `openppt render` / `openppt schema` / `openppt mcp`
+在支持 MCP（Model Context Protocol）的客户端配置文件中加入以下 `stdio` 服务，即可直接暴露 `openppt_assemble`、`openppt_rewrite`、`openppt_build`、`openppt_render`、`openppt_audit`、`openppt_sanitize` 等 9 个原生工具：
 
-## License
+```json
+{
+  "mcpServers": {
+    "pddppt": {
+      "command": "openppt",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
-MIT License. See [LICENSE](LICENSE).
+### 3. 开箱即用的 Agent 提示词示例
+
+挂载 Skill 后，直接向你的 Agent 发送自然语言指令即可：
+
+- **3D 硬科技 / 创新创业路演提示词**：
+  > 「请使用 openppt 技能，为《微脉智影——经自然腔道柔性磁导航肺结节手术机器人》制作一套 8 页 3D 旗舰路演 PPTX。先运行 `catalog` 挑选契合医疗硬科技的立体母版并保留原色，主视觉生成带透明主体的产品渲染图，包含核心痛点、系统架构、临床三维图表与术式对比表，完成后渲染缩略图总览。」
+- **真实 arXiv 论文组会精读提示词**：
+  > 「请使用 openppt 技能汇报论文 `arXiv:2501.12948`（DeepSeek-R1）。先用 `paper-figs` 提取论文高清架构图与训练曲线原图，再用 `catalog --mode scientific` 选择一套非蓝色的学术母版，制作 8 页组会精读 PPTX，实验页必须引用论文真实评测表与提取的原图。」
+
+---
+
+<a id="workflows"></a>
+
+## ⚡ 一轮直出 CLI 实战指南
+
+### 场景 A：3D 商业路演与竞赛旗舰（`flagship_3d`）
+
+```bash
+# Step 1: 极速浏览 10 套跨色系高适配候选母版与 18 类语义场景 (< 0.3s)
+openppt catalog \
+  --topic "灵犀触觉——20自由度视触觉融合灵巧手装配系统" \
+  --mode flagship_3d \
+  --top-k 10
+
+# Step 2: 锁定心仪母版跨套无损拼装 (--style auto 100% 保留原厂设计师配色)，自动生成 spec_template.json
+openppt assemble \
+  --topic "灵犀触觉——20自由度视触觉融合灵巧手装配系统" \
+  --mode flagship_3d \
+  --style auto \
+  --anchor-query "11-畅行有方" \
+  --scenes cover,pain_points,tech_architecture,market_charts,comparison_table,business_model,closing \
+  -o work/assembled.pptx \
+  --contract work/contract.json \
+  --spec-template work/spec_template.json
+
+# Step 3: 基于 spec_template.json 填好文案、三维图表数据与配图路径 -> rewrite_spec.json，一轮原位编译
+openppt rewrite work/assembled.pptx \
+  --spec work/rewrite_spec.json \
+  --contract work/contract.json \
+  -o work/final_roadshow.pptx \
+  --report work/audit_report.json
+
+# Step 4: (可选) 调用本地 PowerPoint 渲染 1920x1080 单页图与 overview_grid.png 总览图
+openppt render work/final_roadshow.pptx -o work/renders/
+```
+
+### 场景 B：真实 arXiv / 本地 PDF 学术文献汇报（`scientific`）
+
+```bash
+# Step 1: 从 arXiv ID 或本地 PDF 一键提取 300-DPI 裁剪原图、图注与全文摘要结构
+openppt paper-figs 2501.12948 -o work/paper_figs/
+
+# Step 2: 浏览 6 大学术色系候选母版（国自然深蓝 / 学术绯红 / Nature 青绿 / 高级灰 / 学术紫 / 清华紫）
+openppt catalog \
+  --topic "DeepSeek-R1 纯强化学习推理涌现与四阶段训练流水线精读" \
+  --mode scientific \
+  --top-k 8
+
+# Step 3: 组装学术母版并生成预绑定槽位模板
+openppt assemble \
+  --topic "DeepSeek-R1 推理强化学习论文精读" \
+  --mode scientific \
+  --style auto \
+  --anchor-query "红色-无校徽版-组会文献汇报" \
+  --scenes cover,toc,pain_points,method_pipeline,experiment_validation,paper_overview,core_advantages,closing \
+  -o work/paper_assembled.pptx \
+  --contract work/paper_contract.json \
+  --spec-template work/paper_spec_template.json
+
+# Step 4: 将 paper_figs/fig_*.png 与论文真实实验表填入 spec 后原位编译（自动剥离残留校徽）
+openppt rewrite work/paper_assembled.pptx \
+  --spec work/paper_rewrite_spec.json \
+  --contract work/paper_contract.json \
+  -o work/DeepSeek_R1_Seminar.pptx
+```
+
+---
+
+<a id="charts-and-vaults"></a>
+
+## 📊 原生可编辑 3D / 2.5D 图表矩阵
+
+在 `rewrite_spec.json` 的 `charts` 字段或离线 `brief.json` 中，可直接声明以下 **22 种内嵌 `.xlsx` 的原生图表类型** 与 **5 类天际导引矢量组件**：
+
+| 图表层级 | 支持的 `chart_type` 标识符 | 典型适用数据场景 |
+| :--- | :--- | :--- |
+| **11 款纯正 3D 体积图表** | `cylinder_3d` / `cylinder_target_3d` / `column_3d` / `bar_3d` / `matrix_3d` / `stacked_column_3d` / `percent_stacked_column_3d` / `cone_3d` / `pyramid_3d` / `pie_3d` / `area_3d` | 核心营收增长、目标达成率套筒对比、跨代际算力/带宽跃迁、三维多维沙盘、市场份额构成 |
+| **8 款 2.5D 立体高光图表** | `gauge_half_25d` / `butterfly_25d` / `funnel_25d` / `glow_area_2d` / `combo_column_line` / `waterfall_2d` / `bubble_2d` / `radar_2d` | SLA 健康度半环仪表、新旧架构双向 PK 蝴蝶图、商业转化漏斗、规模与增速双轴图、降本路径瀑布拆解、五维能力雷达 |
+| **3 款高密度精选图表** | `doughnut_kpi` / `progress_bar_2d` / `doughnut_2d` | 中心大字净留存环形 KPI、大模型基准通过率跑道条、语料/样本分布占比 |
+| **5 类非遮挡天际组件 (`sky_overlay`)** | `ribbon_3d` / `cagr_bridge` / `peak_crown` / `ranking_rail` / `funnel_steps` | 悬浮于柱顶上方的 3D 渐变趋势流光箭头、CAGR 复合增长跨期拱桥、峰值皇冠徽章、TOP1 金牌导轨 |
+
+---
+
+## ☁️ 零 Token 云端母版与免费商用字体库
+
+本项目直连两大 **100% 公开免鉴权** 云端资产库，按需拉取并缓存在本地 `.cache/openppt/`，**无需申请任何 API Key 或 Token**：
+
+| 资产库 | 托管平台与仓库标识 | 规模与内容明细 | 网络高可用保障 |
+| :--- | :--- | :--- | :--- |
+| **3D 旗舰商业与国赛母版库** | ModelScope `KongFU0/pptx-cool-vault-v12` | **170 套**完整 3D 母版（3,137 页）、**634 个**单页原子组件胶囊、9 大明暗色系语义索引 | 国内/海外直连高速拉取，带 SHA 断点缓存复用 |
+| **学术科研与答辩母版库** | Hugging Face `Luohui1/scientific-pptx-templates` | **201 套**国自然申报、组会文献精读、开题/毕业答辩、学术评奖母版 | 内置 `huggingface.co` 与 `hf-mirror.com` 自动双活故障切换 |
+| **免费商用展示与书法字体包** | ModelScope `KongFU0/pptx-cool-vault-v12` (`fonts/`) | **24 款**开源/免费商用毛笔书法字、几何科技标题字与无衬线正文字体 | `openppt fonts --sync --verify` 自动校验 TTF/OTF 头与系统注册 |
+
+---
+
+## 🛠️ CLI 全指令速查表
+
+| 子命令 | 核心用途 |
+| :--- | :--- |
+| `openppt catalog` | 按色系分层轮转与近期冷却机制，检索不撞衫的候选母版及 18 类可用场景 |
+| `openppt paper-figs` | 从 arXiv 编号、PDF URL 或本地 `.pdf` 提取 300-DPI 论文原图、图注与 `paper_digest.json` |
+| `openppt fetch-images` | 从 Wikimedia Commons 检索高分辨率开放版权实景摄影图（支持 `--dark-stage` 暗场适配） |
+| `openppt assemble` | 纯 OOXML 跨套拼装母版、对齐多母版背景，输出 `assembled.pptx`、`contract.json` 与 `spec_template.json` |
+| `openppt rewrite` | 原位回填文本槽位、`.xlsx` 3D/2.5D 图表、自适应表格与 `u2net` 抠图配图，并执行交付审计 |
+| `openppt render` | 调用 PowerPoint COM（或 LibreOffice 回退）串行渲染 `1920x1080` 单页图与 `overview_grid.png` |
+| `openppt sanitize` | 对单文件或整个模板目录执行 7 层隐私、作者信息、重复机构角标与高校校徽清洗 |
+| `openppt recolor` | 显式将现有 `.pptx` 跨色系无损换肤至指定主题预设（如 `emerald_cyber`、`black_gold`、`crimson_red`） |
+| `openppt fonts` | 下载、校验并向当前操作系统注册 24 款免费商用展示与书法字体 |
+| `openppt build` | 纯离线无模板向量构建模式：直接将结构化 `brief.json` 编译为原生 `.pptx` |
+| `openppt audit` / `visual-verify` | 独立执行版面对比度、溢出、配图分辨率、感知哈希判重与隐私泄漏检查 |
+| `openppt mcp` / `schema` | 启动标准 `stdio` MCP Server 或导出完整 `OpenPPTBrief` JSON Schema |
+
+---
+
+## 📁 仓库目录结构
+
+```text
+openppt/
+├── SKILL.md                      # AI Agent 一轮高水准直出核心技能规范
+├── pyproject.toml                # Python 包构建与可选依赖定义 (vault / render / cutout)
+├── docs/assets/                  # 明暗自适应 PDDPPT Logo 与 PowerPoint COM 实拍成品展板
+├── src/openppt/
+│   ├── cli.py                    # openppt 全功能命令行入口
+│   ├── mcp_server.py             # 标准 Model Context Protocol (stdio) 服务端
+│   ├── scene_bank/               # 170+201 双母版库检索、色系分层轮转与防同质化冷却引擎
+│   ├── assembler/                # 纯 OOXML 跨套拼页、多母版背景继承与四层色彩空间转换
+│   ├── rewriter/                 # 视觉序契约提取、1-Pass spec_template 生成与原位无损改写器
+│   ├── visuals/                  # 三层背景分离、u2net 神经网络抠图、arXiv 论文拆图与图源检索
+│   ├── engines/                  # 22 款原生 .xlsx 3D/2.5D 图表与 5 类天际导引矢量组件编译器
+│   ├── privacy/                  # 7 层元数据、悬空关系、赛事水印与高校校徽脱敏引擎
+│   ├── vault/                    # ModelScope / HuggingFace 零 Token 云端缓存与 24 款字体同步
+│   └── critic/                   # 交付质量审计器与 PowerPoint COM / LibreOffice 渲染器
+└── tests/                        # 单元测试与端到端回归测试集
+```
+
+---
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，可自由用于个人学习、学术科研、竞赛路演与商业产品集成。
