@@ -688,6 +688,73 @@ def extract_slot_contract(
         if isinstance(item, dict) and "slide" in item
     }
 
+    def _extract_clr_change_key_rgb(blip_node: Optional[ET._Element]) -> Optional[tuple[int, int, int]]:
+        if blip_node is None:
+            return None
+        cc = blip_node.find(f"{{{A_NS}}}clrChange")
+        if cc is None:
+            return None
+        clr_to = cc.find(f"{{{A_NS}}}clrTo")
+        if clr_to is None:
+            return None
+        alphas = [int(a.get("val", "100000")) for a in clr_to.findall(f".//{{{A_NS}}}alpha") if (a.get("val") or "").isdigit()]
+        if not alphas or min(alphas) > 5000:
+            return None
+        clr_from = cc.find(f"{{{A_NS}}}clrFrom")
+        if clr_from is not None:
+            srgb = clr_from.find(f".//{{{A_NS}}}srgbClr")
+            if srgb is not None and len(srgb.get("val") or "") == 6:
+                hx = (srgb.get("val") or "FFFFFF").upper()
+                try:
+                    return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+                except ValueError:
+                    pass
+        return (255, 255, 255)
+
+    def _compute_foreground_subbox(
+        part_name: str,
+        box_xywh: tuple[float, float, float, float],
+        clr_key_rgb: Optional[tuple[int, int, int]] = None,
+    ) -> tuple[float, float, Optional[list[float]]]:
+        blob = zmap.get(part_name)
+        if not blob:
+            return (0.0, 1.0, None)
+        try:
+            with Image.open(io.BytesIO(blob)) as im:
+                rgba = im.convert("RGBA")
+                thumb = rgba.resize((min(160, max(4, im.width)), min(160, max(4, im.height))), Image.Resampling.BILINEAR)
+                arr = np.asarray(thumb, dtype=np.float32)
+                fg_mask = arr[..., 3] >= 28.0
+                if clr_key_rgb is not None:
+                    kr, kg, kb = clr_key_rgb
+                    key_mask = (
+                        (np.abs(arr[..., 0] - kr) <= 22.0)
+                        & (np.abs(arr[..., 1] - kg) <= 22.0)
+                        & (np.abs(arr[..., 2] - kb) <= 22.0)
+                    )
+                    fg_mask = fg_mask & (~key_mask)
+                fg_frac = float(fg_mask.mean())
+                eff_alpha = round(1.0 - fg_frac, 3)
+                eff_opaque = round(fg_frac, 3)
+                if not fg_mask.any() or fg_frac >= 0.82 or fg_frac < 0.015:
+                    return (eff_alpha, eff_opaque, None)
+                ys, xs = np.where(fg_mask)
+                th_h, th_w = fg_mask.shape
+                u0 = max(0.0, (float(xs.min()) / max(1.0, float(th_w))) - 0.03)
+                u1 = min(1.0, (float(xs.max() + 1) / max(1.0, float(th_w))) + 0.03)
+                v0 = max(0.0, (float(ys.min()) / max(1.0, float(th_h))) - 0.03)
+                v1 = min(1.0, (float(ys.max() + 1) / max(1.0, float(th_h))) + 0.03)
+                bx0, by0, bw0, bh0 = box_xywh
+                fg_box = [
+                    round(bx0 + u0 * bw0, 1),
+                    round(by0 + v0 * bh0, 1),
+                    round(max(20.0, (u1 - u0) * bw0), 1),
+                    round(max(20.0, (v1 - v0) * bh0), 1),
+                ]
+                return (eff_alpha, eff_opaque, fg_box)
+        except Exception:
+            return (0.0, 1.0, None)
+
     def _inspect_media(part_name: str) -> tuple[int, int, float, float, float, float]:
         if part_name in media_cache:
             return media_cache[part_name]
@@ -830,6 +897,15 @@ def extract_slot_contract(
                 else:
                     if not text and not include_empty:
                         continue
+                    t_str = text.strip()
+                    if (
+                        len(t_str) == 1
+                        and not t_str.isalnum()
+                        and ord(t_str) < 0x2460
+                        and (box[2] * box[3]) >= 25000.0
+                        and el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}custGeom") is not None
+                    ):
+                        info["is_stray_geom_punct"] = True
                     raw_sp_candidates.append((dom_idx, shape_name, box, info))
                     continue
 
@@ -838,6 +914,8 @@ def extract_slot_contract(
                 rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
                 media_part = r_map.get(rid, "")
                 has_svg = blip is not None and blip.find(f".//{{{ASVG_NS}}}svgBlip") is not None
+                clr_key_rgb = _extract_clr_change_key_rgb(blip)
+                has_clr_change_key = clr_key_rgb is not None
                 bf_node = el.find(f"{{{P_NS}}}blipFill")
                 if bf_node is None:
                     bf_node = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
@@ -848,6 +926,12 @@ def extract_slot_contract(
                 ix1, iy1 = min(sw, box[0] + w), min(sh, box[1] + h)
                 canvas_area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
                 px_w, px_h, alpha_frac, opaque_frac, hard_of_vis, grad_vis = _inspect_media(media_part)
+                fg_box_pt: Optional[list[float]] = None
+                if has_clr_change_key or alpha_frac >= 0.18:
+                    eff_a, eff_op, fg_box_pt = _compute_foreground_subbox(media_part, box, clr_key_rgb)
+                    if has_clr_change_key and eff_a > alpha_frac:
+                        alpha_frac = eff_a
+                        opaque_frac = eff_op
                 aspect_max = max(w, h) / max(1.0, min(w, h))
                 media_use_count = slide_media_counts.get(media_part, 0)
 
@@ -919,6 +1003,7 @@ def extract_slot_contract(
                 is_smooth_light_ribbon = (
                     not has_svg
                     and not is_tiled
+                    and not has_clr_change_key
                     and alpha_frac >= 0.35
                     and grad_vis < 5.4
                     and allow_lighting_overlay
@@ -927,10 +1012,15 @@ def extract_slot_contract(
                     not has_svg
                     and not is_tiled
                     and not is_thin_pill_foil
-                    and alpha_frac >= 0.15
-                    and 0.16 * slide_area <= canvas_area < 0.58 * slide_area
-                    and grad_vis >= 6.5
-                    and hard_of_vis >= 0.24
+                    and (
+                        (has_clr_change_key and canvas_area >= 16500.0 and min(w, h) >= 36.0)
+                        or (
+                            alpha_frac >= 0.15
+                            and 0.16 * slide_area <= canvas_area < 0.58 * slide_area
+                            and grad_vis >= 6.5
+                            and hard_of_vis >= 0.24
+                        )
+                    )
                 )
                 is_small_cutout_sticker = (
                     not has_svg
@@ -992,7 +1082,9 @@ def extract_slot_contract(
                     "alpha_frac": alpha_frac,
                     "grad_vis": grad_vis,
                     "is_cutout_sticker": is_small_cutout_sticker,
-                    "is_floating_hero": is_large_hero_cutout,
+                    "is_floating_hero": bool(is_large_hero_cutout or has_clr_change_key),
+                    "has_clr_change_key": has_clr_change_key,
+                    **({"fg_box_pt": fg_box_pt} if fg_box_pt is not None else {}),
                     "media_part": media_part,
                     "has_svg_blip": has_svg,
                     "is_tiled": is_tiled,
@@ -1794,6 +1886,13 @@ def build_spec_template(
                 is_cover_slide=is_cover_sl,
             )
             orig_clean = re.sub(r"\s+", " ", str(slot.get("text") or "")).strip()
+            if slot.get("is_stray_geom_punct") or (
+                len(orig_clean) == 1
+                and not orig_clean.isalnum()
+                and ord(orig_clean) < 0x2460
+                and (bx[2] * bx[3]) >= 25000.0
+            ):
+                continue
             if eff_role == "toc_fixed" or (
                 eff_role == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(orig_clean)
             ):
@@ -1840,11 +1939,12 @@ def build_spec_template(
                     brand_badge_indices.append(p_idx)
             else:
                 vp_meta = vp_lookup.get((s_no, p_idx)) or {}
-                pbx = p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
+                pbx = p.get("fg_box_pt") or p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
                 is_cutout_layer = (
                     mode != "scientific"
                     and (
-                        float(p.get("alpha_frac") or 0.0) >= 0.12
+                        bool(p.get("has_clr_change_key"))
+                        or float(p.get("alpha_frac") or 0.0) >= 0.12
                         or bool(p.get("is_floating_hero"))
                         or is_cover_or_closing
                         or sc_name_cur in ("cover", "toc", "section_divider", "closing")

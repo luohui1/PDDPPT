@@ -360,9 +360,9 @@ openppt rewrite work/custom_assembled.pptx \
 
 | 资产库 | 托管平台与仓库标识 | 规模与内容明细 | 网络高可用保障 |
 | :--- | :--- | :--- | :--- |
-| **3D 竞赛与路演母版库** | ModelScope `KongFU0/pptx-cool-vault-v12` | **170 套**完整 3D 母版（3,137 页）、**634 个**单页原子组件胶囊、9 大明暗色系语义索引 | 国内/海外直连高速拉取，带 SHA 断点缓存复用 |
+| **3D 竞赛与路演母版库** | Hugging Face `Luohui1/pptx-cool-vault-v13`（含 `hf-mirror` 镜像 + ModelScope `KongFU0/pptx-cool-vault-v13` 国内兜底） | **170 套**完整 3D 母版（3,137 页）、**634 个**单页原子组件胶囊、9 大明暗色系语义索引 | HF 主源 + 镜像 + 魔搭三源免令牌自动切换，带 SHA 断点缓存复用 |
 | **学术科研与答辩母版库** | Hugging Face `Luohui1/scientific-pptx-templates` | **201 套**国自然申报、组会文献精读、开题/毕业答辩、学术评奖母版 | 内置 `huggingface.co` 与 `hf-mirror.com` 自动双活故障切换 |
-| **配套展示与书法字体包** | ModelScope `KongFU0/pptx-cool-vault-v12` (`fonts/`) | **24 款**毛笔书法字、几何科技标题字与无衬线正文字体（仅限个人学习与科研预览） | `openppt fonts --sync --verify` 自动校验 TTF/OTF 头与系统注册 |
+| **配套展示与书法字体包** | Hugging Face `Luohui1/pptx-cool-vault-v13` (`fonts/`) | **24 款**毛笔书法字、几何科技标题字与无衬线正文字体（仅限个人学习与科研预览） | `openppt fonts --sync --verify` 自动校验 TTF/OTF 头与系统注册 |
 
 ---
 

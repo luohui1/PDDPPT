@@ -1,6 +1,7 @@
 """Remote and local PPTX template vault connectors."""
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import http.client
 import json
@@ -37,10 +38,15 @@ def _safe_rel_path(rel_path: str) -> Path:
     return Path(*parts)
 
 
+def _is_modelscope_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host == "modelscope.cn" or host.endswith(".modelscope.cn")
+
+
 def _atomic_download_candidates(
     urls: list[str],
     dest: Path,
-    header_candidates: list[dict[str, str]],
+    header_candidates: list[dict[str, str]] | Callable[[str], list[dict[str, str]]],
     timeout: int = 90,
     *,
     expected_sha256: str | None = None,
@@ -54,12 +60,15 @@ def _atomic_download_candidates(
         dest.unlink(missing_ok=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest.parent / f".{dest.name}.part"
-    hcands = header_candidates or [{}]
     last_exc: Exception | None = None
     last_http_code: int | None = None
     last_vault_err: VaultError | None = None
 
-    for url in urls:
+    for url_idx, url in enumerate(urls):
+        if url_idx > 0 and part_path.is_file():
+            # Do not carry partial payloads across different mirror origins on HTTP failures.
+            part_path.unlink(missing_ok=True)
+        hcands = (header_candidates(url) if callable(header_candidates) else header_candidates) or [{}]
         for attempt in range(max(1, retries)):
             if attempt > 0:
                 time.sleep(min(4.0, 0.8 * (2 ** (attempt - 1))))
@@ -267,67 +276,154 @@ class HFScientificVault:
 
 
 class MSCoolVault:
-    """Connector for ModelScope 3D flagship PPTX & capsule vault."""
+    """Connector for 3D flagship PPTX & capsule vault (HF primary + mirror + ModelScope fallback)."""
+
+    DEFAULT_HF_REPO = "Luohui1/pptx-cool-vault-v13"
+    DEFAULT_MS_REPO = "KongFU0/pptx-cool-vault-v13"
 
     def __init__(
         self,
-        repo_id: str = "KongFU0/pptx-cool-vault-v12",
+        repo_id: str = DEFAULT_HF_REPO,
         token: str | None = None,
         cache_dir: Path | None = None,
+        *,
+        ms_repo_id: str = DEFAULT_MS_REPO,
+        ms_token: str | None = None,
     ) -> None:
         self.repo_id = repo_id
-        self._token = token if token is not None else get_secret("MODELSCOPE_API_TOKEN")
+        if repo_id.lower().startswith("kongfu0/"):
+            self.hf_repo_id = self.DEFAULT_HF_REPO
+            self.ms_repo_id = repo_id
+        else:
+            self.hf_repo_id = repo_id
+            self.ms_repo_id = ms_repo_id
+        self._hf_token = token if token is not None else get_secret("HF_TOKEN")
+        self._ms_token = ms_token if ms_token is not None else get_secret("MODELSCOPE_API_TOKEN")
+        # Kept None when no explicit/env token is set; never shared blindly across HF and ModelScope.
+        self._token = token if token is not None else (self._hf_token or self._ms_token)
         self.cache_dir = cache_dir or (get_cache_root() / "ms_cool")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._token}"} if self._token else {}
+    def _hf_bases(self) -> list[str]:
+        bases: list[str] = []
+        env_ep = (os.environ.get("OPENPPT_HF_ENDPOINT") or os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
+        for candidate in (env_ep, "https://huggingface.co", "https://hf-mirror.com"):
+            if candidate and candidate not in bases:
+                bases.append(candidate)
+        return bases
 
-    def _header_candidates(self) -> list[dict[str, str]]:
-        return [{"Authorization": f"Bearer {self._token}"}, {}] if self._token else [{}]
+    def _headers_for_url(self, url: str) -> list[dict[str, str]]:
+        """Isolate credentials per host: never send ModelScope token to HF or HF token to ModelScope."""
+        if _is_modelscope_url(url):
+            return [{"Authorization": f"Bearer {self._ms_token}"}, {}] if self._ms_token else [{}]
+        return [{"Authorization": f"Bearer {self._hf_token}"}, {}] if self._hf_token else [{}]
+
+    def _candidate_urls(self, rel_path: str) -> list[str]:
+        clean = rel_path.replace("\\", "/").lstrip("/")
+        q_path = urllib.parse.quote(clean, safe="/")
+        urls = [f"{base}/datasets/{self.hf_repo_id}/resolve/main/{q_path}" for base in self._hf_bases()]
+        urls.append(
+            f"https://modelscope.cn/api/v1/datasets/{self.ms_repo_id}/repo/files?Revision=master&FilePath={q_path}"
+        )
+        urls.append(f"https://modelscope.cn/datasets/{self.ms_repo_id}/resolve/master/{q_path}")
+        return urls
+
+    @staticmethod
+    def _normalize_tree_entries(payload: object) -> list[dict]:
+        items: list[dict] = []
+        if isinstance(payload, list):
+            for raw in payload:
+                if not isinstance(raw, dict):
+                    continue
+                rel_p = str(raw.get("path") or "").lstrip("/")
+                raw_t = str(raw.get("type") or "file").lower()
+                norm_t = "directory" if raw_t in ("directory", "dir", "tree") else "file"
+                sz = int(raw.get("size") or (raw.get("lfs") or {}).get("size") or 0)
+                nm = Path(rel_p).name
+                items.append({
+                    "path": rel_p,
+                    "name": nm,
+                    "type": norm_t,
+                    "size": sz,
+                    "Path": rel_p,
+                    "Name": nm,
+                    "Type": norm_t,
+                    "Size": sz,
+                })
+            return items
+
+        ms_files = list((((payload if isinstance(payload, dict) else {}) or {}).get("Data") or {}).get("Files") or [])
+        for raw in ms_files:
+            if not isinstance(raw, dict):
+                continue
+            rel_p = str(raw.get("Path") or raw.get("path") or "").lstrip("/")
+            raw_t = str(raw.get("Type") or raw.get("type") or "blob").lower()
+            norm_t = "directory" if raw_t in ("tree", "dir", "directory") else "file"
+            sz = int(raw.get("Size") or raw.get("size") or 0)
+            nm = str(raw.get("Name") or Path(rel_p).name)
+            items.append({
+                "path": rel_p,
+                "name": nm,
+                "type": norm_t,
+                "size": sz,
+                "Path": rel_p,
+                "Name": nm,
+                "Type": norm_t,
+                "Size": sz,
+            })
+        return items
 
     def list_tree(self, root: str = "", page_size: int = 100) -> list[dict]:
-        q_root = urllib.parse.quote(root.strip("/"), safe="/")
-        url = (
-            f"https://modelscope.cn/api/v1/datasets/{self.repo_id}/repo/tree"
+        clean_root = root.replace("\\", "/").strip("/")
+        q_root = urllib.parse.quote(clean_root, safe="/")
+        tree_suffix = f"/{q_root}" if q_root else ""
+        tree_urls = [f"{base}/api/datasets/{self.hf_repo_id}/tree/main{tree_suffix}" for base in self._hf_bases()]
+        tree_urls.append(
+            f"https://modelscope.cn/api/v1/datasets/{self.ms_repo_id}/repo/tree"
             f"?Revision=master&Root={q_root}&PageSize={page_size}"
         )
-        hcands = self._header_candidates()
-        payload = None
+
         last_net_exc: Exception | None = None
-        for attempt in range(2):
-            if attempt > 0:
-                time.sleep(0.8)
-            retry_attempt = False
-            for idx, hdrs in enumerate(hcands):
-                req = urllib.request.Request(url, headers={"User-Agent": "openppt/0.3", **hdrs})
-                try:
-                    with urllib.request.urlopen(req, timeout=30) as resp:
-                        payload = json.loads(resp.read().decode("utf-8"))
-                    retry_attempt = False
-                    break
-                except urllib.error.HTTPError as exc:
-                    if exc.code in (401, 403):
-                        if idx + 1 < len(hcands):
+        last_http_code: int | None = None
+        for url in tree_urls:
+            hcands = self._headers_for_url(url)
+            for attempt in range(2):
+                if attempt > 0:
+                    time.sleep(0.8)
+                retry_attempt = False
+                for idx, hdrs in enumerate(hcands):
+                    req = urllib.request.Request(url, headers={"User-Agent": "openppt/0.3", **hdrs})
+                    try:
+                        with urllib.request.urlopen(req, timeout=30) as resp:
+                            payload = json.loads(resp.read().decode("utf-8"))
+                        return self._normalize_tree_entries(payload)
+                    except urllib.error.HTTPError as exc:
+                        last_http_code = exc.code
+                        if exc.code in (401, 403) and idx + 1 < len(hcands):
                             continue
-                        raise VaultError("VAULT_AUTH_FAILED", f"ModelScope auth rejected ({exc.code})") from None
-                    raise VaultError("VAULT_HTTP_ERROR", f"ModelScope HTTP {exc.code} listing {root}") from None
-                except (
-                    urllib.error.URLError,
-                    http.client.HTTPException,
-                    TimeoutError,
-                    ssl.SSLError,
-                    OSError,
-                ) as exc:
-                    last_net_exc = exc
-                    retry_attempt = True
+                        if exc.code in (429, 500, 502, 503, 504):
+                            retry_attempt = True
+                            break
+                        break
+                    except (
+                        urllib.error.URLError,
+                        http.client.HTTPException,
+                        TimeoutError,
+                        ssl.SSLError,
+                        OSError,
+                    ) as exc:
+                        last_net_exc = exc
+                        retry_attempt = True
+                        break
+                if not retry_attempt:
                     break
-            if not retry_attempt:
-                break
-        else:
-            reason = getattr(last_net_exc, "reason", last_net_exc) if last_net_exc is not None else "unknown error"
-            raise VaultError("VAULT_NETWORK_ERROR", f"ModelScope network error: {reason}") from None
-        return list(((payload or {}).get("Data") or {}).get("Files") or [])
+
+        if last_http_code in (401, 403):
+            raise VaultError("VAULT_AUTH_FAILED", f"Vault auth rejected ({last_http_code}) listing {root}") from None
+        if last_http_code is not None:
+            raise VaultError("VAULT_HTTP_ERROR", f"Vault HTTP {last_http_code} listing {root}") from None
+        reason = getattr(last_net_exc, "reason", last_net_exc) if last_net_exc is not None else "unknown error"
+        raise VaultError("VAULT_NETWORK_ERROR", f"Vault network error listing {root}: {reason}") from None
 
     def fetch_file(
         self,
@@ -338,15 +434,10 @@ class MSCoolVault:
     ) -> Path:
         clean = rel_path.replace("\\", "/").lstrip("/")
         dest = self.cache_dir / _safe_rel_path(clean)
-        q_path = urllib.parse.quote(clean, safe="/")
-        urls = [
-            f"https://modelscope.cn/api/v1/datasets/{self.repo_id}/repo/files?Revision=master&FilePath={q_path}",
-            f"https://modelscope.cn/datasets/{self.repo_id}/resolve/master/{q_path}",
-        ]
         return _atomic_download_candidates(
-            urls,
+            self._candidate_urls(clean),
             dest,
-            self._header_candidates(),
+            self._headers_for_url,
             timeout=timeout,
             expected_sha256=expected_sha256,
         )
@@ -576,15 +667,18 @@ class MSCoolVault:
             entries = self.list_tree(f"capsules/{scene}", page_size=40)
             pptx_entries = [
                 e for e in entries
-                if str(e.get("Name", "")).endswith(".pptx") and 0 < int(e.get("Size") or 0) <= max_bytes
+                if e.get("type", "file") == "file"
+                and str(e.get("path", "")).endswith(".pptx")
+                and 0 < int(e.get("size") or 0) <= max_bytes
             ]
-            pptx_entries.sort(key=lambda e: int(e.get("Size") or 0))
+            pptx_entries.sort(key=lambda e: int(e.get("size") or 0))
             for e in pptx_entries[:3]:
+                rel_p = str(e["path"])
                 chosen.append({
                     "scene": scene,
-                    "name": e["Name"],
-                    "path": e["Path"],
-                    "size_bytes": int(e.get("Size") or 0),
+                    "name": str(e.get("name") or Path(rel_p).name),
+                    "path": rel_p,
+                    "size_bytes": int(e.get("size") or 0),
                 })
                 if len(chosen) >= limit:
                     return chosen
@@ -595,10 +689,19 @@ class MSCoolVault:
         max_bytes = int(max_mb * 1024 * 1024)
         valid = [
             e for e in entries
-            if str(e.get("Name", "")).endswith(".pptx") and 0 < int(e.get("Size") or 0) <= max_bytes
+            if e.get("type", "file") == "file"
+            and str(e.get("path", "")).endswith(".pptx")
+            and 0 < int(e.get("size") or 0) <= max_bytes
         ]
-        valid.sort(key=lambda e: int(e.get("Size") or 0))
-        return [{"name": e["Name"], "path": e["Path"], "size_bytes": int(e.get("Size") or 0)} for e in valid[:limit]]
+        valid.sort(key=lambda e: int(e.get("size") or 0))
+        return [
+            {
+                "name": str(e.get("name") or Path(str(e["path"])).name),
+                "path": str(e["path"]),
+                "size_bytes": int(e.get("size") or 0),
+            }
+            for e in valid[:limit]
+        ]
 
 
 class LocalFolderVault:

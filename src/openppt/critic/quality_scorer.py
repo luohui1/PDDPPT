@@ -163,6 +163,146 @@ def _detect_persistent_corner_logo_bleed(
     return bleeds
 
 
+_VALID_BI_SUFFIXES = {"对比", "占比", "配比", "同比", "环比", "评比", "类比", "之比", "性价比"}
+
+
+def _detect_layout_symmetry_and_copy_defects(pkg: Package) -> list[dict[str, Any]]:
+    """Detect broken txBox centering, severe 2-column vertical imbalance, and chopped 3-char headings."""
+    EMU_PT = 12700.0
+    sw_pt, sh_pt = 960.0, 540.0
+    if "ppt/presentation.xml" in pkg.parts:
+        pres = pkg.xml("ppt/presentation.xml")
+        sld_sz = pres.find(P + "sldSz")
+        if sld_sz is not None:
+            if (sld_sz.get("cx") or "").isdigit():
+                sw_pt = int(sld_sz.get("cx", "12192000")) / EMU_PT
+            if (sld_sz.get("cy") or "").isdigit():
+                sh_pt = int(sld_sz.get("cy", "6858000")) / EMU_PT
+    slides = pkg.slides()
+    total_slides = len(slides)
+    defects: list[dict[str, Any]] = []
+
+    for s_no, sp_part in enumerate(slides, start=1):
+        root = pkg.xml(sp_part)
+        sp_tree = root.find(".//" + P + "cSld/" + P + "spTree")
+        if sp_tree is None:
+            continue
+        left_bottom = 0.0
+        right_bottom = 0.0
+        left_count = 0
+        right_count = 0
+
+        for ch in sp_tree:
+            tag = ch.tag.split("}")[-1]
+            if tag in ("nvGrpSpPr", "grpSpPr", "extLst"):
+                continue
+            xf = (
+                ch.find(P + "grpSpPr/a:xfrm", NS)
+                if tag == "grpSp"
+                else (ch.find(P + "spPr/a:xfrm", NS) if ch.find(P + "spPr/a:xfrm", NS) is not None else ch.find(P + "xfrm", NS))
+            )
+            if xf is None:
+                continue
+            off = xf.find("a:off", NS)
+            ext = xf.find("a:ext", NS)
+            if off is None or ext is None:
+                continue
+            try:
+                x = int(off.get("x", "0")) / EMU_PT
+                y = int(off.get("y", "0")) / EMU_PT
+                w = int(ext.get("cx", "0")) / EMU_PT
+                h = int(ext.get("cy", "0")) / EMU_PT
+            except Exception:
+                continue
+
+            # Track 2-column vertical balance on inner content slides (exclude full-width backdrops/banners)
+            if 1 < s_no < total_slides and w < sw_pt * 0.72 and h < sh_pt * 0.80 and y >= 120.0 and (w * h) >= 2400.0:
+                has_content = tag in ("grpSp", "graphicFrame", "pic") or bool(
+                    "".join(t.text or "" for t in ch.findall(".//a:t", NS)).strip()
+                )
+                if has_content:
+                    cx = x + w * 0.5
+                    if cx < sw_pt * 0.48:
+                        left_count += 1
+                        left_bottom = max(left_bottom, y + h)
+                    elif cx > sw_pt * 0.52:
+                        right_count += 1
+                        right_bottom = max(right_bottom, y + h)
+
+            if tag == "sp":
+                txt = "".join(t.text or "" for t in ch.findall(".//a:t", NS)).strip()
+                if not txt:
+                    continue
+                c_nv_sp = ch.find(P + "cNvSpPr")
+                is_txbox = bool(c_nv_sp is not None and c_nv_sp.get("txBox") in ("1", "true"))
+                bp = ch.find(P + "txBody/a:bodyPr", NS)
+                wrap_val = (bp.get("wrap") or "square") if bp is not None else "square"
+                algns = [
+                    ppr.get("algn")
+                    for ppr in ch.findall(P + "txBody/a:p/a:pPr", NS)
+                    if ppr.get("algn")
+                ]
+                algn0 = algns[0] if algns else None
+                sz_vals = [
+                    int(rpr.get("sz", "0")) / 100.0
+                    for rpr in ch.findall(".//a:rPr", NS)
+                    if (rpr.get("sz") or "").isdigit() and int(rpr.get("sz", "0")) > 0
+                ]
+                max_sz = max(sz_vals) if sz_vals else 14.0
+
+                # 1) txBox="1" with algn=ctr/dist/r and wrap="none" collapses width in PowerPoint and breaks centering
+                if (
+                    is_txbox
+                    and wrap_val == "none"
+                    and algn0 in ("ctr", "dist", "r")
+                    and w >= 200.0
+                    and (len(txt) * max_sz * 1.12) < w * 0.80
+                ):
+                    defects.append({
+                        "slide": s_no,
+                        "dim": "typography_collision",
+                        "pts": 0.4,
+                        "code": "banner_centering_broken",
+                        "detail": f"第 {s_no} 页居中横幅文本框 '{txt[:14]}' 因 wrap=none 导致居中失效偏左",
+                        "action": f"S{s_no:02d}: 将横幅文本框保持 wrap='square' 与 algn='ctr' 确保水平居中",
+                    })
+
+                # 2) Unnatural chopped 3-char Chinese heading ending in bare '比' (e.g. '硬核比')
+                if (
+                    max_sz >= 26.0
+                    and len(txt) == 3
+                    and txt.endswith("比")
+                    and txt[-2:] not in _VALID_BI_SUFFIXES
+                    and all("\u4e00" <= c <= "\u9fff" for c in txt)
+                ):
+                    defects.append({
+                        "slide": s_no,
+                        "dim": "typography_collision",
+                        "pts": 0.3,
+                        "code": "awkward_truncated_heading",
+                        "detail": f"第 {s_no} 页大标题 '{txt}' 存在生硬截词，建议改为完整四字词（如 '{txt[:2]}对比'）",
+                        "action": f"S{s_no:02d}: 将截断标题 '{txt}' 改为完整自然的四字短语（如 '{txt[:2]}对标'）",
+                    })
+
+        if (
+            left_count >= 2
+            and right_count >= 2
+            and max(left_bottom, right_bottom) >= 465.0
+            and abs(left_bottom - right_bottom) >= 145.0
+        ):
+            short_side = "右侧" if right_bottom < left_bottom else "左侧"
+            defects.append({
+                "slide": s_no,
+                "dim": "scene_structure",
+                "pts": 0.5,
+                "code": "column_vertical_asymmetry",
+                "detail": f"第 {s_no} 页双栏版式上下严重不对称（{short_side}下半区留空差达 {abs(left_bottom - right_bottom):.0f}pt）",
+                "action": f"S{s_no:02d}: 补齐{short_side}配图槽位、垂直居中平衡该栏组件，或用 swap-slide 更换对称版式",
+            })
+
+    return defects
+
+
 def _tier_for_score(score: float) -> tuple[str, str]:
     if score >= 9.0:
         return ("direct_ship", "直出级 (9.0-10.0) | 零穿帮、零硬错、零重叠，可直接交付演示")
@@ -424,6 +564,17 @@ def score_presentation(
                 str(lw.get("detail") or f"第 {sl_ov} 页文字过密"),
                 slide=sl_ov,
                 action=f"S{sl_ov:02d}: 精简每槽文案或拆分为两页展示",
+            )
+
+    if pkg is not None:
+        for sym_def in _detect_layout_symmetry_and_copy_defects(pkg):
+            _add_deduction(
+                str(sym_def["dim"]),
+                float(sym_def["pts"]),
+                str(sym_def["code"]),
+                str(sym_def["detail"]),
+                slide=int(sym_def["slide"]),
+                action=str(sym_def["action"]),
             )
 
     # --- Dimension 4: Scene & Structural Fit (max -1.5) ---

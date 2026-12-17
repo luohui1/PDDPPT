@@ -902,6 +902,8 @@ def _shift_shape_world_pt(
     if xf is None:
         xf = sp.find(f"{{{P_NS}}}xfrm")
     if xf is None:
+        xf = sp.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+    if xf is None:
         return
     sx, sy = 1.0, 1.0
     cur = sp.getparent()
@@ -1107,14 +1109,61 @@ def apply_slot_spec(
     auto_scale = 1.0
     eff_sz_override = opts.get("sz")
     eff_spc_override = opts.get("spc")
+    eff_algn_override = opts.get("algn")
     eff_min_pt_floor = float(opts.get("min_pt", default_min_body_pt))
-    if eff_sz_override is None:
-        new_full = (
-            "\n".join(str(x) for x in t_val)
-            if isinstance(t_val, list)
-            else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
+
+    c_nv_sp = sp.find(f"{{{P_NS}}}cNvSpPr")
+    is_txbox = bool(c_nv_sp is not None and c_nv_sp.get("txBox") in ("1", "true"))
+    sp_pr_node = sp.find(f"{{{P_NS}}}spPr")
+    has_box_border = bool(
+        sp_pr_node is not None
+        and sp_pr_node.find(f"{{{A_NS}}}ln") is not None
+        and sp_pr_node.find(f"{{{A_NS}}}ln/{{{A_NS}}}noFill") is None
+    )
+    is_floating_transparent_box = bool(
+        is_txbox
+        or (
+            sp_pr_node is not None
+            and sp_pr_node.find(f"{{{A_NS}}}noFill") is not None
+            and not has_box_border
         )
-        new_u = cjk_units(new_full)
+    )
+    orig_algns = [
+        p.find(f"{{{A_NS}}}pPr").get("algn")
+        for p in target_ps
+        if p.find(f"{{{A_NS}}}pPr") is not None and p.find(f"{{{A_NS}}}pPr").get("algn")
+    ]
+    primary_algn = orig_algns[0] if orig_algns else None
+
+    new_full_str = (
+        "\n".join(str(x) for x in t_val)
+        if isinstance(t_val, list)
+        else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
+    )
+    new_u_all = cjk_units(new_full_str)
+
+    # Convert distributed-aligned banners ('dist') to clean center-aligned ('ctr') when replacement copy is shorter,
+    # and auto-center full-width horizontal banner boxes whose donor copy only appeared centered by filling the box.
+    if eff_algn_override is None and len(target_ps) == 1 and "\n" not in new_full_str:
+        if primary_algn == "dist" and orig_u >= 5.0 and new_u_all < 0.84 * orig_u:
+            eff_algn_override = "ctr"
+            if eff_spc_override is None and orig_max_pt >= 18.0:
+                eff_spc_override = 160
+        elif (
+            primary_algn in (None, "l")
+            and box_pt is not None
+            and box_pt[2] >= 360.0
+            and box_pt[3] <= 64.0
+            and (box_pt[1] >= 420.0 or box_pt[1] <= 115.0)
+            and abs((box_pt[0] + box_pt[2] * 0.5) - 480.0) <= 48.0
+            and orig_u >= 11.0
+            and (new_u_all * orig_max_pt * 1.15) < box_pt[2] * 0.72
+        ):
+            eff_algn_override = "ctr"
+
+    if eff_sz_override is None:
+        new_full = new_full_str
+        new_u = new_u_all
         if orig_u >= 1.8 and new_u > 1.12 * orig_u:
             min_scale_floor = 0.44 if orig_max_pt >= 28.0 else 0.76
             auto_scale = max(min_scale_floor, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
@@ -1142,7 +1191,25 @@ def apply_slot_spec(
             and "\n" not in t_val
             and box_pt[3] <= orig_max_pt * 2.25
         )
+        eff_algn_cur = eff_algn_override or primary_algn
         if is_short_badge_label and box_pt is not None:
+            # Symmetrically widen narrow floating borderless centered badge textboxes (e.g. 57pt inside a 124pt circle)
+            # before shrinking font size so 4-char labels stay crisp (15-18pt) instead of tiny 11pt.
+            if is_floating_transparent_box and eff_algn_cur == "ctr" and "dw" not in opts:
+                max_badge_w = min(104.0, box_pt[2] + 38.0)
+                par_el = sp.getparent()
+                if par_el is not None and par_el.tag.split("}")[-1] == "grpSp":
+                    gxf = par_el.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
+                    if gxf is not None and (gxf.get("cx") or "").isdigit():
+                        grp_w_pt = int(gxf.get("cx", "0")) / EMU_PER_PT
+                        if grp_w_pt >= 64.0:
+                            max_badge_w = min(108.0, grp_w_pt * 0.78)
+                desired_w = new_u * orig_max_pt * 1.14 + 8.0
+                if desired_w > box_pt[2] + 2.0 and max_badge_w > box_pt[2] + 4.0:
+                    grow_w = round(min(max_badge_w - box_pt[2], desired_w - box_pt[2]), 1)
+                    _nudge_shape_box(sp, dx=-grow_w * 0.5, dw=grow_w)
+                    box_pt = (box_pt[0] - grow_w * 0.5, box_pt[1], box_pt[2] + grow_w, box_pt[3])
+
             if bodyPr is not None and "margin_lr" not in opts:
                 raw_l = bodyPr.get("lIns")
                 cur_l_emu = int(raw_l) if (raw_l is not None and raw_l.lstrip("-").isdigit()) else 91440
@@ -1153,7 +1220,7 @@ def apply_slot_spec(
                 if cur_r_emu > 38100:
                     bodyPr.set("rIns", "38100")
             usable_w = max(16.0, box_pt[2] - 8.0)
-            badge_cap_pt = max(9.0, math.floor((usable_w / max(1.0, new_u * 1.08)) * 2.0) / 2.0)
+            badge_cap_pt = max(9.0, math.floor((usable_w / max(1.0, new_u * 1.10)) * 2.0) / 2.0)
             eff_min_pt_floor = min(eff_min_pt_floor, 9.0)
             eff_orig_badge_pt = max(orig_sz_vals) if orig_sz_vals else (max(def_sz_vals) if def_sz_vals else 18.0)
             if badge_cap_pt < eff_orig_badge_pt:
@@ -1173,16 +1240,27 @@ def apply_slot_spec(
             l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
             r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
             avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 3.0)
-            need_w = new_u * orig_max_pt * 1.08
+            spc_pt_est = (float(eff_spc_override) / 100.0) if isinstance(eff_spc_override, (int, float)) else 0.0
+            need_w = new_u * orig_max_pt * 1.14 + max(0.0, new_u - 1.0) * spc_pt_est
             if need_w > avail_w and bodyPr is not None and "margin_lr" not in opts and (l_ins_pt + r_ins_pt) > 4.0:
                 tight_ins = 1.5
                 bodyPr.set("lIns", str(int(round(tight_ins * EMU_PER_PT))))
                 bodyPr.set("rIns", str(int(round(tight_ins * EMU_PER_PT))))
                 avail_w = max(12.0, box_pt[2] - tight_ins * 2.0 - 3.0)
+            if need_w > avail_w and is_floating_transparent_box and eff_algn_cur == "ctr" and "dw" not in opts:
+                grow_sl = round(min(28.0, need_w - avail_w + 6.0), 1)
+                _nudge_shape_box(sp, dx=-grow_sl * 0.5, dw=grow_sl)
+                box_pt = (box_pt[0] - grow_sl * 0.5, box_pt[1], box_pt[2] + grow_sl, box_pt[3])
+                avail_w += grow_sl
             if need_w > avail_w:
                 auto_scale = min(auto_scale, max(0.58, avail_w / need_w))
             if bodyPr is not None and "wrap" not in opts and box_pt[3] <= orig_max_pt * 2.05:
-                bodyPr.set("wrap", "none")
+                # CRITICAL: On PowerPoint txBox="1" or centered/distributed/right paragraphs, wrap="none"
+                # collapses layout width to intrinsic glyph width and destroys centering! Keep wrap="square".
+                if is_txbox or eff_algn_cur in ("ctr", "r", "dist", "just"):
+                    bodyPr.set("wrap", "square")
+                else:
+                    bodyPr.set("wrap", "none")
 
     kwargs: dict[str, Any] = dict(
         font_profile=font_profile,
@@ -1190,7 +1268,7 @@ def apply_slot_spec(
         bold_override=opts.get("b"),
         spc_override=eff_spc_override,
         color_override=opts.get("col"),
-        algn_override=opts.get("algn"),
+        algn_override=eff_algn_override,
         line_spc_pct=opts.get("line_pct"),
         min_pt_floor=eff_min_pt_floor,
         template_rPr=tmpl_rPr,
@@ -2764,6 +2842,21 @@ def rewrite_deck_in_place(
             if sid in auto_merged_remove_ids:
                 stats["slots_hidden"] += 1
                 continue
+            orig_tx_b = sp_el.find(f"{{{P_NS}}}txBody")
+            orig_sp_txt = "".join(t.text or "" for t in orig_tx_b.findall(f".//{{{A_NS}}}t")).strip() if orig_tx_b is not None else ""
+            if (
+                len(orig_sp_txt) == 1
+                and not orig_sp_txt.isalnum()
+                and ord(orig_sp_txt) < 0x2460
+                and (sp_boxes[sid][2] * sp_boxes[sid][3]) >= 25000.0
+                and sp_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}custGeom") is not None
+            ):
+                # Stray designer punctuation (e.g. ".") on a giant decorative vector curve: clear text, preserve curve
+                if orig_tx_b is not None:
+                    for t_n in orig_tx_b.findall(f".//{{{A_NS}}}t"):
+                        t_n.text = ""
+                nontext_decor_nodes.append(("sp", sp_el, sp_boxes[sid]))
+                continue
             sp_val = by_key.get(sid)
             if sp_val is None:
                 sp_val = by_key.get(str(idx))
@@ -2897,21 +2990,93 @@ def rewrite_deck_in_place(
             except Exception:
                 return False
 
+        def _extract_blip_clr_key(bl_node: Optional[ET._Element]) -> Optional[tuple[int, int, int]]:
+            if bl_node is None:
+                return None
+            cc = bl_node.find(f"{{{A_NS}}}clrChange")
+            if cc is None:
+                return None
+            c_to = cc.find(f"{{{A_NS}}}clrTo")
+            if c_to is None:
+                return None
+            als = [int(a.get("val", "100000")) for a in c_to.findall(f".//{{{A_NS}}}alpha") if (a.get("val") or "").isdigit()]
+            if not als or min(als) > 5000:
+                return None
+            c_fr = cc.find(f"{{{A_NS}}}clrFrom")
+            if c_fr is not None:
+                s_el = c_fr.find(f".//{{{A_NS}}}srgbClr")
+                if s_el is not None and len(s_el.get("val") or "") == 6:
+                    hx_c = (s_el.get("val") or "FFFFFF").upper()
+                    try:
+                        return (int(hx_c[0:2], 16), int(hx_c[2:4], 16), int(hx_c[4:6], 16))
+                    except ValueError:
+                        pass
+            return (255, 255, 255)
+
+        def _donor_foreground_subbox(
+            blob_bytes: Optional[bytes],
+            pbx: tuple[float, float, float, float],
+            clr_key: Optional[tuple[int, int, int]],
+        ) -> tuple[float, float, Optional[tuple[float, float, float, float]]]:
+            if not blob_bytes:
+                return (0.0, 1.0, None)
+            try:
+                with Image.open(io.BytesIO(blob_bytes)) as im_fg:
+                    rgba_fg = im_fg.convert("RGBA")
+                    th_fg = rgba_fg.resize((min(160, max(4, im_fg.width)), min(160, max(4, im_fg.height))), Image.Resampling.BILINEAR)
+                    arr_fg = np.asarray(th_fg, dtype=np.float32)
+                    fg_m = arr_fg[..., 3] >= 28.0
+                    if clr_key is not None:
+                        kr, kg, kb = clr_key
+                        km = (
+                            (np.abs(arr_fg[..., 0] - kr) <= 22.0)
+                            & (np.abs(arr_fg[..., 1] - kg) <= 22.0)
+                            & (np.abs(arr_fg[..., 2] - kb) <= 22.0)
+                        )
+                        fg_m = fg_m & (~km)
+                    fg_ratio = float(fg_m.mean())
+                    eff_a = round(1.0 - fg_ratio, 3)
+                    if not fg_m.any() or fg_ratio >= 0.82 or fg_ratio < 0.015:
+                        return (eff_a, fg_ratio, None)
+                    ys, xs = np.where(fg_m)
+                    hh_f, ww_f = fg_m.shape
+                    u0 = max(0.0, (float(xs.min()) / max(1.0, float(ww_f))) - 0.03)
+                    u1 = min(1.0, (float(xs.max() + 1) / max(1.0, float(ww_f))) + 0.03)
+                    v0 = max(0.0, (float(ys.min()) / max(1.0, float(hh_f))) - 0.03)
+                    v1 = min(1.0, (float(ys.max() + 1) / max(1.0, float(hh_f))) + 0.03)
+                    fx0 = max(6.0, pbx[0] + u0 * pbx[2])
+                    fy0 = max(6.0, pbx[1] + v0 * pbx[3])
+                    fx1 = min(slide_size_pt[0] - 6.0, pbx[0] + u1 * pbx[2])
+                    fy1 = min(slide_size_pt[1] - 6.0, pbx[1] + v1 * pbx[3])
+                    if (fx1 - fx0) < 24.0 or (fy1 - fy0) < 24.0:
+                        return (eff_a, fg_ratio, None)
+                    return (eff_a, fg_ratio, (round(fx0, 1), round(fy0, 1), round(fx1 - fx0, 1), round(fy1 - fy0, 1)))
+            except Exception:
+                return (0.0, 1.0, None)
+
         pic_layer_meta: list[dict[str, Any]] = []
         for _pi_m, (pic_el_m, p_box_m) in enumerate(pic_items):
             bl_m = pic_el_m.find(f".//{{{A_NS}}}blip")
             mp_m = r_map.get(bl_m.get(f"{{{R_NS}}}embed", ""), "") if bl_m is not None else ""
             has_svg_m = bl_m is not None and bl_m.find(f".//{{{ASVG_NS}}}svgBlip") is not None
+            clr_key_m = _extract_blip_clr_key(bl_m)
             c_area_m = _canvas_area_pt2(p_box_m)
             a_frac_m, hard_vis_m, grad_vis_m, sampled_bg_m = _inspect_blob_layer_stats(zmap.get(mp_m))
+            fg_ratio_m = 1.0 - a_frac_m
+            fg_subbox_m: Optional[tuple[float, float, float, float]] = None
+            if clr_key_m is not None or a_frac_m >= 0.18:
+                eff_a_m, fg_ratio_m, fg_subbox_m = _donor_foreground_subbox(zmap.get(mp_m), p_box_m, clr_key_m)
+                if clr_key_m is not None and eff_a_m > a_frac_m:
+                    a_frac_m = eff_a_m
             is_stage_banner_m = (
                 not has_svg_m
+                and clr_key_m is None
                 and p_box_m[2] >= 0.90 * slide_size_pt[0]
                 and 0.40 * slide_size_pt[1] <= p_box_m[3] <= 0.84 * slide_size_pt[1]
                 and a_frac_m < 0.08
             )
             is_primary_bg_m = (
-                (not has_slide_base_bg and c_area_m >= 0.84 * s_area_total and a_frac_m < 0.10)
+                (not has_slide_base_bg and clr_key_m is None and c_area_m >= 0.84 * s_area_total and a_frac_m < 0.10)
                 or is_stage_banner_m
             )
             if is_primary_bg_m:
@@ -2921,6 +3086,9 @@ def rewrite_deck_in_place(
             pic_layer_meta.append({
                 "mp": mp_m,
                 "has_svg": has_svg_m,
+                "has_clr_key": clr_key_m is not None,
+                "fg_ratio": fg_ratio_m,
+                "fg_subbox": fg_subbox_m,
                 "c_area": c_area_m,
                 "a_frac": a_frac_m,
                 "hard_vis": hard_vis_m,
@@ -3053,14 +3221,57 @@ def rewrite_deck_in_place(
                         else default_acc_rgb
                     )
                     is_cover_or_closing_sl = (s_idx == 1) or (s_idx == len(slide_parts) and len(slide_parts) >= 4)
+                    has_clr_key_cur = bool(p_meta.get("has_clr_key"))
+                    fg_subbox_cur = p_meta.get("fg_subbox")
                     is_floating_slot = bool(
                         eff_visual_mode != "scientific"
                         and kind_m not in ("ui_screenshot", "screenshot", "app_ui", "paper_figure")
                         and (
-                            a_frac_cur >= 0.12
+                            has_clr_key_cur
+                            or a_frac_cur >= 0.12
                             or (is_cover_or_closing_sl and c_area_cur < 0.62 * s_area_total)
                         )
                     )
+                    if (
+                        has_clr_key_cur
+                        and eff_visual_mode != "scientific"
+                        and kind_m not in ("ui_screenshot", "screenshot", "app_ui", "paper_figure")
+                        and raw_blend == "auto"
+                    ):
+                        blend_m = "cutout"
+                        fit_m = "contain"
+                    if fg_subbox_cur is not None and (has_clr_key_cur or str(blend_m).strip().lower() == "cutout"):
+                        fx0, fy0, fw0, fh0 = fg_subbox_cur
+                        # Clamp inside any enclosing column card frame so cutout never overflows bottom/sides of card
+                        for d_ln_c, _d_el_c, (cx_c, cy_c, cw_c, ch_c) in nontext_decor_nodes:
+                            if d_ln_c == "sp" and 180.0 <= cw_c <= 440.0 and 220.0 <= ch_c <= 460.0:
+                                ix_c = max(0.0, min(fx0 + fw0, cx_c + cw_c) - max(fx0, cx_c))
+                                iy_c = max(0.0, min(fy0 + fh0, cy_c + ch_c) - max(fy0, cy_c))
+                                if (ix_c * iy_c) >= 0.50 * max(1.0, fw0 * fh0):
+                                    nx0 = max(fx0, cx_c + 12.0)
+                                    nx1 = min(fx0 + fw0, cx_c + cw_c - 12.0)
+                                    ny1 = min(fy0 + fh0, cy_c + ch_c - 12.0)
+                                    # Stay cleanly below top pill buttons inside the same card
+                                    pills_bottom = cy_c + 10.0
+                                    for _ks_p, _ke_p, (kx_p, ky_p, kw_p, kh_p) in kept_slot_items:
+                                        if (
+                                            cx_c - 4.0 <= kx_p + kw_p * 0.5 <= cx_c + cw_c + 4.0
+                                            and cy_c <= ky_p <= cy_c + ch_c * 0.52
+                                            and kh_p <= 52.0
+                                        ):
+                                            pills_bottom = max(pills_bottom, ky_p + kh_p + 8.0)
+                                    ny0 = max(fy0, pills_bottom)
+                                    if (nx1 - nx0) >= 60.0 and (ny1 - ny0) >= 60.0:
+                                        fx0, fy0, fw0, fh0 = round(nx0, 1), round(ny0, 1), round(nx1 - nx0, 1), round(ny1 - ny0, 1)
+                                    break
+                        _shift_shape_world_pt(
+                            pic_el,
+                            dx=fx0 - p_box[0],
+                            dy=fy0 - p_box[1],
+                            dw=fw0 - p_box[2],
+                            dh=fh0 - p_box[3],
+                        )
+                        p_box = (fx0, fy0, fw0, fh0)
                     if replace_picture_in_place(
                         pic_el,
                         src_img,
@@ -3079,7 +3290,8 @@ def rewrite_deck_in_place(
                         is_floating_cutout=is_floating_slot,
                     ):
                         stats["pics_replaced"] += 1
-                        if not is_floating_slot and str(blend_m).strip().lower() != "cutout" and kept_slot_items:
+                        is_cutout_result = bool(is_floating_slot or str(blend_m).strip().lower() == "cutout")
+                        if kept_slot_items:
                             pic_top = pic_el
                             while pic_top.getparent() is not None and pic_top.getparent() is not sp_tree:
                                 pic_top = pic_top.getparent()
@@ -3101,7 +3313,7 @@ def rewrite_deck_in_place(
                                     ix = max(0.0, min(px0 + pw_p, kx0 + kw_k) - max(px0, kx0))
                                     iy = max(0.0, min(py0 + ph_p, ky0 + kh_k) - max(py0, ky0))
                                     ov_ratio = (ix * iy) / max(1.0, kw_k * kh_k)
-                                    if ov_ratio < 0.25:
+                                    if ov_ratio < (0.10 if is_cutout_result else 0.25):
                                         continue
                                     k_top = kel_z
                                     while k_top.getparent() is not None and k_top.getparent() is not sp_tree:
@@ -3116,7 +3328,8 @@ def rewrite_deck_in_place(
                                     anchor_before = sp_children[earliest_pos]
                                     sp_tree.remove(pic_top)
                                     sp_tree.insert(list(sp_tree).index(anchor_before), pic_top)
-                                    _dim_demoted_picture_for_contrast(pic_el, overlapped_text_els)
+                                    if not is_cutout_result:
+                                        _dim_demoted_picture_for_contrast(pic_el, overlapped_text_els)
                 continue
 
             # Unreplaced picture layers:
@@ -3230,6 +3443,143 @@ def rewrite_deck_in_place(
             for rel in list(sl_rels):
                 if rel.get("Id") in removed_ids:
                     sl_rels.remove(rel)
+
+        # 2a-bis. Re-center badge text inside <p:grpSp> circles/medallions whose upper icon <p:pic> was hidden,
+        # center wide summary captions spanning symmetric >=3 sibling badge rows, and rebalance 2-column vertical voids.
+        removed_bottom_half_boxes = [
+            p_box_rm
+            for pi_rm, (pic_el_rm, p_box_rm) in enumerate(pic_items)
+            if (pi_rm in hide_pic_ids or pi_rm in coext_removed_pic_ids or pic_el_rm in to_remove_els)
+            and p_box_rm[1] >= slide_size_pt[1] * 0.52
+            and 6000.0 <= (p_box_rm[2] * p_box_rm[3]) <= 0.25 * s_area_total
+        ]
+        # Refresh kept_slot_items boxes from live world coordinates (after badge widening)
+        live_world_by_el = {el_w: bx_w for _ln_w, el_w, bx_w in _iter_tree_world(sp_tree)}
+        kept_slot_items = [
+            (ksid_r, kel_r, live_world_by_el.get(kel_r, sp_boxes.get(ksid_r, kbx_r)))
+            for ksid_r, kel_r, kbx_r in kept_slot_items
+            if kel_r.getparent() is not None
+        ]
+        for ksid_r, _kel_r, kbx_r in kept_slot_items:
+            sp_boxes[ksid_r] = kbx_r
+
+        # (i) Vertically & horizontally center single badge label inside a <p:grpSp> medallion after its icon pic was removed
+        for _ln_g, grp_el, gbx in list(_iter_tree_world(sp_tree)):
+            if _ln_g != "grpSp" or not (80.0 <= gbx[2] <= 230.0 and 80.0 <= gbx[3] <= 230.0):
+                continue
+            if len(grp_el.findall(f".//{{{P_NS}}}pic")) > 0:
+                continue
+            grp_slots = [
+                (ks_g, ke_g, kb_g)
+                for ks_g, ke_g, kb_g in kept_slot_items
+                if ke_g in set(grp_el.findall(f".//{{{P_NS}}}sp"))
+            ]
+            if len(grp_slots) == 1:
+                ks_g, ke_g, kb_g = grp_slots[0]
+                dy_med = round((gbx[1] + (gbx[3] - kb_g[3]) * 0.5) - kb_g[1], 1)
+                dx_med = round((gbx[0] + (gbx[2] - kb_g[2]) * 0.5) - kb_g[0], 1)
+                if abs(dy_med) >= 4.0 or abs(dx_med) >= 3.0:
+                    _shift_shape_world_pt(ke_g, dx=dx_med, dy=dy_med)
+                    new_kb = (kb_g[0] + dx_med, kb_g[1] + dy_med, kb_g[2], kb_g[3])
+                    sp_boxes[ks_g] = new_kb
+                    kept_slot_items = [
+                        (ks_g, ke_g, new_kb) if s_i == ks_g else (s_i, e_i, b_i)
+                        for s_i, e_i, b_i in kept_slot_items
+                    ]
+                bp_g = ke_g.find(f"{{{P_NS}}}txBody/{{{A_NS}}}bodyPr")
+                if bp_g is not None:
+                    bp_g.set("anchor", "ctr")
+
+        # (ii) Center wide summary captions positioned symmetrically beneath/above a >=3-item horizontal sibling row
+        horz_candidates = [
+            (ks_h, ke_h, kb_h)
+            for ks_h, ke_h, kb_h in kept_slot_items
+            if 28.0 <= kb_h[2] <= 260.0 and 16.0 <= kb_h[3] <= 90.0 and kb_h[1] >= 100.0
+        ]
+        used_row_sids: set[str] = set()
+        for i_r, (sid_a, _el_a, bx_a) in enumerate(horz_candidates):
+            if sid_a in used_row_sids:
+                continue
+            row_grp = [(sid_a, _el_a, bx_a)]
+            for j_r in range(i_r + 1, len(horz_candidates)):
+                sid_b, el_b, bx_b = horz_candidates[j_r]
+                if (
+                    abs((bx_b[1] + bx_b[3] * 0.5) - (bx_a[1] + bx_a[3] * 0.5)) <= 16.0
+                    and max(bx_a[2], bx_b[2]) <= min(bx_a[2], bx_b[2]) * 1.35 + 8.0
+                    and abs((bx_b[0] + bx_b[2] * 0.5) - (bx_a[0] + bx_a[2] * 0.5)) >= 55.0
+                ):
+                    row_grp.append((sid_b, el_b, bx_b))
+            if len(row_grp) >= 3:
+                for s_m, _, _ in row_grp:
+                    used_row_sids.add(s_m)
+                rx0 = min(b[0] for _, _, b in row_grp)
+                rx1 = max(b[0] + b[2] for _, _, b in row_grp)
+                ry1 = max(b[1] + b[3] for _, _, b in row_grp)
+                row_span_w = rx1 - rx0
+                row_cx = (rx0 + rx1) * 0.5
+                for ks_c, ke_c, kb_c in list(kept_slot_items):
+                    if ks_c in used_row_sids:
+                        continue
+                    cap_cx = kb_c[0] + kb_c[2] * 0.5
+                    if (
+                        kb_c[2] >= max(240.0, row_span_w * 0.68)
+                        and kb_c[3] <= 115.0
+                        and abs(cap_cx - row_cx) <= 44.0
+                        and -8.0 <= (kb_c[1] - ry1) <= 95.0
+                    ):
+                        ps_c = ke_c.findall(f".//{{{A_NS}}}p")
+                        if 1 <= len(ps_c) <= 3:
+                            max_p_u = max(
+                                (cjk_units("".join(t.text or "" for t in p_c.findall(f".//{{{A_NS}}}t")).strip()) for p_c in ps_c),
+                                default=0.0,
+                            )
+                            if max_p_u <= 22.0:
+                                bp_c = ke_c.find(f"{{{P_NS}}}txBody/{{{A_NS}}}bodyPr")
+                                if bp_c is not None:
+                                    bp_c.set("wrap", "square")
+                                for p_c in ps_c:
+                                    ppr_c = p_c.find(f"{{{A_NS}}}pPr")
+                                    if ppr_c is None:
+                                        ppr_c = ET.Element(f"{{{A_NS}}}pPr")
+                                        p_c.insert(0, ppr_c)
+                                    ppr_c.set("algn", "ctr")
+                                dx_cap = round(row_cx - cap_cx, 1)
+                                if abs(dx_cap) >= 3.0:
+                                    _shift_shape_world_pt(ke_c, dx=dx_cap)
+                                    sp_boxes[ks_c] = (kb_c[0] + dx_cap, kb_c[1], kb_c[2], kb_c[3])
+
+        # (iii) Rebalance 2-column vertical void when >=2 bottom-half placeholder frames were removed on one side
+        if len(removed_bottom_half_boxes) >= 2:
+            rm_right = [b for b in removed_bottom_half_boxes if (b[0] + b[2] * 0.5) >= slide_size_pt[0] * 0.50]
+            rm_left = [b for b in removed_bottom_half_boxes if (b[0] + b[2] * 0.5) < slide_size_pt[0] * 0.50]
+            target_right = len(rm_right) >= 2 and len(rm_left) == 0
+            target_left = len(rm_left) >= 2 and len(rm_right) == 0
+            if target_right or target_left:
+                left_max_y = 0.0
+                right_max_y = 0.0
+                top_shapes_with_box: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
+                for ch_top in list(sp_tree):
+                    ln_top = ch_top.tag.split("}")[-1]
+                    if ln_top in ("nvGrpSpPr", "grpSpPr", "extLst"):
+                        continue
+                    bx_top = live_world_by_el.get(ch_top)
+                    if bx_top is None or bx_top[2] >= slide_size_pt[0] * 0.80 or bx_top[1] < 130.0:
+                        continue
+                    top_shapes_with_box.append((ch_top, bx_top))
+                    cx_top = bx_top[0] + bx_top[2] * 0.5
+                    if cx_top < slide_size_pt[0] * 0.48:
+                        left_max_y = max(left_max_y, bx_top[1] + bx_top[3])
+                    elif cx_top > slide_size_pt[0] * 0.52:
+                        right_max_y = max(right_max_y, bx_top[1] + bx_top[3])
+                gap_y = (left_max_y - right_max_y) if target_right else (right_max_y - left_max_y)
+                if gap_y >= 115.0:
+                    shift_base = round(min(46.0, gap_y * 0.28), 1)
+                    for ch_s, bx_s in top_shapes_with_box:
+                        cx_s = bx_s[0] + bx_s[2] * 0.5
+                        on_target_side = (cx_s > slide_size_pt[0] * 0.50) if target_right else (cx_s < slide_size_pt[0] * 0.50)
+                        if on_target_side and bx_s[1] >= 138.0:
+                            extra_low = 14.0 if bx_s[1] >= 260.0 else 0.0
+                            _shift_shape_world_pt(ch_s, dy=shift_base + extra_low)
 
         # 2b. Card Photo-Void Vertical Reflow: when interior card photos are hidden without replacement,
         # re-center below-card column text straight into the vacated glowing card frames so cards never sit blank.

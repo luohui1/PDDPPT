@@ -339,7 +339,7 @@ openppt rewrite work/custom_assembled.pptx \
 
 Both cloud template vaults are publicly accessible and cached on demand under `.cache/openppt/` with **zero API keys required (strictly restricted to personal study and non-commercial academic research)**:
 
-- **3D Flagship Vault (ModelScope)**: `KongFU0/pptx-cool-vault-v12` — `170` full 3D competition/roadshow templates (`3,137` slides), `634` single-slide capsules, and `24` display/calligraphy fonts.
+- **3D Flagship Vault (Hugging Face + `hf-mirror.com` + ModelScope fallback)**: `Luohui1/pptx-cool-vault-v13` (fallback `KongFU0/pptx-cool-vault-v13`) — `170` full 3D competition/roadshow templates (`3,137` slides), `634` single-slide capsules, and `24` display/calligraphy fonts.
 - **Academic Scientific Vault (Hugging Face + automatic `hf-mirror.com` failover)**: `Luohui1/scientific-pptx-templates` — `201` scientific, NSFC grant, literature seminar, and thesis defense templates.
 
 ---
