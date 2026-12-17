@@ -40,7 +40,7 @@ Most AI presentation tools either **draw flat toy boxes from scratch** (lacking 
 
 - **Dual Flagship Modes**: Covers both **3D Commercial / Competition Roadshows** (`170` 3D decks, `3,137` slides) and **Real-Paper Academic Seminars & Grant Defenses** (`201` scientific decks + 300-DPI `arXiv`/PDF figure extraction).
 - **100% Native Editable in PowerPoint**: Every text frame, `<a:tbl>` matrix, `.xlsx`-backed 3D/2.5D `<c:chart>`, and transparent foreground cutout is a genuine OOXML object ready for instant editing in Microsoft PowerPoint, Keynote, or WPS.
-- **1-Pass Agent Ergonomics**: `openppt assemble` automatically emits a pre-wired `spec_template.json` ordered by visual reading position with CJK width budgets and explicit visual `layer_role` tags, enabling any tool-using LLM Agent to deliver publication-grade slides in a single pass.
+- **Contract-Driven Compilation & Closed-Loop Visual QA**: `openppt assemble` emits a pre-wired `spec_template.json` ordered by visual reading position with CJK width budgets, sibling component groups, and visual `layer_role` tags; paired with `rewrite --render-dir` visual inspection and 1-second `swap-slide` hot-swaps, tool- and vision-capable LLM Agents deliver reliable slides without manual XML guesswork.
 
 ---
 
@@ -48,7 +48,7 @@ Most AI presentation tools either **draw flat toy boxes from scratch** (lacking 
 
 ## 🎨 Real PowerPoint COM Gallery
 
-> Every slide below was generated in **1 pass** by an AI Agent using `PDDPPT (openppt)` and rendered directly at `1920x1080` via desktop Microsoft PowerPoint COM without manual touch-ups.
+> Every slide below was compiled by an AI Agent using `PDDPPT (openppt)` with rendered visual QA and exported directly at `1920x1080` via desktop Microsoft PowerPoint COM without manual touch-ups.
 
 ### 1. 3D Commercial & Competition Flagship Line (`--mode flagship_3d`)
 Spans **9 dark and light 3D color families** (Cyan-Navy, Emerald Cyber, Crimson-Gold, Black-Gold, Ice-Blue Light 3D, Deep-Space Navy, etc.), automatically strips stacked donor scene overlays, and runs `u2net` neural foreground cutouts so product visuals float cleanly above 3D pedestals:
@@ -84,8 +84,8 @@ Includes **22 native OOXML chart types + 5 sky vector overlays** (CAGR jump brid
 | **Visual Layering & Cutouts** | Opaque square images block 3D stages | Flat rectangular embeds only | Leaks donor cars/streets/logos | **3-layer backdrop separation + `u2net` neural cutouts + optical bokeh blur** |
 | **Anti-Homogenization** | Converges to repetitive blue boxes | Static CSS themes | Frequent template collisions | **Stratified `catalog` across 9+6 color families + cross-run recency cooldown** |
 | **Real Paper Figure Pipeline** | Hallucinates fake diagrams & numbers | Manual screenshot copy-paste | Cannot parse PDF figures | **`paper-figs` extracts 300-DPI arXiv/PDF figures, captions & tables** |
-| **Privacy & Donor Hygiene** | N/A | N/A | Often leaks school crests & watermarks | **7-layer `sanitize` strips crests, corner logos, broken `.rels` & PII** |
-| **Openness & Token Cost** | Tied to proprietary LLM APIs | Frontend coding required | Pay-per-deck cloud upload | **Open Source (Non-Commercial) / Zero-Token vaults / Runs locally with any Agent** |
+| **Privacy & Donor Hygiene** | N/A | N/A | Often leaks school crests & watermarks | **7-layer `sanitize` (metadata, text, corner logos/crests) + rendered visual QA** |
+| **Openness & Licensing** | Tied to proprietary LLM APIs | Frontend coding required | Pay-per-deck cloud upload | **MIT Engine Source (Cloud Templates Non-Commercial) / Zero-Token local CLI** |
 
 ---
 
@@ -181,46 +181,45 @@ Add the stdio server to your MCP client config to expose `openppt_assemble`, `op
 
 Click the top-right copy button on any block below, replace `[...]` with your topic or file path, and send it straight to Claude Code, Codex, Cursor, or Antigravity:
 
-- **1) Zero-Config First-Time Bootstrap (Auto-Install Skill + Build Deck)**
+- **1) Zero-Config First-Time Bootstrap (Auto-Install Skill + Plan Page Count & Outline First)**
 
 ```text
 Please install and load the presentation skill from https://github.com/luohui1/PDDPPT (pip install "openppt[vault,render]" and read SKILL.md in full).
-Then create an 8-slide, 100% native editable PowerPoint (.pptx) deck for: [INSERT YOUR TOPIC OR LOCAL .md / .docx / .pdf PATH].
-1. Browse stratified template families via catalog and preserve the designer's native palette (--style auto) instead of defaulting to a repetitive blue deck;
-2. Compile real metrics into embedded-.xlsx 3D/2.5D charts and native OOXML tables without fabricating placeholder numbers;
-3. Render the 1080p overview_grid.png and visually inspect every slide — hot-swap any sparse, overcrowded, or structurally mismatched slide via swap-slide before delivering the final .pptx.
+I want to create a 100% native editable PowerPoint (.pptx) deck for: [INSERT YOUR TOPIC OR LOCAL .md / .docx / .pdf PATH].
+1. First ask me for my preferred slide count tier (e.g., 12-16 slides standard or 18-24 slides full defense) and propose a slide-by-slide chapter & scene outline before assembling;
+2. Browse stratified template families via catalog and preserve the designer's native palette (--style auto), compiling real metrics into embedded-.xlsx 3D/2.5D charts and native OOXML tables;
+3. Render the 1080p overview_grid.png and visually inspect every slide — hot-swap any sparse, overcrowded, or mismatched slide via swap-slide before delivering the final .pptx.
 ```
 
-- **2) 3D Hard-Tech / Startup Pitch & Competition Roadshow**
+- **2) 3D Hard-Tech / Startup Pitch & Competition Roadshow (14-20 Slides Full Deck)**
 
 ```text
-Use the PDDPPT (openppt) skill to build an [8]-slide 3D flagship pitch deck for "[NeuroGuide — Flexible Magnetic-Navigation Bronchoscopic Surgical Robot]".
+Use the PDDPPT (openppt) skill to build a [15]-slide (or confirm the slide count and slide-by-slide outline with me first) 3D flagship pitch deck for "[NeuroGuide — Flexible Magnetic-Navigation Bronchoscopic Surgical Robot]".
 Requirements:
-1. Run catalog (--mode flagship_3d) to select a high-craft, non-repeating 3D template and keep its native lighting and palette (--style auto);
-2. Place transparent foreground product cutouts floating cleanly over the 3D glowing pedestals while stripping any leftover donor background photos;
-3. Include native .xlsx-backed 3D volumetric charts for clinical/market growth and a multi-column comparison table;
-4. Render overview_grid.png for closed-loop visual QA (zero text overlap, zero hollow slides, zero split-character glitches) and deliver both the editable .pptx and preview grid.
+1. Plan a well-paced multi-chapter structure (including section dividers, pain points, system architecture, workflow, clinical benchmarks, competitor matrix, business model, IP & team) with one focused idea per slide rather than cramming everything into 7-8 slides;
+2. Select a non-repeating 3D template via catalog (--style auto) and place transparent foreground product cutouts over the 3D glowing pedestals;
+3. Use native .xlsx-backed 3D volumetric charts and comparison tables for quantitative validation;
+4. Render overview_grid.png for closed-loop visual QA and deliver both the editable .pptx and preview grid.
 ```
 
-- **3) Real `arXiv` / Local PDF Academic Seminar & Grant Defense (300-DPI Figures + University Crest)**
+- **3) Real `arXiv` / Local PDF Academic Seminar & Grant Defense (14-18 Slides + 300-DPI Figures + Crest)**
 
 ```text
-Use the PDDPPT (openppt) skill to create an [8]-slide academic seminar presentation for paper [arXiv:2501.12948 (or local .pdf path)].
+Use the PDDPPT (openppt) skill to create a [15]-slide academic seminar presentation for paper [arXiv:2501.12948 (or local .pdf path)] (propose the slide-by-slide outline for my confirmation first, or expand automatically across all paper sections).
 Presenter affiliation: [Tsinghua University (or "none" for a clean crest-free deck)].
 Requirements:
 1. Extract 300-DPI original paper architecture diagrams, curves, and captions via paper-figs, and fetch our official transparent university emblem via fetch-emblem (while stripping all leftover donor school logos);
-2. Select a clean, distinctive academic master from catalog --mode scientific;
-3. Populate method and experiment slides strictly with the extracted original paper figures and real benchmark numbers;
-4. Render 1080p previews to verify visual balance and readability before delivering the final editable .pptx.
+2. Select a clean academic master from catalog --mode scientific and dedicate separate slides to motivation, method pipeline, core algorithms, main benchmark tables, and ablation studies without fabricating numbers;
+3. Render 1080p previews to verify visual balance, monotonic section numbering, and readability before delivering the final editable .pptx.
 ```
 
 - **4) Deconstruct & Reuse My Own Local `.pptx` Template (100% Non-Destructive)**
 
 ```text
-Use the PDDPPT (openppt) skill to deconstruct my local template "[D:/templates/my_organization_template.pptx]" without modifying the original file, and build an [8]-slide presentation on "[2026 Core R&D Milestones & Product Roadmap]" in my template's exact visual style.
+Use the PDDPPT (openppt) skill to deconstruct my local template "[D:/templates/my_organization_template.pptx]" without modifying the original file, and build a new presentation on "[2026 Core R&D Milestones & Product Roadmap]".
 Requirements:
-1. Run inspect-template to map every slide's role, automatically skip vendor promo / copyright / icon-dump pages, and preserve my template's native logos and master palette;
-2. Select and sequence the best-fitting layouts for my content (reusing strong content layouts as needed) and automatically merge any split single-character cover title boxes;
+1. Run inspect-template (skipping vendor promo / copyright / icon-dump pages), show me the available layout inventory, and confirm my target slide count (e.g., 12-18 slides) and slide-by-slide layout plan first;
+2. Preserve my template's native logos and master palette, reuse strong content layouts across slides as needed, and automatically merge split single-character cover title boxes;
 3. Rewrite in place and render overview_grid.png for final visual QA before delivering the finished .pptx.
 ```
 
@@ -245,7 +244,7 @@ openppt assemble \
   --mode flagship_3d \
   --style auto \
   --anchor-query "11-畅行有方" \
-  --scenes cover,pain_points,tech_architecture,market_charts,comparison_table,business_model,closing \
+  --scenes cover,toc,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,market_charts,business_model,closing \
   -o work/assembled.pptx \
   --contract work/contract.json \
   --spec-template work/spec_template.json
@@ -282,7 +281,7 @@ openppt assemble \
   --mode scientific \
   --style auto \
   --anchor-query "红色-无校徽版-组会文献汇报" \
-  --scenes cover,toc,pain_points,method_pipeline,experiment_validation,paper_overview,core_advantages,closing \
+  --scenes cover,toc,section_divider,pain_points,paper_overview,section_divider,method_pipeline,tech_architecture,core_advantages,section_divider,experiment_validation,ablation_study,comparison_table,timeline_roadmap,closing \
   -o work/paper_assembled.pptx \
   --contract work/paper_contract.json \
   --spec-template work/paper_spec_template.json
@@ -308,7 +307,7 @@ openppt inspect-template my_company_template.pptx -o work/tpl_profile/ --render
 openppt assemble \
   --template my_company_template.pptx \
   --topic "2026 Annual Product Strategy" \
-  --slides 1,2,4,4,7,9,12 \
+  --slides 1,2,3,4,4,6,7,8,9,11,12,14,16 \
   -o work/custom_assembled.pptx \
   --contract work/custom_contract.json \
   --spec-template work/custom_spec_template.json

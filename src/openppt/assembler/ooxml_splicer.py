@@ -26,6 +26,474 @@ REL_TYPE_TAGS = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 
 CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
 AUDIO_VIDEO_EXTS = (".mp3", ".wav", ".m4a", ".wma", ".aac", ".ogg", ".mp4", ".avi", ".wmv", ".mov")
+BACKDROP_GRAFT_NAME = "openppt_backdrop_graft"
+
+_PRESET_COLOR_RGB: dict[str, Tuple[int, int, int]] = {
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "navy": (0, 0, 128),
+    "darkblue": (0, 0, 139),
+    "midnightblue": (25, 25, 112),
+    "darkslategray": (47, 79, 79),
+    "dimgray": (105, 105, 105),
+    "gray": (128, 128, 128),
+    "silver": (192, 192, 192),
+    "lightgray": (211, 211, 211),
+    "whitesmoke": (245, 245, 245),
+    "ivory": (255, 255, 240),
+}
+
+
+def _tag_grafted_backdrop_element(el: ET._Element) -> None:
+    """Tag grafted backdrop shapes/pictures with `openppt_backdrop_graft` so slot_contract never marks them as content_photo."""
+    ln = el.tag.split("}")[-1]
+    if ln == "pic":
+        nv = el.find(f"{{{P_NS}}}nvPicPr/{{{P_NS}}}cNvPr")
+        if nv is not None:
+            nv.set("name", BACKDROP_GRAFT_NAME)
+    elif ln == "sp":
+        nv = el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+        if nv is not None:
+            nv.set("name", BACKDROP_GRAFT_NAME)
+    for sub_pic in el.findall(f".//{{{P_NS}}}pic"):
+        nv = sub_pic.find(f"{{{P_NS}}}nvPicPr/{{{P_NS}}}cNvPr")
+        if nv is not None:
+            nv.set("name", BACKDROP_GRAFT_NAME)
+
+
+def _rgb_rel_lum(rgb: Tuple[int, int, int]) -> float:
+    r, g, b = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _apply_ooxml_color_mods(rgb: Tuple[int, int, int], clr_el: ET._Element) -> Tuple[Tuple[int, int, int], float]:
+    r, g, b = float(rgb[0]), float(rgb[1]), float(rgb[2])
+    alpha = 1.0
+    for ch in clr_el:
+        ln = ch.tag.split("}")[-1]
+        val_s = ch.get("val") or ""
+        if not val_s.lstrip("-").isdigit():
+            continue
+        frac = int(val_s) / 100000.0
+        if ln == "alpha":
+            alpha = max(0.0, min(1.0, frac))
+        elif ln == "shade":
+            f = max(0.0, min(1.0, frac))
+            r, g, b = r * f, g * f, b * f
+        elif ln == "tint":
+            f = max(0.0, min(1.0, frac))
+            r = r * f + 255.0 * (1.0 - f)
+            g = g * f + 255.0 * (1.0 - f)
+            b = b * f + 255.0 * (1.0 - f)
+        elif ln == "lumMod":
+            r, g, b = r * frac, g * frac, b * frac
+        elif ln == "lumOff":
+            off = 255.0 * frac
+            r, g, b = r + off, g + off, b + off
+    out_rgb = (
+        max(0, min(255, int(round(r)))),
+        max(0, min(255, int(round(g)))),
+        max(0, min(255, int(round(b)))),
+    )
+    return out_rgb, alpha
+
+
+def _resolve_color_container(
+    container: Optional[ET._Element],
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+) -> Optional[Tuple[Tuple[int, int, int], float]]:
+    if container is None:
+        return None
+    for ch in container:
+        ln = ch.tag.split("}")[-1]
+        if ln == "srgbClr":
+            hx = (ch.get("val") or "").strip()
+            if len(hx) == 6:
+                try:
+                    base = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+                    return _apply_ooxml_color_mods(base, ch)
+                except ValueError:
+                    pass
+        elif ln == "sysClr":
+            hx = (ch.get("lastClr") or "").strip()
+            if len(hx) == 6:
+                try:
+                    base = (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+                    return _apply_ooxml_color_mods(base, ch)
+                except ValueError:
+                    pass
+            val = (ch.get("val") or "").lower()
+            base = (0, 0, 0) if "text" in val else (255, 255, 255)
+            return _apply_ooxml_color_mods(base, ch)
+        elif ln == "prstClr":
+            val = (ch.get("val") or "").lower()
+            if val in _PRESET_COLOR_RGB:
+                return _apply_ooxml_color_mods(_PRESET_COLOR_RGB[val], ch)
+        elif ln == "schemeClr":
+            key = (ch.get("val") or "").strip()
+            base = scheme_rgb.get(key)
+            if base is not None:
+                return _apply_ooxml_color_mods(base, ch)
+    return None
+
+
+def _resolve_slide_chain_and_scheme(
+    fmap: dict[str, bytes],
+    slide_part: Optional[str],
+    *,
+    slide_rels_el: Optional[ET._Element] = None,
+    layout_override: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str], dict[str, Tuple[int, int, int]]]:
+    layout_part = layout_override
+    if layout_part is None and slide_part:
+        rels_el = slide_rels_el
+        if rels_el is None and _rels_path_for(slide_part) in fmap:
+            rels_el = ET.fromstring(fmap[_rels_path_for(slide_part)])
+        if rels_el is not None:
+            for r in rels_el:
+                if r.get("Type") == REL_TYPE_LAYOUT:
+                    layout_part = _resolve_rel_target(slide_part, r.get("Target", ""))
+                    break
+
+    master_part: Optional[str] = None
+    if layout_part and _rels_path_for(layout_part) in fmap:
+        for r in ET.fromstring(fmap[_rels_path_for(layout_part)]):
+            if r.get("Type") == REL_TYPE_MASTER:
+                master_part = _resolve_rel_target(layout_part, r.get("Target", ""))
+                break
+
+    theme_part: Optional[str] = None
+    if master_part and _rels_path_for(master_part) in fmap:
+        for r in ET.fromstring(fmap[_rels_path_for(master_part)]):
+            if (r.get("Type") or "").endswith("/theme"):
+                theme_part = _resolve_rel_target(master_part, r.get("Target", ""))
+                break
+    if not theme_part:
+        theme_cands = sorted(k for k in fmap if k.startswith("ppt/theme/theme") and k.endswith(".xml"))
+        theme_part = theme_cands[0] if theme_cands else None
+
+    raw_theme: dict[str, Tuple[int, int, int]] = {
+        "dk1": (0, 0, 0),
+        "lt1": (255, 255, 255),
+        "dk2": (30, 41, 59),
+        "lt2": (241, 245, 249),
+        "accent1": (37, 99, 235),
+    }
+    if theme_part and theme_part in fmap:
+        try:
+            t_root = ET.fromstring(fmap[theme_part])
+            cs = t_root.find(f".//{{{A_NS}}}clrScheme")
+            if cs is not None:
+                for slot_el in cs:
+                    sln = slot_el.tag.split("}")[-1]
+                    resolved = _resolve_color_container(slot_el, raw_theme)
+                    if resolved is not None:
+                        raw_theme[sln] = resolved[0]
+        except Exception:
+            pass
+
+    scheme_rgb = dict(raw_theme)
+    clr_map = {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
+    if master_part and master_part in fmap:
+        try:
+            m_root = ET.fromstring(fmap[master_part])
+            cm = m_root.find(f"{{{P_NS}}}clrMap")
+            if cm is not None:
+                for k, v in cm.attrib.items():
+                    clr_map[k] = v
+        except Exception:
+            pass
+    for alias_k, target_k in clr_map.items():
+        if target_k in raw_theme:
+            scheme_rgb[alias_k] = raw_theme[target_k]
+    scheme_rgb.setdefault("phClr", scheme_rgb.get("accent1", (37, 99, 235)))
+    return layout_part, master_part, scheme_rgb
+
+
+def _raster_blob_lum_alpha(blob: bytes) -> Optional[Tuple[float, float]]:
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            rgba = im.convert("RGBA").resize((24, 16), Image.Resampling.BILINEAR)
+            px = list(rgba.getdata())
+            if not px:
+                return None
+            tot_a = 0.0
+            w_lum = 0.0
+            for r, g, b, a in px:
+                af = a / 255.0
+                tot_a += af
+                w_lum += af * (0.2126 * (r / 255.0) + 0.7152 * (g / 255.0) + 0.0722 * (b / 255.0))
+            mean_a = tot_a / len(px)
+            if tot_a <= 1e-4:
+                return (1.0, 0.0)
+            return (w_lum / tot_a, mean_a)
+    except Exception:
+        return None
+
+
+def _resolve_blip_lum_alpha(
+    container: ET._Element,
+    owner_part: Optional[str],
+    fmap: dict[str, bytes],
+    rels_el_override: Optional[ET._Element] = None,
+) -> Optional[Tuple[float, float]]:
+    blip = container.find(f".//{{{A_NS}}}blip")
+    if blip is None or not owner_part:
+        return None
+    rid = blip.get(f"{{{R_NS}}}embed") or ""
+    if not rid:
+        return None
+    rels_el = rels_el_override
+    if rels_el is None and _rels_path_for(owner_part) in fmap:
+        rels_el = ET.fromstring(fmap[_rels_path_for(owner_part)])
+    if rels_el is None:
+        return None
+    media_part: Optional[str] = None
+    for r in rels_el:
+        if r.get("Id") == rid and r.get("TargetMode") != "External":
+            media_part = _resolve_rel_target(owner_part, r.get("Target", ""))
+            break
+    if not media_part or media_part not in fmap:
+        return None
+    res = _raster_blob_lum_alpha(fmap[media_part])
+    if res is None:
+        return None
+    lum, alpha = res
+    amf = blip.find(f"{{{A_NS}}}alphaModFix")
+    if amf is not None and (amf.get("amt") or "").isdigit():
+        alpha *= max(0.0, min(1.0, int(amf.get("amt", "100000")) / 100000.0))
+    return (lum, alpha)
+
+
+def _fill_container_lum_alpha(
+    fill_parent: Optional[ET._Element],
+    owner_part: Optional[str],
+    fmap: dict[str, bytes],
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+    rels_el_override: Optional[ET._Element] = None,
+) -> Optional[Tuple[float, float]]:
+    if fill_parent is None:
+        return None
+    if fill_parent.find(f"{{{A_NS}}}noFill") is not None:
+        return (1.0, 0.0)
+    sf = fill_parent.find(f"{{{A_NS}}}solidFill")
+    if sf is not None:
+        ca = _resolve_color_container(sf, scheme_rgb)
+        if ca is not None:
+            return (_rgb_rel_lum(ca[0]), ca[1])
+    gf = fill_parent.find(f"{{{A_NS}}}gradFill")
+    if gf is not None:
+        stops = gf.findall(f".//{{{A_NS}}}gs")
+        vals = [c for s in stops if (c := _resolve_color_container(s, scheme_rgb)) is not None]
+        if vals:
+            avg_l = sum(_rgb_rel_lum(c[0]) for c in vals) / len(vals)
+            avg_a = sum(c[1] for c in vals) / len(vals)
+            return (avg_l, avg_a)
+    bf = fill_parent.find(f"{{{A_NS}}}blipFill")
+    if bf is None and fill_parent.tag.endswith("}pic"):
+        bf = fill_parent.find(f"{{{P_NS}}}blipFill")
+    if bf is not None:
+        return _resolve_blip_lum_alpha(bf, owner_part, fmap, rels_el_override=rels_el_override)
+    return None
+
+
+def _bg_element_lum_alpha(
+    bg_el: ET._Element,
+    owner_part: Optional[str],
+    fmap: dict[str, bytes],
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+    rels_el_override: Optional[ET._Element] = None,
+) -> Optional[Tuple[float, float]]:
+    bg_pr = bg_el.find(f"{{{P_NS}}}bgPr")
+    if bg_pr is not None:
+        return _fill_container_lum_alpha(bg_pr, owner_part, fmap, scheme_rgb, rels_el_override=rels_el_override)
+    bg_ref = bg_el.find(f"{{{P_NS}}}bgRef")
+    if bg_ref is not None:
+        idx_s = (bg_ref.get("idx") or "0").strip()
+        if idx_s in ("0", "1000"):
+            return None
+        ca = _resolve_color_container(bg_ref, scheme_rgb)
+        if ca is not None:
+            return (_rgb_rel_lum(ca[0]), ca[1])
+    return None
+
+
+def _shape_element_lum_alpha(
+    ch: ET._Element,
+    owner_part: Optional[str],
+    fmap: dict[str, bytes],
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+    rels_el_override: Optional[ET._Element] = None,
+) -> Optional[Tuple[float, float]]:
+    ln = ch.tag.split("}")[-1]
+    if ln == "pic":
+        bf = ch.find(f"{{{P_NS}}}blipFill")
+        if bf is not None:
+            return _resolve_blip_lum_alpha(bf, owner_part, fmap, rels_el_override=rels_el_override)
+        return None
+    if ln == "sp":
+        sp_pr = ch.find(f"{{{P_NS}}}spPr")
+        res = _fill_container_lum_alpha(sp_pr, owner_part, fmap, scheme_rgb, rels_el_override=rels_el_override)
+        if res is not None:
+            return res
+        fref = ch.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef")
+        if fref is not None and (fref.get("idx") or "0") != "0":
+            ca = _resolve_color_container(fref, scheme_rgb)
+            if ca is not None:
+                return (_rgb_rel_lum(ca[0]), ca[1])
+    return None
+
+
+def _extract_full_canvas_backdrops_from_tree(
+    sp_tree: Optional[ET._Element],
+    sw_emu: int,
+    sh_emu: int,
+) -> list[ET._Element]:
+    out: list[ET._Element] = []
+    if sp_tree is None:
+        return out
+    started_fg = False
+    for ch in sp_tree:
+        ln = ch.tag.split("}")[-1]
+        if ln in ("nvGrpSpPr", "grpSpPr", "extLst"):
+            continue
+        if ch.find(f".//{{{P_NS}}}ph") is not None:
+            continue
+        xf = ch.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+        if xf is None:
+            xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+        if xf is None:
+            xf = ch.find(f"{{{P_NS}}}xfrm")
+        ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
+        if ext is None:
+            continue
+        cx = int(ext.get("cx", "0") or 0)
+        cy = int(ext.get("cy", "0") or 0)
+        tx = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
+        if not started_fg and ln in ("pic", "sp") and not tx and cx >= sw_emu * 0.85 and cy >= sh_emu * 0.80:
+            out.append(ch)
+            continue
+        if cx > 0 and cy > 0:
+            started_fg = True
+    return out
+
+
+def _estimate_slide_stage_luminance(
+    fmap: dict[str, bytes],
+    sl_root: ET._Element,
+    slide_part: str,
+    slide_sz: Tuple[int, int],
+    *,
+    slide_rels_el: Optional[ET._Element] = None,
+    layout_override: Optional[str] = None,
+) -> float:
+    sw, sh = slide_sz
+    layout_part, master_part, scheme_rgb = _resolve_slide_chain_and_scheme(
+        fmap,
+        slide_part,
+        slide_rels_el=slide_rels_el,
+        layout_override=layout_override,
+    )
+    lum = 1.0
+    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
+    sl_bg = c_sld.find(f"{{{P_NS}}}bg") if c_sld is not None else None
+    bg_tuple: Optional[Tuple[ET._Element, Optional[str], Optional[ET._Element]]] = None
+    if sl_bg is not None:
+        bg_tuple = (sl_bg, slide_part, slide_rels_el)
+    else:
+        for anc in (layout_part, master_part):
+            if anc and anc in fmap:
+                anc_csld = ET.fromstring(fmap[anc]).find(f"{{{P_NS}}}cSld")
+                anc_bg = anc_csld.find(f"{{{P_NS}}}bg") if anc_csld is not None else None
+                if anc_bg is not None:
+                    bg_tuple = (anc_bg, anc, None)
+                    break
+    if bg_tuple is not None:
+        bg_la = _bg_element_lum_alpha(bg_tuple[0], bg_tuple[1], fmap, scheme_rgb, rels_el_override=bg_tuple[2])
+        if bg_la is not None:
+            lum = lum * (1.0 - bg_la[1]) + bg_la[0] * bg_la[1]
+
+    show_master_on_sl = (sl_root.get("showMasterSp") or "1").lower() not in ("0", "false")
+    if show_master_on_sl:
+        lay_root = ET.fromstring(fmap[layout_part]) if (layout_part and layout_part in fmap) else None
+        show_master_on_lay = True
+        if lay_root is not None:
+            show_master_on_lay = (lay_root.get("showMasterSp") or "1").lower() not in ("0", "false")
+        if show_master_on_lay and master_part and master_part in fmap:
+            m_tree = ET.fromstring(fmap[master_part]).find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            for b_el in _extract_full_canvas_backdrops_from_tree(m_tree, sw, sh):
+                la = _shape_element_lum_alpha(b_el, master_part, fmap, scheme_rgb)
+                if la is not None:
+                    lum = lum * (1.0 - la[1]) + la[0] * la[1]
+        if lay_root is not None and layout_part:
+            l_tree = lay_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            for b_el in _extract_full_canvas_backdrops_from_tree(l_tree, sw, sh):
+                la = _shape_element_lum_alpha(b_el, layout_part, fmap, scheme_rgb)
+                if la is not None:
+                    lum = lum * (1.0 - la[1]) + la[0] * la[1]
+
+    sl_tree = c_sld.find(f"{{{P_NS}}}spTree") if c_sld is not None else None
+    for b_el in _extract_full_canvas_backdrops_from_tree(sl_tree, sw, sh):
+        la = _shape_element_lum_alpha(b_el, slide_part, fmap, scheme_rgb, rels_el_override=slide_rels_el)
+        if la is not None:
+            lum = lum * (1.0 - la[1]) + la[0] * la[1]
+    return max(0.0, min(1.0, lum))
+
+
+def _extract_anchor_dark_stage_bundle(
+    anchor_map: dict[str, bytes],
+    anchor_slides: list[str],
+    anchor_sz: Tuple[int, int],
+    clean_layout_path: str,
+) -> Tuple[float, Optional[Tuple[ET._Element, str]], list[Tuple[ET._Element, str]]]:
+    """Inspect anchor inner slide to determine if anchor is dark-stage and collect its `<p:bg>` + base backdrops."""
+    if not anchor_slides:
+        return 1.0, None, []
+    ref_part = anchor_slides[1] if len(anchor_slides) >= 2 else anchor_slides[0]
+    ref_root = ET.fromstring(anchor_map[ref_part])
+    ref_lum = _estimate_slide_stage_luminance(anchor_map, ref_root, ref_part, anchor_sz)
+    if ref_lum >= 0.35:
+        return ref_lum, None, []
+
+    sw, sh = anchor_sz
+    layout_part, master_part, scheme_rgb = _resolve_slide_chain_and_scheme(anchor_map, ref_part)
+    clean_master_part: Optional[str] = None
+    if _rels_path_for(clean_layout_path) in anchor_map:
+        for r in ET.fromstring(anchor_map[_rels_path_for(clean_layout_path)]):
+            if r.get("Type") == REL_TYPE_MASTER:
+                clean_master_part = _resolve_rel_target(clean_layout_path, r.get("Target", ""))
+                break
+
+    dark_bg: Optional[Tuple[ET._Element, str]] = None
+    for cand_part in (ref_part, layout_part, master_part):
+        if cand_part and cand_part in anchor_map:
+            csld = ET.fromstring(anchor_map[cand_part]).find(f"{{{P_NS}}}cSld")
+            bg_el = csld.find(f"{{{P_NS}}}bg") if csld is not None else None
+            if bg_el is not None:
+                la = _bg_element_lum_alpha(bg_el, cand_part, anchor_map, scheme_rgb)
+                if la is not None and la[1] >= 0.5 and la[0] < 0.35:
+                    dark_bg = (copy.deepcopy(bg_el), cand_part)
+                break
+
+    backdrops: list[Tuple[ET._Element, str]] = []
+    show_m_sl = (ref_root.get("showMasterSp") or "1").lower() not in ("0", "false")
+    if show_m_sl:
+        lay_root = ET.fromstring(anchor_map[layout_part]) if (layout_part and layout_part in anchor_map) else None
+        show_m_lay = (lay_root.get("showMasterSp") or "1").lower() not in ("0", "false") if lay_root is not None else True
+        if show_m_lay and master_part and master_part in anchor_map and master_part != clean_master_part:
+            m_tree = ET.fromstring(anchor_map[master_part]).find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            for b_el in _extract_full_canvas_backdrops_from_tree(m_tree, sw, sh):
+                backdrops.append((copy.deepcopy(b_el), master_part))
+        if lay_root is not None and layout_part and layout_part != clean_layout_path:
+            l_tree = lay_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            for b_el in _extract_full_canvas_backdrops_from_tree(l_tree, sw, sh):
+                backdrops.append((copy.deepcopy(b_el), layout_part))
+
+    ref_tree = ref_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    for b_el in _extract_full_canvas_backdrops_from_tree(ref_tree, sw, sh):
+        backdrops.append((copy.deepcopy(b_el), ref_part))
+
+    return ref_lum, dark_bg, backdrops
 
 
 def _rels_path_for(part_path: str) -> str:
@@ -241,6 +709,27 @@ def _gc_and_pack_pptx(
             out_map[p] = ET.tostring(ct_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
         elif max_raster_dim > 0 and p.startswith("ppt/media/"):
             out_map[p] = optimize_raster_blob(p, files_map[p], max_dim=max_raster_dim)
+        elif p.endswith(".xml") and p.startswith(("ppt/slides/", "ppt/slideLayouts/", "ppt/slideMasters/")):
+            try:
+                x_root = ET.fromstring(files_map[p])
+                cnvs = x_root.findall(f".//{{{P_NS}}}cNvPr")
+                ids_list = [nv.get("id") for nv in cnvs]
+                if len(ids_list) != len(set(ids_list)):
+                    seen_ids: Set[int] = set()
+                    mx_id = max([int(i) for i in ids_list if i and i.isdigit()] or [1])
+                    for nv in cnvs:
+                        ri = nv.get("id") or ""
+                        if ri.isdigit() and int(ri) >= 1 and int(ri) not in seen_ids:
+                            seen_ids.add(int(ri))
+                        else:
+                            mx_id += 1
+                            nv.set("id", str(mx_id))
+                            seen_ids.add(mx_id)
+                    out_map[p] = ET.tostring(x_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                else:
+                    out_map[p] = files_map[p]
+            except Exception:
+                out_map[p] = files_map[p]
         else:
             out_map[p] = files_map[p]
 
@@ -287,10 +776,16 @@ def _pick_cleanest_existing_anchor_layout(
         if k.startswith("ppt/slideLayouts/slideLayout") and k.endswith(".xml"):
             lrp = _rels_path_for(k)
             lay_master = ""
+            master_has_theme = False
             if lrp in anchor_map:
                 for lr in ET.fromstring(anchor_map[lrp]):
                     if lr.get("Type") == REL_TYPE_MASTER:
                         lay_master = _resolve_rel_target(k, lr.get("Target", ""))
+                        break
+            if lay_master and lay_master in anchor_map and _rels_path_for(lay_master) in anchor_map:
+                for mr in ET.fromstring(anchor_map[_rels_path_for(lay_master)]):
+                    if (mr.get("Type") or "").endswith("/theme") and _resolve_rel_target(lay_master, mr.get("Target", "")) in anchor_map:
+                        master_has_theme = True
                         break
             root = ET.fromstring(blob)
             ltype = (root.get("type") or "").lower()
@@ -301,9 +796,10 @@ def _pick_cleanest_existing_anchor_layout(
                     ln = ch.tag.split("}")[-1]
                     if ln in ("sp", "pic", "grpSp", "graphicFrame") and ch.find(f".//{{{P_NS}}}ph") is None:
                         non_ph += 1
+            chain_pen = 0 if (lay_master and master_has_theme) else 20000
             master_pen = 0 if (not active_masters or lay_master in active_masters) else 5000
             active_lay_bonus = -2 if k in active_layouts else 0
-            score = master_pen + non_ph * 10 + (0 if ltype == "blank" else 3) + active_lay_bonus
+            score = chain_pen + master_pen + non_ph * 10 + (0 if ltype == "blank" else 3) + active_lay_bonus
             if score < best_score:
                 best_score = score
                 best_path = k
@@ -385,7 +881,7 @@ def extract_inherited_bg_or_backdrops(
 
 
 def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
-    """Remove timing triggers, custDataLst/tags, creationId GUIDs, and any resulting empty extLst."""
+    """Remove timing triggers, custDataLst/tags, creationId GUIDs, empty extLst, and duplicate cNvPr shape IDs."""
     for t_el in list(sl_root.findall(f"{{{P_NS}}}timing")):
         sl_root.remove(t_el)
     for tag_ln in ("custDataLst", "tags"):
@@ -398,6 +894,18 @@ def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
                 ext_lst.remove(ext_el)
         if len(ext_lst) == 0 and ext_lst.getparent() is not None:
             ext_lst.getparent().remove(ext_lst)
+
+    seen_cnv_ids: Set[int] = set()
+    all_cnv = sl_root.findall(f".//{{{P_NS}}}cNvPr")
+    max_cnv_id = max([int(nv.get("id", "1")) for nv in all_cnv if (nv.get("id") or "").isdigit()] or [1])
+    for nv in all_cnv:
+        raw_id = nv.get("id") or ""
+        if raw_id.isdigit() and int(raw_id) >= 1 and int(raw_id) not in seen_cnv_ids:
+            seen_cnv_ids.add(int(raw_id))
+        else:
+            max_cnv_id += 1
+            nv.set("id", str(max_cnv_id))
+            seen_cnv_ids.add(max_cnv_id)
 
 
 def _scale_shape_element_if_needed(ch: ET._Element, donor_sz: Tuple[int, int], anchor_sz: Tuple[int, int]) -> None:
@@ -641,8 +1149,15 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                 del dest_map[old_sl]
 
         clean_layout_path = _pick_cleanest_existing_anchor_layout(dest_map, anchor_slides=anchor_slides)
+        anchor_ct_def, anchor_ct_ovr = _get_ct_lookup(anchor_orig_map)
+        anchor_stage_lum, anchor_dark_bg, anchor_dark_backdrops = _extract_anchor_dark_stage_bundle(
+            anchor_orig_map,
+            anchor_slides,
+            anchor_sz,
+            clean_layout_path,
+        )
         donor_cache: dict[str, Tuple[dict[str, bytes], list[str], dict[str, str], dict[str, str], Tuple[int, int]]] = {
-            anchor_abs: (anchor_orig_map, anchor_slides, *_get_ct_lookup(anchor_orig_map), anchor_sz)
+            anchor_abs: (anchor_orig_map, anchor_slides, anchor_ct_def, anchor_ct_ovr, anchor_sz)
         }
         copied_donor_parts: dict[Tuple[str, str], str] = {}
         part_counter = [1]
@@ -698,6 +1213,8 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             dest_slide_part = f"ppt/slides/slide{out_i}.xml"
             used_rids = {r.get("Id") for r in sl_rels}
 
+            orig_rel_els = list(sl_rels)
+
             def _alloc_rid() -> str:
                 k = 1
                 while f"rId{k}" in used_rids:
@@ -706,11 +1223,19 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                 used_rids.add(rid_s)
                 return rid_s
 
-            def _import_foreign_rids_in_subtree(el_sub: ET._Element, owner_part: str) -> None:
+            def _import_foreign_rids_from_source(
+                el_sub: ET._Element,
+                owner_part: str,
+                src_id_key: str,
+                src_fmap: dict[str, bytes],
+                src_ct_def: dict[str, str],
+                src_ct_ovr: dict[str, str],
+                prefix: str,
+            ) -> None:
                 owner_rels_p = _rels_path_for(owner_part)
-                if owner_rels_p not in d_map:
+                if owner_rels_p not in src_fmap:
                     return
-                o_r2el = {r.get("Id"): r for r in ET.fromstring(d_map[owner_rels_p])}
+                o_r2el = {r.get("Id"): r for r in ET.fromstring(src_fmap[owner_rels_p])}
                 for node in el_sub.iter():
                     for ak, av in list(node.attrib.items()):
                         if ak in (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id") and av in o_r2el:
@@ -718,7 +1243,14 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                             if orel.get("TargetMode") == "External":
                                 continue
                             otgt = _resolve_rel_target(owner_part, orel.get("Target", ""))
-                            mapped = _copy_donor_part_recursive(src_abs, d_map, d_def, d_ovr, otgt, tag_pref)
+                            mapped = _copy_donor_part_recursive(
+                                src_id_key,
+                                src_fmap,
+                                src_ct_def,
+                                src_ct_ovr,
+                                otgt,
+                                prefix,
+                            )
                             nrid = _alloc_rid()
                             nrel = ET.SubElement(sl_rels, f"{{{REL_NS}}}Relationship")
                             nrel.set("Id", nrid)
@@ -726,12 +1258,56 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                             nrel.set("Target", posixpath.relpath(mapped, "ppt/slides"))
                             node.set(ak, nrid)
 
+            # Remap slide's own relationships first (keep anchor's own valid layout intact; re-parent donors onto clean blank layout!)
+            saw_layout_rel = False
+            for rel in orig_rel_els:
+                if rel.get("TargetMode") == "External":
+                    continue
+                rtype = rel.get("Type") or ""
+                if rtype in (REL_TYPE_NOTES, REL_TYPE_COMMENTS, REL_TYPE_TAGS):
+                    sl_rels.remove(rel)
+                    continue
+                if rtype == REL_TYPE_LAYOUT:
+                    if saw_layout_rel:
+                        sl_rels.remove(rel)
+                        continue
+                    saw_layout_rel = True
+                    if not is_anchor:
+                        rel.set("Target", posixpath.relpath(clean_layout_path, "ppt/slides"))
+                    else:
+                        tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
+                        lay_ok = False
+                        if tgt in dest_map and _rels_path_for(tgt) in dest_map:
+                            for lr in ET.fromstring(dest_map[_rels_path_for(tgt)]):
+                                if lr.get("Type") == REL_TYPE_MASTER:
+                                    mp = _resolve_rel_target(tgt, lr.get("Target", ""))
+                                    if mp in dest_map and _rels_path_for(mp) in dest_map:
+                                        for mr in ET.fromstring(dest_map[_rels_path_for(mp)]):
+                                            if (mr.get("Type") or "").endswith("/theme") and _resolve_rel_target(mp, mr.get("Target", "")) in dest_map:
+                                                lay_ok = True
+                                                break
+                        use_lay = tgt if lay_ok else clean_layout_path
+                        rel.set("Target", posixpath.relpath(use_lay, "ppt/slides"))
+                    continue
+                if rtype.endswith("/slide"):
+                    sl_rels.remove(rel)
+                    continue
+                tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
+                mapped_tgt = _copy_donor_part_recursive(src_abs, d_map, d_def, d_ovr, tgt, tag_pref)
+                rel.set("Target", posixpath.relpath(mapped_tgt, "ppt/slides"))
+            if not saw_layout_rel:
+                l_rid = _alloc_rid()
+                l_rel = ET.SubElement(sl_rels, f"{{{REL_NS}}}Relationship")
+                l_rel.set("Id", l_rid)
+                l_rel.set("Type", REL_TYPE_LAYOUT)
+                l_rel.set("Target", posixpath.relpath(clean_layout_path, "ppt/slides"))
+
             if not is_anchor:
                 _scale_top_level_shapes_if_needed(sl_root, d_sz, anchor_sz)
                 if bg_mode == "donor":
                     inh_bg, bg_owner, inh_backdrops = extract_inherited_bg_or_backdrops(d_map, orig_slide_part)
                     if inh_bg is not None and bg_owner is not None:
-                        _import_foreign_rids_in_subtree(inh_bg, bg_owner)
+                        _import_foreign_rids_from_source(inh_bg, bg_owner, src_abs, d_map, d_def, d_ovr, tag_pref)
                         cSld = sl_root.find(f"{{{P_NS}}}cSld")
                         if cSld is not None:
                             cSld.insert(0, inh_bg)
@@ -744,36 +1320,107 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                                 [int(nv.get("id", "1")) for nv in sp_tree.findall(f".//{{{P_NS}}}cNvPr") if nv.get("id", "").isdigit()] or [10]
                             )
                             for bd_sh, bd_owner in inh_backdrops:
-                                _import_foreign_rids_in_subtree(bd_sh, bd_owner)
+                                _import_foreign_rids_from_source(bd_sh, bd_owner, src_abs, d_map, d_def, d_ovr, tag_pref)
                                 for nv in bd_sh.findall(f".//{{{P_NS}}}cNvPr"):
                                     max_id += 1
                                     nv.set("id", str(max_id))
+                                _tag_grafted_backdrop_element(bd_sh)
                                 _scale_shape_element_if_needed(bd_sh, d_sz, anchor_sz)
                                 sp_tree.insert(ins_pos, bd_sh)
                                 ins_pos += 1
                             bg_transplanted += 1
 
-            # Remap slide's own relationships (keep anchor's own layout intact; re-parent donors onto clean blank layout!)
-            for rel in list(sl_rels):
-                if rel.get("TargetMode") == "External":
-                    continue
-                rtype = rel.get("Type") or ""
-                if rtype in (REL_TYPE_NOTES, REL_TYPE_COMMENTS, REL_TYPE_TAGS):
-                    sl_rels.remove(rel)
-                    continue
-                if rtype == REL_TYPE_LAYOUT:
-                    if not is_anchor:
-                        rel.set("Target", posixpath.relpath(clean_layout_path, "ppt/slides"))
-                    else:
-                        tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
-                        rel.set("Target", posixpath.relpath(tgt, "ppt/slides"))
-                    continue
-                if rtype.endswith("/slide"):
-                    sl_rels.remove(rel)
-                    continue
-                tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
-                mapped_tgt = _copy_donor_part_recursive(src_abs, d_map, d_def, d_ovr, tgt, tag_pref)
-                rel.set("Target", posixpath.relpath(mapped_tgt, "ppt/slides"))
+                # Dark-stage safety net: if anchor inner stage is dark (<0.35) while spliced donor slide
+                # has no dark background of its own (effective luminance >0.55), graft anchor's dark stage!
+                if anchor_stage_lum < 0.35:
+                    donor_eff_lum = _estimate_slide_stage_luminance(
+                        dest_map,
+                        sl_root,
+                        dest_slide_part,
+                        anchor_sz,
+                        slide_rels_el=sl_rels,
+                        layout_override=clean_layout_path,
+                    )
+                    if donor_eff_lum > 0.55:
+                        cSld = sl_root.find(f"{{{P_NS}}}cSld")
+                        sp_tree = cSld.find(f"{{{P_NS}}}spTree") if cSld is not None else None
+                        _, _, dest_scheme = _resolve_slide_chain_and_scheme(
+                            dest_map,
+                            dest_slide_part,
+                            slide_rels_el=sl_rels,
+                            layout_override=clean_layout_path,
+                        )
+                        if cSld is not None:
+                            old_bg = cSld.find(f"{{{P_NS}}}bg")
+                            if old_bg is not None:
+                                cSld.remove(old_bg)
+                        if sp_tree is not None:
+                            for l_bd in list(_extract_full_canvas_backdrops_from_tree(sp_tree, anchor_sz[0], anchor_sz[1])):
+                                la = _shape_element_lum_alpha(l_bd, dest_slide_part, dest_map, dest_scheme, rels_el_override=sl_rels)
+                                if la is None or (la[0] > 0.55 and la[1] >= 0.4):
+                                    sp_tree.remove(l_bd)
+                        if (sl_root.get("showMasterSp") or "1").lower() in ("0", "false"):
+                            sl_root.attrib.pop("showMasterSp", None)
+
+                        grafted_dark = False
+                        if anchor_dark_bg is not None and cSld is not None:
+                            bg_clone = copy.deepcopy(anchor_dark_bg[0])
+                            _import_foreign_rids_from_source(
+                                bg_clone,
+                                anchor_dark_bg[1],
+                                anchor_abs,
+                                anchor_orig_map,
+                                anchor_ct_def,
+                                anchor_ct_ovr,
+                                "anc",
+                            )
+                            cSld.insert(0, bg_clone)
+                            grafted_dark = True
+                        if anchor_dark_backdrops and sp_tree is not None:
+                            ins_pos = 2
+                            max_id = max(
+                                [int(nv.get("id", "1")) for nv in sp_tree.findall(f".//{{{P_NS}}}cNvPr") if nv.get("id", "").isdigit()] or [10]
+                            )
+                            for anc_bd_el, anc_bd_owner in anchor_dark_backdrops:
+                                bd_clone = copy.deepcopy(anc_bd_el)
+                                _import_foreign_rids_from_source(
+                                    bd_clone,
+                                    anc_bd_owner,
+                                    anchor_abs,
+                                    anchor_orig_map,
+                                    anchor_ct_def,
+                                    anchor_ct_ovr,
+                                    "anc",
+                                )
+                                for nv in bd_clone.findall(f".//{{{P_NS}}}cNvPr"):
+                                    max_id += 1
+                                    nv.set("id", str(max_id))
+                                _tag_grafted_backdrop_element(bd_clone)
+                                sp_tree.insert(ins_pos, bd_clone)
+                                ins_pos += 1
+                            grafted_dark = True
+
+                        post_lum = _estimate_slide_stage_luminance(
+                            dest_map,
+                            sl_root,
+                            dest_slide_part,
+                            anchor_sz,
+                            slide_rels_el=sl_rels,
+                            layout_override=clean_layout_path,
+                        )
+                        if post_lum > 0.55 and cSld is not None:
+                            old_bg = cSld.find(f"{{{P_NS}}}bg")
+                            if old_bg is not None:
+                                cSld.remove(old_bg)
+                            fb_bg = ET.Element(f"{{{P_NS}}}bg")
+                            fb_pr = ET.SubElement(fb_bg, f"{{{P_NS}}}bgPr")
+                            fb_sf = ET.SubElement(fb_pr, f"{{{A_NS}}}solidFill")
+                            ET.SubElement(fb_sf, f"{{{A_NS}}}srgbClr", val="0B1120")
+                            ET.SubElement(fb_pr, f"{{{A_NS}}}effectLst")
+                            cSld.insert(0, fb_bg)
+                            grafted_dark = True
+                        if grafted_dark:
+                            bg_transplanted += 1
 
             _sanitize_slide_xml_tree(sl_root)
             dest_map[dest_slide_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")

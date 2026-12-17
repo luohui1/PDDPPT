@@ -214,7 +214,7 @@ def _reading_order(item):
 
 def _unit_rows(contract):
     """Group dedicated slots by feature, in the same order for planning and writing."""
-    fields = {"card_title": "title", "card_body": "body", "kpi_value": "metric"}
+    fields = {"card_title": "title", "toc_item": "title", "card_body": "body", "kpi_value": "metric"}
     columns = {field: [] for field in fields.values()}
     for slot in sorted(contract.get("slots", []), key=_reading_order):
         field = fields.get(slot.get("role_hint", "card_body"))
@@ -541,7 +541,16 @@ def compile_brief_via_templates(
             recolor_pptx_full_stack(harmonized_p, recol_p, to_style=eff_style, from_band=from_band)
             work_p = recol_p
 
-        contract = extract_slot_contract(work_p)
+        slide_scenes_meta = [
+            {
+                "slide": idx_s,
+                "target_scene": str(seq_it.get("target_scene") or ""),
+                "orig_p": int(seq_it.get("orig_p") or seq_it.get("slide") or idx_s),
+            }
+            for idx_s, seq_it in enumerate(recipe["sequence"], start=1)
+        ]
+        contract = extract_slot_contract(work_p, slide_scenes=slide_scenes_meta)
+        contract["slide_scenes"] = slide_scenes_meta
         unplaced = []
 
         slides_rw: dict[str, Any] = {}

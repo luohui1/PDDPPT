@@ -10,7 +10,17 @@ from lxml import etree as ET
 from pptx import Presentation
 from pptx.oxml.ns import qn
 
+from .ooxml_splicer import (
+    BACKDROP_GRAFT_NAME,
+    _apply_ooxml_color_mods,
+    _raster_blob_lum_alpha,
+    _resolve_color_container,
+    _rgb_rel_lum,
+    _tag_grafted_backdrop_element,
+)
+
 EMU_PER_PT = 12700.0
+_MID_DOT_CHARS = (chr(0xB7), chr(0x30FB))
 
 
 def _shape_box_pt(el: ET._Element) -> Optional[Tuple[float, float, float, float]]:
@@ -173,7 +183,9 @@ def auto_detect_anchor_shell(
 
     for ch in sp_tree:
         tag = ch.tag.split("}")[-1]
-        if tag in ("nvGrpSpPr", "grpSpPr"):
+        if tag in ("nvGrpSpPr", "grpSpPr", "extLst"):
+            continue
+        if ch.find(".//" + qn("p:ph")) is not None:
             continue
         bx = _shape_box_pt(ch)
         tx = "".join(t.text or "" for t in ch.findall(".//" + qn("a:t"))).strip()
@@ -186,12 +198,203 @@ def auto_detect_anchor_shell(
             top_chrome_el = ch
             started_fg = True
             continue
-        if not started_fg and not tx and (w * h) >= slide_area * 0.35:
-            backdrop_els.append(ch)
-            continue
+        if not started_fg and not tx:
+            if tag in ("pic", "sp") and (w * h) >= slide_area * 0.35 and w >= sw_pt * 0.72:
+                backdrop_els.append(ch)
+                continue
+            if (
+                tag == "grpSp"
+                and w >= sw_pt * 0.90
+                and h >= sh_pt * 0.82
+                and ch.find(".//" + qn("p:graphicFrame")) is None
+            ):
+                backdrop_els.append(ch)
+                continue
         started_fg = True
 
     return backdrop_els, top_chrome_el
+
+
+def _part_scheme_rgb(slide_obj: Any) -> dict[str, Tuple[int, int, int]]:
+    raw_theme: dict[str, Tuple[int, int, int]] = {
+        "dk1": (0, 0, 0),
+        "lt1": (255, 255, 255),
+        "dk2": (30, 41, 59),
+        "lt2": (241, 245, 249),
+        "accent1": (37, 99, 235),
+    }
+    try:
+        master = slide_obj.slide_layout.slide_master
+        for rel in master.part.rels.values():
+            if not rel.is_external and (rel.reltype or "").endswith("/theme"):
+                t_root = ET.fromstring(rel.target_part.blob)
+                cs = t_root.find(".//" + qn("a:clrScheme"))
+                if cs is not None:
+                    for slot_el in cs:
+                        sln = slot_el.tag.split("}")[-1]
+                        resolved = _resolve_color_container(slot_el, raw_theme)
+                        if resolved is not None:
+                            raw_theme[sln] = resolved[0]
+                break
+        clr_map = {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
+        cm = master._element.find(qn("p:clrMap"))
+        if cm is not None:
+            for k, v in cm.attrib.items():
+                clr_map[k] = v
+        scheme_rgb = dict(raw_theme)
+        for alias_k, target_k in clr_map.items():
+            if target_k in raw_theme:
+                scheme_rgb[alias_k] = raw_theme[target_k]
+        scheme_rgb.setdefault("phClr", scheme_rgb.get("accent1", (37, 99, 235)))
+        return scheme_rgb
+    except Exception:
+        return {**raw_theme, "bg1": (255, 255, 255), "tx1": (0, 0, 0), "bg2": (241, 245, 249), "tx2": (30, 41, 59)}
+
+
+def _part_blip_lum_alpha(container: ET._Element, part_obj: Any) -> Optional[Tuple[float, float]]:
+    blip = container.find(".//" + qn("a:blip"))
+    if blip is None or part_obj is None:
+        return None
+    rid = blip.get(qn("r:embed")) or ""
+    if not rid or rid not in part_obj.rels:
+        return None
+    try:
+        blob = part_obj.related_part(rid).blob
+    except Exception:
+        return None
+    res = _raster_blob_lum_alpha(blob)
+    if res is None:
+        return None
+    lum, alpha = res
+    amf = blip.find(qn("a:alphaModFix"))
+    if amf is not None and (amf.get("amt") or "").isdigit():
+        alpha *= max(0.0, min(1.0, int(amf.get("amt", "100000")) / 100000.0))
+    return (lum, alpha)
+
+
+def _part_fill_lum_alpha(
+    fill_parent: Optional[ET._Element],
+    part_obj: Any,
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+) -> Optional[Tuple[float, float]]:
+    if fill_parent is None:
+        return None
+    if fill_parent.find(qn("a:noFill")) is not None:
+        return (1.0, 0.0)
+    sf = fill_parent.find(qn("a:solidFill"))
+    if sf is not None:
+        ca = _resolve_color_container(sf, scheme_rgb)
+        if ca is not None:
+            return (_rgb_rel_lum(ca[0]), ca[1])
+    gf = fill_parent.find(qn("a:gradFill"))
+    if gf is not None:
+        stops = gf.findall(".//" + qn("a:gs"))
+        vals = [c for s in stops if (c := _resolve_color_container(s, scheme_rgb)) is not None]
+        if vals:
+            return (
+                sum(_rgb_rel_lum(c[0]) for c in vals) / len(vals),
+                sum(c[1] for c in vals) / len(vals),
+            )
+    bf = fill_parent.find(qn("a:blipFill"))
+    if bf is None and fill_parent.tag.endswith("}pic"):
+        bf = fill_parent.find(qn("p:blipFill"))
+    if bf is not None:
+        return _part_blip_lum_alpha(bf, part_obj)
+    return None
+
+
+def _part_bg_lum_alpha(
+    bg_el: Optional[ET._Element],
+    part_obj: Any,
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+) -> Optional[Tuple[float, float]]:
+    if bg_el is None:
+        return None
+    bg_pr = bg_el.find(qn("p:bgPr"))
+    if bg_pr is not None:
+        return _part_fill_lum_alpha(bg_pr, part_obj, scheme_rgb)
+    bg_ref = bg_el.find(qn("p:bgRef"))
+    if bg_ref is not None:
+        idx_s = (bg_ref.get("idx") or "0").strip()
+        if idx_s in ("0", "1000"):
+            return None
+        ca = _resolve_color_container(bg_ref, scheme_rgb)
+        if ca is not None:
+            return (_rgb_rel_lum(ca[0]), ca[1])
+    return None
+
+
+def _part_shape_lum_alpha(
+    ch: ET._Element,
+    part_obj: Any,
+    scheme_rgb: dict[str, Tuple[int, int, int]],
+) -> Optional[Tuple[float, float]]:
+    ln = ch.tag.split("}")[-1]
+    if ln == "pic":
+        bf = ch.find(qn("p:blipFill"))
+        return _part_blip_lum_alpha(bf, part_obj) if bf is not None else None
+    if ln == "sp":
+        res = _part_fill_lum_alpha(ch.find(qn("p:spPr")), part_obj, scheme_rgb)
+        if res is not None:
+            return res
+        fref = ch.find(f"{qn('p:style')}/{qn('a:fillRef')}")
+        if fref is not None and (fref.get("idx") or "0") != "0":
+            ca = _resolve_color_container(fref, scheme_rgb)
+            if ca is not None:
+                return (_rgb_rel_lum(ca[0]), ca[1])
+    return None
+
+
+def _full_canvas_backdrops_on_holder(holder: Any, sw_pt: float, sh_pt: float) -> list[ET._Element]:
+    bd_els, _ = auto_detect_anchor_shell(holder, sw_pt, sh_pt)
+    out: list[ET._Element] = []
+    for el in bd_els:
+        bx = _shape_box_pt(el)
+        if bx and bx[2] >= sw_pt * 0.85 and bx[3] >= sh_pt * 0.80:
+            out.append(el)
+    return out
+
+
+def _estimate_pptx_slide_stage_luminance(slide_obj: Any, sw_pt: float = 960.0, sh_pt: float = 540.0) -> float:
+    scheme_rgb = _part_scheme_rgb(slide_obj)
+    lum = 1.0
+    bg_found: Optional[Tuple[ET._Element, Any]] = None
+    for holder in (slide_obj, getattr(slide_obj, "slide_layout", None), getattr(getattr(slide_obj, "slide_layout", None), "slide_master", None)):
+        if holder is None:
+            continue
+        csld = holder._element.find(qn("p:cSld"))
+        bg_el = csld.find(qn("p:bg")) if csld is not None else None
+        if bg_el is not None:
+            bg_found = (bg_el, holder.part)
+            break
+    if bg_found is not None:
+        la = _part_bg_lum_alpha(bg_found[0], bg_found[1], scheme_rgb)
+        if la is not None:
+            lum = lum * (1.0 - la[1]) + la[0] * la[1]
+
+    show_m_sl = (slide_obj._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+    if show_m_sl:
+        try:
+            lay = slide_obj.slide_layout
+            show_m_lay = (lay._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+            if show_m_lay:
+                mas = lay.slide_master
+                for b_el in _full_canvas_backdrops_on_holder(mas, sw_pt, sh_pt):
+                    la = _part_shape_lum_alpha(b_el, mas.part, scheme_rgb)
+                    if la is not None:
+                        lum = lum * (1.0 - la[1]) + la[0] * la[1]
+            for b_el in _full_canvas_backdrops_on_holder(lay, sw_pt, sh_pt):
+                la = _part_shape_lum_alpha(b_el, lay.part, scheme_rgb)
+                if la is not None:
+                    lum = lum * (1.0 - la[1]) + la[0] * la[1]
+        except Exception:
+            pass
+
+    for b_el in _full_canvas_backdrops_on_holder(slide_obj, sw_pt, sh_pt):
+        la = _part_shape_lum_alpha(b_el, slide_obj.part, scheme_rgb)
+        if la is not None:
+            lum = lum * (1.0 - la[1]) + la[0] * la[1]
+    return max(0.0, min(1.0, lum))
 
 
 def auto_detect_anchor_header_chrome(
@@ -300,7 +503,10 @@ def _style_nav_bar_group(
         t_el = r0.find(qn("a:t"))
         if t_el is None:
             t_el = ET.SubElement(r0, qn("a:t"))
-        t_el.text = text.replace("\u00b7", " ").replace("\u30fb", " ")
+        clean_t = text
+        for md in _MID_DOT_CHARS:
+            clean_t = clean_t.replace(md, " ")
+        t_el.text = clean_t
         for extra_p in ps[1:]:
             tx_body.remove(extra_p)
 
@@ -339,20 +545,51 @@ def auto_build_harmonize_spec(
     sw_pt = float(prs.slide_width) / EMU_PER_PT
     sh_pt = float(prs.slide_height) / EMU_PER_PT
 
+    has_explicit_roles = any("source_role" in m for m in sequence)
+    anchor_src_0 = ""
+    if not has_explicit_roles and sequence and sequence[0].get("src"):
+        try:
+            anchor_src_0 = str(Path(str(sequence[0]["src"])).resolve())
+        except Exception:
+            anchor_src_0 = str(sequence[0].get("src") or "")
+
+    def _effective_role(meta: dict[str, Any]) -> str:
+        if has_explicit_roles:
+            return str(meta.get("source_role") or "anchor")
+        if anchor_src_0 and meta.get("src"):
+            try:
+                cur_src = str(Path(str(meta["src"])).resolve())
+            except Exception:
+                cur_src = str(meta.get("src") or "")
+            if cur_src and cur_src != anchor_src_0:
+                return "donor"
+        return "anchor"
+
     # Find best anchor inner body slide that has top navigation chrome or at least backdrop
     anchor_ref = None
     best_score = -1
     for i, meta in enumerate(sequence, start=1):
-        if meta.get("source_role") not in ("anchor", "anchor_adapt"):
+        if _effective_role(meta) not in ("anchor", "anchor_adapt"):
             continue
         if meta.get("target_scene") in ("cover", "toc", "section_divider", "closing"):
             continue
-        bd, tc = auto_detect_anchor_shell(prs.slides[i - 1], sw_pt, sh_pt)
-        hdr_els = auto_detect_anchor_header_chrome(prs.slides[i - 1], sw_pt, sh_pt) if tc is None else []
-        sc = (10 if tc is not None else (5 if hdr_els else 0)) + len(bd)
+        sl_cand = prs.slides[i - 1]
+        bd, tc = auto_detect_anchor_shell(sl_cand, sw_pt, sh_pt)
+        try:
+            lay_bd = _full_canvas_backdrops_on_holder(sl_cand.slide_layout, sw_pt, sh_pt)
+        except Exception:
+            lay_bd = []
+        hdr_els = auto_detect_anchor_header_chrome(sl_cand, sw_pt, sh_pt) if tc is None else []
+        sc = (10 if tc is not None else (5 if hdr_els else 0)) + len(bd) + len(lay_bd)
         if sc > best_score:
             best_score = sc
             anchor_ref = i
+    if anchor_ref is None:
+        # Fallback to slide 1 if deck has only cover + donor(s)
+        for i, meta in enumerate(sequence, start=1):
+            if _effective_role(meta) in ("anchor", "anchor_adapt"):
+                anchor_ref = i
+                break
     if anchor_ref is None:
         return {"slides": {}}
 
@@ -405,9 +642,11 @@ def auto_build_harmonize_spec(
     ref_slide_obj = prs.slides[anchor_ref - 1]
     ref_bd_els, _ = auto_detect_anchor_shell(ref_slide_obj, sw_pt, sh_pt)
     ref_bg_lum = _slide_bg_luminance(ref_slide_obj)
+    ref_stage_lum = _estimate_pptx_slide_stage_luminance(ref_slide_obj, sw_pt, sh_pt)
+    ref_is_dark_stage = ref_stage_lum < 0.35
     ref_text_light = _slide_text_is_light(ref_slide_obj)
     if ref_text_light is None:
-        ref_text_light = not is_light
+        ref_text_light = ref_is_dark_stage or (not is_light)
 
     slides_cfg: dict[int, dict[str, Any]] = {}
     for i, meta in enumerate(sequence, start=1):
@@ -417,8 +656,10 @@ def auto_build_harmonize_spec(
         sl = prs.slides[i - 1]
         sp_tree = sl.shapes._spTree
         idx_map = _build_local_idx(sp_tree, f"p{i}")
-        role = meta.get("source_role", "anchor")
+        role = _effective_role(meta)
         sl_text_light = _slide_text_is_light(sl)
+        sl_stage_lum = _estimate_pptx_slide_stage_luminance(sl, sw_pt, sh_pt)
+        force_dark_stage_rescue = (role == "donor" and ref_is_dark_stage and sl_stage_lum > 0.55)
         polarity_compatible = (sl_text_light is None) or (sl_text_light == ref_text_light)
 
         if sc_type in ("toc", "section_divider", "closing"):
@@ -431,7 +672,7 @@ def auto_build_harmonize_spec(
                 and len(don_bd) == 0
                 and (len(ref_bd_els) > 0 or (ref_bg_lum is not None and ref_bg_lum >= 0.025))
             )
-            if (role == "donor" or is_black_outlier) and polarity_compatible:
+            if (role == "donor" or is_black_outlier) and (polarity_compatible or force_dark_stage_rescue):
                 rm_bg_paths: list[str] = []
                 for el_rm in don_bd:
                     for k_p, v_el in idx_map.items():
@@ -459,7 +700,7 @@ def auto_build_harmonize_spec(
         sec_title = meta.get("section_title") or ""
 
         if role == "donor":
-            if not polarity_compatible:
+            if not polarity_compatible and not force_dark_stage_rescue:
                 continue
             remove_paths: list[str] = []
             don_bd, don_nav = auto_detect_anchor_shell(sl, sw_pt, sh_pt)
@@ -542,7 +783,10 @@ def harmonize_assembled_shell(
     anchor_header_els = auto_detect_anchor_header_chrome(ref_slide, sw_pt, sh_pt) if top_chrome_src is None else []
 
     def _replace_hdr_sp_text(sp_el: ET._Element, new_txt: str) -> None:
-        clean_txt = new_txt.replace("\u00b7", " ").replace("\u30fb", " ").strip()
+        clean_txt = new_txt
+        for md in _MID_DOT_CHARS:
+            clean_txt = clean_txt.replace(md, " ")
+        clean_txt = clean_txt.strip()
         tx_body = sp_el.find(qn("p:txBody"))
         if tx_body is None:
             return
@@ -556,6 +800,10 @@ def harmonize_assembled_shell(
                 extra_t.text = ""
         for extra_p in ps[1:]:
             tx_body.remove(extra_p)
+
+    ref_scheme_rgb = _part_scheme_rgb(ref_slide)
+    ref_stage_lum = _estimate_pptx_slide_stage_luminance(ref_slide, sw_pt, sh_pt)
+    ref_is_dark_stage = ref_stage_lum < 0.35
 
     ref_cSld = ref_slide._element.find(qn("p:cSld"))
     ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
@@ -573,15 +821,28 @@ def harmonize_assembled_shell(
                     ref_bg_part = ref_slide.slide_layout.slide_master.part
         except Exception:
             pass
-    backdrop_pairs: list[Tuple[ET._Element, Any]] = [(bd_el, ref_slide.part) for bd_el in backdrop_src]
-    if not backdrop_pairs:
-        try:
-            for anc_obj in (ref_slide.slide_layout, ref_slide.slide_layout.slide_master):
-                anc_bd, _ = auto_detect_anchor_shell(anc_obj, sw_pt, sh_pt)
-                for bd_el in anc_bd:
-                    backdrop_pairs.append((bd_el, anc_obj.part))
-        except Exception:
-            pass
+    ref_bg_la = _part_bg_lum_alpha(ref_bg, ref_bg_part, ref_scheme_rgb) if ref_bg is not None else None
+
+    # Collect full 3-tier anchor backdrop stack (master -> layout -> slide) in painter's order
+    ref_layout_obj: Any = None
+    ref_master_obj: Any = None
+    master_bd_pairs: list[Tuple[ET._Element, Any]] = []
+    layout_bd_pairs: list[Tuple[ET._Element, Any]] = []
+    slide_bd_pairs: list[Tuple[ET._Element, Any]] = [(bd_el, ref_slide.part) for bd_el in backdrop_src]
+    try:
+        show_m_ref_sl = (ref_slide._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+        ref_layout_obj = ref_slide.slide_layout
+        ref_master_obj = ref_layout_obj.slide_master
+        if show_m_ref_sl:
+            show_m_ref_lay = (ref_layout_obj._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+            if show_m_ref_lay:
+                for bd_el in _full_canvas_backdrops_on_holder(ref_master_obj, sw_pt, sh_pt):
+                    master_bd_pairs.append((bd_el, ref_master_obj.part))
+            for bd_el in _full_canvas_backdrops_on_holder(ref_layout_obj, sw_pt, sh_pt):
+                layout_bd_pairs.append((bd_el, ref_layout_obj.part))
+    except Exception:
+        pass
+    has_any_anchor_backdrop = bool(ref_bg is not None or master_bd_pairs or layout_bd_pairs or slide_bd_pairs)
 
     tabs = spec.get("tabs", [])
     title_sub = spec.get("title_subpath")
@@ -638,19 +899,56 @@ def harmonize_assembled_shell(
 
         next_id = _max_cnvpr_id(sp_tree) + 10
 
-        if s_cfg.get("replace_backdrop") and (ref_bg is not None or backdrop_pairs):
+        if s_cfg.get("replace_backdrop") and (has_any_anchor_backdrop or ref_is_dark_stage):
+            target_bd_pairs: list[Tuple[ET._Element, Any]] = []
+            try:
+                sl_lay = sl.slide_layout
+                sl_mas = sl_lay.slide_master
+                sl_shows_master = (sl._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+                sl_lay_shows_master = (sl_lay._element.get("showMasterSp") or "1").lower() not in ("0", "false")
+            except Exception:
+                sl_lay, sl_mas, sl_shows_master, sl_lay_shows_master = None, None, False, False
+
+            if master_bd_pairs and (not sl_shows_master or not sl_lay_shows_master or sl_mas != ref_master_obj):
+                target_bd_pairs.extend(master_bd_pairs)
+            if layout_bd_pairs and (not sl_shows_master or sl_lay != ref_layout_obj):
+                target_bd_pairs.extend(layout_bd_pairs)
+            target_bd_pairs.extend(slide_bd_pairs)
+
             cSld = sl._element.find(qn("p:cSld"))
-            if cSld is not None and ref_bg is not None:
+            if cSld is not None:
                 old_bg = cSld.find(qn("p:bg"))
-                if old_bg is not None:
-                    cSld.remove(old_bg)
-                cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_bg_part, sl.part, next_id)
-                cSld.insert(0, cloned_bg)
+                if ref_bg is not None:
+                    ref_bg_is_light = ref_bg_la is not None and ref_bg_la[0] > 0.55
+                    if not (ref_is_dark_stage and ref_bg_is_light and not target_bd_pairs):
+                        if old_bg is not None:
+                            cSld.remove(old_bg)
+                        cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_bg_part, sl.part, next_id)
+                        cSld.insert(0, cloned_bg)
+                elif ref_is_dark_stage and old_bg is not None:
+                    old_la = _part_bg_lum_alpha(old_bg, sl.part, _part_scheme_rgb(sl))
+                    if old_la is None or old_la[0] > 0.55:
+                        cSld.remove(old_bg)
+
             ins_pos = 2
-            for bd_el, bd_owner_part in backdrop_pairs:
+            for bd_el, bd_owner_part in target_bd_pairs:
                 cloned_bd, next_id = _clone_element_across_slides(bd_el, bd_owner_part, sl.part, next_id)
+                _tag_grafted_backdrop_element(cloned_bd)
                 sp_tree.insert(ins_pos, cloned_bd)
                 ins_pos += 1
+
+            if ref_is_dark_stage and cSld is not None:
+                post_sl_lum = _estimate_pptx_slide_stage_luminance(sl, sw_pt, sh_pt)
+                if post_sl_lum > 0.55:
+                    old_bg = cSld.find(qn("p:bg"))
+                    if old_bg is not None:
+                        cSld.remove(old_bg)
+                    fb_bg = ET.Element(qn("p:bg"))
+                    fb_pr = ET.SubElement(fb_bg, qn("p:bgPr"))
+                    fb_sf = ET.SubElement(fb_pr, qn("a:solidFill"))
+                    ET.SubElement(fb_sf, qn("a:srgbClr"), val="0B1120")
+                    ET.SubElement(fb_pr, qn("a:effectLst"))
+                    cSld.insert(0, fb_bg)
             stats["backdrops_unified"] += 1
 
         if s_cfg.get("graft_top_chrome") and top_chrome_src is not None:

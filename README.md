@@ -40,7 +40,7 @@
 
 - **双旗舰引擎覆盖全场景**：同时支持 **3D 商业路演 / 创新创业国赛旗舰线**（170 套、3,137 页高阶立体母版）与 **真实论文 / 国自然 / 硕博答辩学术旗舰线**（201 套科研母版 + `arXiv`/PDF 300-DPI 原图直提）。
 - **100% PowerPoint 原生可编辑**：产出的每一页文字框、`<a:tbl>` 数据表、内嵌 `.xlsx` 工作簿的 22 款 3D / 2.5D `<c:chart>` 图表与分层透明配图均为标准 OOXML 原生对象，双击即可在 Office / WPS 中二次精修。
-- **一轮直出（1-Pass Zero-Hard-Issue）**：组装阶段自动导出按视觉阅读序排列、带字宽上限与图层角色的 `spec_template.json`，任何支持工具调用的 AI Agent（Claude Code、Codex、Cursor、Gemini、Antigravity 等）一轮填写即可稳定直出高质量成品。
+- **契约驱动编译 + 渲染看图闭环**：组装阶段自动导出按视觉阅读序排列、带字宽上限与组件关联角色的 `spec_template.json`；结合 `rewrite --render-dir` 渲染 `1080p` 总览图自动质检与 `swap-slide` 单页秒级热替换，让支持工具调用与视觉复核的 AI Agent（Claude Code、Codex、Cursor、Gemini、Antigravity 等）稳定闭环交付高水准成品。
 
 ---
 
@@ -48,7 +48,7 @@
 
 ## 🎨 实拍成品画廊
 
-> 以下全部页面均由 AI Agent 调用 `PDDPPT (openppt)` **一轮自动生成 `.pptx`** 后，经桌面版 Microsoft PowerPoint COM 引擎 1920x1080 直出渲染，未经任何人工二次修图。
+> 以下全部页面均由 AI Agent 调用 `PDDPPT (openppt)` 编译生成 `.pptx` 并完成渲染质检后，经桌面版 Microsoft PowerPoint COM 引擎 1920x1080 直出，未经人工二次排版修图。
 
 ### 1. 3D 商业路演与竞赛旗舰线（`--mode flagship_3d`）
 覆盖科技青蓝、翡翠赛博、赤金国潮、黑金旗舰、冰蓝浅色立体、深空星链等 **9 大明暗色系**；自动剥离供体底层杂乱场景图，并通过内置 `u2net` 神经网络将 AI 生成的产品主体抠图悬浮于 3D 发光底座之上：
@@ -84,8 +84,8 @@
 | **主视觉与图层质感** | 方形底图生硬遮挡光效底座 | 仅支持普通矩形贴图 | 常残留原模板汽车/风景底图 | **三层背景分离 + `u2net` 神经抠图 + 实景自动光学虚化** |
 | **多轮生成防同质化** | 极易收敛为蓝底白框 | 固定 CSS 主题 | 同行业高频撞模板 | **`catalog` 9+6 色系分层轮转采样 + 跨轮次冷却防撞衫** |
 | **学术论文原图联动** | 编造虚假架构图与虚构数字 | 需手动截图粘贴 | 无法解析 PDF 论文原图 | **`paper-figs` 一键提取 arXiv/PDF 300-DPI 原图与三线表** |
-| **隐私与供体残留清洗** | 无母版概念 | 无 | 经常残留原校徽与赛事水印 | **7 层 `sanitize` 深度脱敏：清校徽、清角标、清作者元数据** |
-| **生态开放与使用成本** | 强绑定特定大模型 API | 需手写前端代码 | 按次收费，文档需上传云端 | **引擎代码开源（禁止商用）/ 零 Token 直连 / 本地运行兼容任意 Agent** |
+| **隐私与供体残留清洗** | 无母版概念 | 无 | 经常残留原校徽与赛事水印 | **7 层 `sanitize` 脱敏（元数据/文本/角标校徽）+ 渲染看图复核** |
+| **生态开放与使用许可** | 强绑定特定大模型 API | 需手写前端代码 | 按次收费，文档需上传云端 | **引擎源码 MIT 开源（云端母版仅限学习科研禁商）/ 零 Token 本地运行** |
 
 ### 六大底层工程突破
 
@@ -97,7 +97,7 @@
    - 对悬浮/封面/底座主视觉槽位（`layer_role: "floating_cutout"`）自动运行 `rembg (u2net)` 显著主体分割、边缘去溢色与紧凑视口放大。
 4. **原生 `.xlsx` 内嵌 3D / 2.5D 图表与自适应表格重排**：所有三维圆柱、圆锥、金字塔、三维矩阵、2.5D 蝴蝶对比图与半环仪表盘均同步写入 `<c:chart>` XML 与内嵌 `.xlsx` 工作簿；表格改写支持自动解除合并单元格、按实际行列无损裁边与列宽重平衡。
 5. **真实论文 300-DPI 图表直提（`openppt paper-figs`）**：直接输入 `2501.12948` 等 arXiv ID、PDF 链接或本地 PDF，自动定位矢量绘图簇与内嵌图像，关联 `Figure N / 图 N` 图注并导出高清 PNG 与 `paper_digest.json`。
-6. **七层零泄漏隐私脱敏（`openppt sanitize`）**：自动清洗 `docProps/core.xml` 作者机构、本地绝对路径 `.rels`、跨页重复机构角标、高校校徽、竞赛水印、批注与悬空媒体包。
+6. **七层隐私与角标脱敏（`openppt sanitize`）**：自动清洗 `docProps/core.xml` 作者机构、本地绝对路径 `.rels`、跨页重复机构角标、高校校徽、竞赛文本水印、批注与悬空媒体包，并配合渲染质检拦截复杂内嵌供体配图。
 
 ---
 
@@ -197,46 +197,45 @@ git clone https://github.com/luohui1/PDDPPT.git ~/.claude/skills/pddppt
 
 点击代码块右上角即可一键复制，替换 `【...】` 中的主题或路径后直接发给 Claude Code、Codex、Cursor 或 Antigravity：
 
-- **① 首次零配置懒人指令（让 Agent 自动安装并直接出稿）**
+- **① 首次零配置懒人指令（自动安装 + 先规划页数大纲再出稿）**
 
 ```text
 请帮我安装并使用 https://github.com/luohui1/PDDPPT 这个 PPT 技能（pip 安装 openppt[vault,render] 并完整阅读仓库里的 SKILL.md 规范）。
-安装完成后，请围绕【在此填入你的项目主题，或粘贴本地 .md / .docx / .pdf 资料路径】制作一套 8 页 100% PowerPoint 原生可编辑的演示文稿：
-1. 根据题材自动从多样化色系中挑选最契合的高水准母版（保留设计师原生配色，不要千篇一律只选同款深蓝模板）；
-2. 核心数据使用内嵌 .xlsx 的原生 3D/2.5D 图表与原生表格，严禁编造虚假占位数字；
-3. 生成后务必渲染 1080p 缩略总览图亲自做视觉质检，若发现某页留白过多、文字拥挤或版式不搭，使用单页热替换换页重排，确认零版面瑕疵后交付最终 .pptx。
+接下来我想围绕【在此填入你的项目主题，或粘贴本地 .md / .docx / .pdf 资料路径】制作一套 PowerPoint 原生可编辑的演示文稿：
+1. 请先结合我的资料体量，询问我期望的页数档位（如 12-16 页标准版或 18-24 页深度版）并给出一份《逐页章节与版式规划大纲》，确认后再开始组装；
+2. 从多样化色系中挑选最契合题材的高水准母版（保留设计师原生配色，不要千篇一律只选同款深蓝模板），核心数据使用内嵌 .xlsx 的原生 3D/2.5D 图表与原生表格；
+3. 生成后务必渲染 1080p 缩略总览图亲自做视觉质检，若发现某页留白、拥挤或版式不搭，使用单页热替换重排，确认零版面瑕疵后交付最终 .pptx。
 ```
 
-- **② 3D 硬科技 / 创新创业大赛路演（立体底座抠图 + 原生三维图表）**
+- **② 3D 硬科技 / 创新创业大赛路演（14-20 页完整路演 + 立体底座抠图 + 原生三维图表）**
 
 ```text
-请调用 PDDPPT (openppt) 技能，为《【微脉智影——经自然腔道柔性磁导航肺结节手术机器人】》制作一套 【8】 页 3D 旗舰竞赛路演 PPTX。
+请调用 PDDPPT (openppt) 技能，为《【微脉智影——经自然腔道柔性磁导航肺结节手术机器人】》制作一套 【15】 页（或先与我确认页数与逐页大纲）的 3D 旗舰竞赛路演 PPTX。
 要求：
-1. 先用 catalog 浏览候选母版，挑选一套契合赛道气质且不撞衫的 3D 母版（--style auto 完整保留设计师原生光影与配色）；
-2. 封面与核心架构页采用透明前景主体抠图悬浮在 3D 发光底座上，彻底剥离原模板残留的无关底图；
+1. 先规划包含分章过渡页的逐页结构（行业痛点、核心架构、导航流程、临床实测数据、多维竞品对比、商业模式、专利团队等），一页聚焦一个核心模块，避免把所有内容硬塞进七八页；
+2. 用 catalog 挑选契合赛道气质且不撞衫的 3D 母版（--style auto 完整保留设计师原生光影与配色），主视觉采用透明前景主体抠图悬浮在 3D 发光底座上；
 3. 商业化与临床验证页分别使用内嵌 .xlsx 的原生 3D 体积图表与多维对比矩阵表；
-4. 导出前渲染 overview_grid.png 完成逐页视觉自检（无重叠、无空洞白页、无单字框错位），交付最终可编辑 .pptx 与预览总览图。
+4. 导出前渲染 overview_grid.png 完成逐页视觉自检（无遮挡、无空框、无单字框错位），交付最终可编辑 .pptx 与预览总览图。
 ```
 
-- **③ 真实 `arXiv` / 本地 PDF 学术论文组会与答辩（300-DPI 原图直提 + 自动高校校徽）**
+- **③ 真实 `arXiv` / 本地 PDF 学术论文组会与答辩（14-18 页深度精读 + 300-DPI 原图 + 自动校徽）**
 
 ```text
-请调用 PDDPPT (openppt) 技能，汇报论文【arXiv:2501.12948（或填入本地论文 .pdf 路径）】。
-汇报人单位：【清华大学（若无需校徽可改为“无校徽纯净版”）】，目标页数：【8】页。
+请调用 PDDPPT (openppt) 技能，深度汇报论文【arXiv:2501.12948（或填入本地论文 .pdf 路径）】。
+汇报人单位：【清华大学（若无需校徽可改为“无校徽纯净版”）】，目标页数：【15】页（请先列出逐页章节大纲供我确认，或按论文完整章节自动展开）。
 要求：
 1. 先提取论文 300-DPI 高清架构图、关键曲线原图与图注，并自动拉取汇报单位的官方高清透明校徽（同时彻底清除原模板自带的其他学校角标）；
-2. 在 scientific 科研母版库中挑选一套视觉清爽、层次分明的学术母版（避开重复单一模板）；
-3. 方法页与实验页必须放入提取的真实论文原图与真实实验对比数据，严禁虚构指标；
-4. 完成后渲染全套预览图进行视觉检查，确认图文排版均衡、公式与表格清晰可读后输出最终 .pptx。
+2. 在 scientific 科研母版库中挑选一套层次分明的学术母版，按研究背景、核心方法拆解、多组主实验对比、消融分析与总结展望分章展开，严禁虚构实验指标；
+3. 完成后渲染全套预览图进行视觉检查，确认图文排版均衡、章节编号连续、表格清晰可读后输出最终 .pptx。
 ```
 
 - **④ 用我自己的本地 `.pptx` 模板自动拆解并生成新汇报（零破坏原模板）**
 
 ```text
-请调用 PDDPPT (openppt) 技能，拆解我本地的专属模板【D:/templates/我的单位或企业模板.pptx】（严禁修改原模板文件），并用这套模板的原生视觉风格围绕【2026 年度核心研发进展与下一阶段规划（或本地资料路径）】生成一套 【8】 页的新 PPTX。
+请调用 PDDPPT (openppt) 技能，拆解我本地的专属模板【D:/templates/我的单位或企业模板.pptx】（严禁修改原模板文件），并围绕【2026 年度核心研发进展与下一阶段规划（或本地资料路径）】制作新 PPTX。
 要求：
-1. 先对我的模板执行 inspect-template 结构拆解，自动跳过末尾的版权声明、宣传页或纯图标堆积页，完整保留我模板原有的机构 Logo 与母版配色；
-2. 根据我的内容逻辑按需挑选并组合最合适的版式页（同一优秀版式可按需复用），自动识别并合并封面拆分的单字标题框；
+1. 先对我的模板执行 inspect-template 结构拆解（自动跳过末尾版权声明、宣传页或图标堆积页），向我展示可用版式并确认本次汇报的目标页数（如 12-18 页）与逐页选页方案；
+2. 完整保留我模板原有的机构 Logo 与母版配色，按内容逻辑组合并按需复用优秀内页版式，自动识别合并封面拆分单字框；
 3. 完成原位改写后渲染 1080p 预览总览图做最终视觉核验，确保每一页版式饱满协调后交付成品 .pptx。
 ```
 
@@ -261,7 +260,7 @@ openppt assemble \
   --mode flagship_3d \
   --style auto \
   --anchor-query "11-畅行有方" \
-  --scenes cover,pain_points,tech_architecture,market_charts,comparison_table,business_model,closing \
+  --scenes cover,toc,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,market_charts,business_model,closing \
   -o work/assembled.pptx \
   --contract work/contract.json \
   --spec-template work/spec_template.json
@@ -299,7 +298,7 @@ openppt assemble \
   --mode scientific \
   --style auto \
   --anchor-query "红色-无校徽版-组会文献汇报" \
-  --scenes cover,toc,pain_points,method_pipeline,experiment_validation,paper_overview,core_advantages,closing \
+  --scenes cover,toc,section_divider,pain_points,paper_overview,section_divider,method_pipeline,tech_architecture,core_advantages,section_divider,experiment_validation,ablation_study,comparison_table,timeline_roadmap,closing \
   -o work/paper_assembled.pptx \
   --contract work/paper_contract.json \
   --spec-template work/paper_spec_template.json
@@ -325,7 +324,7 @@ openppt inspect-template my_company_template.pptx -o work/tpl_profile/ --render
 openppt assemble \
   --template my_company_template.pptx \
   --topic "2026 年度核心产品战略规划" \
-  --slides 1,2,4,4,7,9,12 \
+  --slides 1,2,3,4,4,6,7,8,9,11,12,14,16 \
   -o work/custom_assembled.pptx \
   --contract work/custom_contract.json \
   --spec-template work/custom_spec_template.json

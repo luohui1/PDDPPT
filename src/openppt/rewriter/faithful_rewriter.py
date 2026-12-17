@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import io
 import json
+import math
+import os
 from pathlib import Path
 import posixpath
 import re
@@ -50,6 +52,96 @@ from .slot_contract import (
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
+
+# Guaranteed full-Unicode system & CJK reference fonts that do not require connector splitting
+CORE_FULL_UNICODE_FONTS: set[str] = {
+    "Microsoft YaHei",
+    "微软雅黑",
+    "微软雅黑 Light",
+    "SimHei",
+    "黑体",
+    "SimSun",
+    "宋体",
+    "DengXian",
+    "等线",
+    "Noto Sans SC",
+    "Noto Serif SC",
+    "Arial",
+    "Calibri",
+    "Segoe UI",
+    "Times New Roman",
+}
+
+# High-risk punctuation/connectors frequently missing (.notdef tofu box) in calligraphy/display fonts
+SPECIALTY_FONT_CONNECTOR_CHARS: set[str] = {
+    "\u2014",
+    "\u2013",
+    "\u2015",
+    "\u2212",
+    "\u2022",
+    "\u25aa",
+    "\u2192",
+    "\u2194",
+    "\uff5e",
+    "\u2236",
+    "~",
+    "|",
+    "/",
+    ":",
+    "\uff1a",
+}
+
+# Standard UI body/Latin fonts known to carry a valid U+0020 space glyph even when not in CORE_FULL_UNICODE_FONTS
+_SAFE_SPACE_BODY_FONTS: set[str] = {
+    "HarmonyOS Sans SC",
+    "HarmonyOS Sans SC Thin",
+    "HarmonyOS Sans SC Light",
+    "HarmonyOS Sans SC Medium",
+    "HarmonyOS Sans SC Semibold",
+    "HarmonyOS Sans SC Bold",
+    "HarmonyOS Sans SC Black",
+    "OPPOSans R",
+    "OPPOSans M",
+    "OPPOSans B",
+    "OPPOSans H",
+    "Alibaba PuHuiTi R",
+    "Alibaba PuHuiTi M",
+    "阿里巴巴普惠体 R",
+    "阿里巴巴普惠体 M",
+    "阿里巴巴普惠体 B",
+    "阿里巴巴普惠体 L",
+    "Source Han Sans CN",
+    "Source Han Sans CN Light",
+    "Source Han Sans CN Medium",
+    "Source Han Sans CN Bold",
+    "Source Han Sans CN Heavy",
+    "Source Han Serif CN",
+    "Source Han Serif CN Medium",
+    "Source Han Serif CN Bold",
+    "Source Han Serif CN Heavy",
+    "Roboto",
+    "Roboto Light",
+    "Roboto Medium",
+    "Roboto Bold",
+    "Roboto Black",
+    "Georgia",
+    "Bahnschrift",
+    "Bahnschrift SemiBold",
+    "Bebas Neue",
+    "Consolas",
+}
+
+_PURE_SYMBOL_FONTS: set[str] = {
+    "Wingdings",
+    "Wingdings 2",
+    "Wingdings 3",
+    "Webdings",
+    "Symbol",
+}
+
+_SPECIALTY_FONT_INDEX: Optional[dict[str, Path]] = None
+_SPECIALTY_CMAP_CACHE: dict[str, Optional[set[int]]] = {}
 
 # Symbol and theme-reference font tokens left untouched
 THEME_OR_SYMBOL_FONTS: set[str] = {
@@ -580,12 +672,221 @@ def _set_paragraph_text_preserve_style(
                 p_el.insert(insert_idx, r_el)
                 insert_idx += 1
         else:
-            r_el = ET.Element(f"{{{A_NS}}}r")
-            r_el.append(copy.deepcopy(run_rpr))
-            t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
-            t_el.text = line_str
-            p_el.insert(insert_idx, r_el)
-            insert_idx += 1
+            for seg_txt, seg_rpr in _split_line_runs_for_specialty_font(line_str, run_rpr, font_profile):
+                r_el = ET.Element(f"{{{A_NS}}}r")
+                r_el.append(copy.deepcopy(seg_rpr))
+                t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+                if seg_txt and (seg_txt[0].isspace() or seg_txt[-1].isspace()):
+                    t_el.set(XML_SPACE_ATTR, "preserve")
+                t_el.text = seg_txt
+                p_el.insert(insert_idx, r_el)
+                insert_idx += 1
+
+
+def _ensure_specialty_font_index() -> dict[str, Path]:
+    """Lazily index local/cached specialty font files for fast `fontTools` cmap verification."""
+    global _SPECIALTY_FONT_INDEX
+    if _SPECIALTY_FONT_INDEX is not None:
+        return _SPECIALTY_FONT_INDEX
+    idx: dict[str, Path] = {}
+    try:
+        from fontTools.ttLib import TTFont  # type: ignore[import-untyped]
+    except Exception:
+        _SPECIALTY_FONT_INDEX = idx
+        return idx
+
+    cand_dirs: list[tuple[Path, bool]] = []
+    cwd_cache = Path.cwd() / ".cache" / "openppt" / "fonts"
+    if cwd_cache.is_dir():
+        cand_dirs.append((cwd_cache, True))
+    pkg_cache = Path(__file__).resolve().parents[3] / ".cache" / "openppt" / "fonts"
+    if pkg_cache.is_dir() and pkg_cache != cwd_cache:
+        cand_dirs.append((pkg_cache, True))
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            u_fonts = Path(local_app) / "Microsoft" / "Windows" / "Fonts"
+            if u_fonts.is_dir():
+                cand_dirs.append((u_fonts, True))
+        win_fonts = Path(os.environ.get("WINDIR") or r"C:\Windows") / "Fonts"
+        if win_fonts.is_dir():
+            cand_dirs.append((win_fonts, False))
+    else:
+        for nix_d in (Path.home() / ".local" / "share" / "fonts", Path("/usr/local/share/fonts"), Path("/usr/share/fonts")):
+            if nix_d.is_dir():
+                cand_dirs.append((nix_d, False))
+
+    priority_stems = (
+        "sourcehan",
+        "noto",
+        "slide",
+        "youshe",
+        "ckt",
+        "kingkong",
+        "harmony",
+        "oppo",
+        "alibaba",
+        "xingkai",
+        "simkai",
+        "fangsong",
+        "supplied",
+        "yanshi",
+        "fontquan",
+    )
+    for folder, scan_all in cand_dirs:
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if not p.is_file() or p.suffix.lower() not in (".ttf", ".otf"):
+                continue
+            low_stem = p.stem.lower()
+            if not scan_all and not any(tok in low_stem for tok in priority_stems):
+                continue
+            try:
+                tt = TTFont(str(p), lazy=True)
+                if "name" in tt:
+                    for rec in tt["name"].names:
+                        if rec.nameID in (1, 4, 6, 16):
+                            nm = rec.toUnicode().strip()
+                            if nm:
+                                idx.setdefault(nm.casefold(), p)
+                tt.close()
+            except Exception:
+                continue
+    _SPECIALTY_FONT_INDEX = idx
+    return idx
+
+
+def _get_specialty_font_cmap(font_name: str) -> Optional[set[int]]:
+    """Return cached Unicode codepoint set for `font_name` if its TTF/OTF file is discoverable locally."""
+    clean = _map_font_alias(font_name).strip()
+    if not clean:
+        return None
+    key = clean.casefold()
+    if key in _SPECIALTY_CMAP_CACHE:
+        return _SPECIALTY_CMAP_CACHE[key]
+    idx = _ensure_specialty_font_index()
+    p = idx.get(key)
+    if p is None:
+        for raw_alias, mapped_val in FONT_ALIAS_MAP.items():
+            if mapped_val.casefold() == key and raw_alias.casefold() in idx:
+                p = idx[raw_alias.casefold()]
+                break
+    if p is None:
+        _SPECIALTY_CMAP_CACHE[key] = None
+        return None
+    try:
+        from fontTools.ttLib import TTFont  # type: ignore[import-untyped]
+
+        tt = TTFont(str(p), lazy=True)
+        raw_cmap = tt.getBestCmap() or {}
+        pts = set(raw_cmap.keys())
+        tt.close()
+        _SPECIALTY_CMAP_CACHE[key] = pts
+        return pts
+    except Exception:
+        _SPECIALTY_CMAP_CACHE[key] = None
+        return None
+
+
+def _pick_safe_connector_fallback_font(
+    eff_ea: str,
+    eff_lat: str,
+    fp: dict[str, Any],
+    fallback_chars: set[str],
+) -> tuple[str, str]:
+    """Choose a guaranteed full-glyph fallback typeface pair matching serif vs sans weight."""
+    is_serif = (
+        any(tok in eff_ea.lower() for tok in ("serif", "宋", "姚"))
+        or any(tok in eff_lat.lower() for tok in ("serif", "georgia", "times"))
+    )
+    if is_serif:
+        return ("Noto Serif SC", "Noto Serif SC")
+    cand = _map_font_alias(fp.get("body_bold_ea") or "Microsoft YaHei")
+    unsafe_tokens = ("演示", "优设", "金刚", "手书", "行楷", "飞云", "Source Han Serif SC")
+    if (
+        not cand
+        or cand not in VERIFIED_WIN_FONTS
+        or cand in FORBIDDEN_BODY_DISPLAY_FONTS
+        or any(tok in cand for tok in unsafe_tokens)
+    ):
+        cand = "Microsoft YaHei"
+    else:
+        cand_cmap = _get_specialty_font_cmap(cand)
+        if cand_cmap is not None and any(ord(ch) not in cand_cmap for ch in fallback_chars):
+            cand = "Microsoft YaHei"
+    return (cand, cand)
+
+
+def _split_line_runs_for_specialty_font(
+    line_str: str,
+    base_rpr: ET._Element,
+    font_profile: dict[str, Any],
+) -> list[tuple[str, ET._Element]]:
+    """Split high-risk missing-glyph connectors/spaces out of specialty display/calligraphy runs."""
+    if not line_str:
+        return [(line_str, base_rpr)]
+    ea_el = base_rpr.find(f"{{{A_NS}}}ea")
+    lat_el = base_rpr.find(f"{{{A_NS}}}latin")
+    raw_ea = (ea_el.get("typeface") or "").strip() if ea_el is not None else ""
+    raw_lat = (lat_el.get("typeface") or "").strip() if lat_el is not None else ""
+    if raw_ea in _PURE_SYMBOL_FONTS or raw_lat in _PURE_SYMBOL_FONTS:
+        return [(line_str, base_rpr)]
+
+    fp = _coerce_font_profile(font_profile)
+    theme_map = {
+        "+mj-ea": fp["display_ea"],
+        "+mn-ea": fp["body_ea"],
+        "+mj-lt": fp["display_latin"],
+        "+mn-lt": fp["body_latin"],
+    }
+    eff_ea = _map_font_alias(theme_map.get(raw_ea, raw_ea) or fp["body_ea"])
+    eff_lat = _map_font_alias(theme_map.get(raw_lat, raw_lat) or eff_ea)
+    ea_is_spec = eff_ea not in CORE_FULL_UNICODE_FONTS
+    lat_is_spec = eff_lat not in CORE_FULL_UNICODE_FONTS
+    if not ea_is_spec and not lat_is_spec:
+        return [(line_str, base_rpr)]
+
+    ea_cmap = _get_specialty_font_cmap(eff_ea) if ea_is_spec else None
+    lat_cmap = _get_specialty_font_cmap(eff_lat) if lat_is_spec else None
+    space_is_risky = lat_is_spec and eff_lat not in _SAFE_SPACE_BODY_FONTS
+
+    flags: list[bool] = []
+    fb_chars: set[str] = set()
+    for ch in line_str:
+        cp = ord(ch)
+        need_fb = False
+        if ch in SPECIALTY_FONT_CONNECTOR_CHARS:
+            need_fb = True
+        elif ch in (" ", "\u00a0", "\u3000") and space_is_risky:
+            need_fb = True
+        elif cp < 0x0250 and lat_cmap is not None and cp not in lat_cmap:
+            need_fb = True
+        elif cp >= 0x0250 and ea_cmap is not None and cp not in ea_cmap:
+            need_fb = True
+        flags.append(need_fb)
+        if need_fb:
+            fb_chars.add(ch)
+
+    if not fb_chars:
+        return [(line_str, base_rpr)]
+
+    fb_ea, fb_lat = _pick_safe_connector_fallback_font(eff_ea, eff_lat, fp, fb_chars)
+    fb_rpr = copy.deepcopy(base_rpr)
+    _set_typeface(fb_rpr, fb_ea, fb_lat)
+
+    segments: list[tuple[str, ET._Element]] = []
+    cur_start = 0
+    cur_flag = flags[0]
+    for idx in range(1, len(line_str)):
+        if flags[idx] != cur_flag:
+            segments.append((line_str[cur_start:idx], fb_rpr if cur_flag else base_rpr))
+            cur_start = idx
+            cur_flag = flags[idx]
+    segments.append((line_str[cur_start:], fb_rpr if cur_flag else base_rpr))
+    return segments
 
 
 def _shift_shape_world_pt(
@@ -596,8 +897,10 @@ def _shift_shape_world_pt(
     dw: float = 0.0,
     dh: float = 0.0,
 ) -> None:
-    """Shift/resize `<p:sp>` in slide-world points, accounting for ancestor `<p:grpSp>` child-space scaling."""
+    """Shift/resize `<p:sp>` or `<p:graphicFrame>` in slide-world points, accounting for `<p:grpSp>` scaling."""
     xf = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+    if xf is None:
+        xf = sp.find(f"{{{P_NS}}}xfrm")
     if xf is None:
         return
     sx, sy = 1.0, 1.0
@@ -786,10 +1089,26 @@ def apply_slot_spec(
         for rpr in p.findall(f".//{{{A_NS}}}rPr")
         if (rpr.get("sz") or "").isdigit() and int(rpr.get("sz", "0")) > 0
     ]
-    orig_max_pt = max(orig_sz_vals) if orig_sz_vals else 14.0
+    def_sz_vals = [
+        int(dr.get("sz", "0")) / 100.0
+        for p in target_ps
+        for dr in p.findall(f".//{{{A_NS}}}defRPr")
+        if (dr.get("sz") or "").isdigit() and int(dr.get("sz", "0")) > 0
+    ]
+    orig_max_pt = max(orig_sz_vals) if orig_sz_vals else (max(def_sz_vals) if def_sz_vals else 14.0)
+
+    tmpl_rPr = None
+    for p in target_ps:
+        r0 = p.find(f"{{{A_NS}}}r")
+        if r0 is not None and r0.find(f"{{{A_NS}}}rPr") is not None:
+            tmpl_rPr = copy.deepcopy(r0.find(f"{{{A_NS}}}rPr"))
+            break
 
     auto_scale = 1.0
-    if opts.get("sz") is None:
+    eff_sz_override = opts.get("sz")
+    eff_spc_override = opts.get("spc")
+    eff_min_pt_floor = float(opts.get("min_pt", default_min_body_pt))
+    if eff_sz_override is None:
         new_full = (
             "\n".join(str(x) for x in t_val)
             if isinstance(t_val, list)
@@ -804,6 +1123,17 @@ def apply_slot_spec(
             cap_scale = (box_pt[2] * 1.45) / max(1.0, new_u * orig_max_pt * 1.10)
             auto_scale = min(auto_scale, max(0.42, cap_scale))
 
+        is_horz_text = bodyPr is None or (bodyPr.get("vert") or "horz") in ("horz", "")
+        is_short_badge_label = (
+            box_pt is not None
+            and is_horz_text
+            and len(target_ps) == 1
+            and isinstance(t_val, str)
+            and "\n" not in t_val
+            and 2.0 <= new_u <= 5.5
+            and 28.0 <= box_pt[2] <= 145.0
+            and box_pt[3] >= 18.0
+        )
         is_single_line_shape = (
             box_pt is not None
             and len(target_ps) == 1
@@ -812,7 +1142,34 @@ def apply_slot_spec(
             and "\n" not in t_val
             and box_pt[3] <= orig_max_pt * 2.25
         )
-        if is_single_line_shape and box_pt is not None and new_u > 0.4:
+        if is_short_badge_label and box_pt is not None:
+            if bodyPr is not None and "margin_lr" not in opts:
+                raw_l = bodyPr.get("lIns")
+                cur_l_emu = int(raw_l) if (raw_l is not None and raw_l.lstrip("-").isdigit()) else 91440
+                if cur_l_emu > 38100:
+                    bodyPr.set("lIns", "38100")
+                raw_r = bodyPr.get("rIns")
+                cur_r_emu = int(raw_r) if (raw_r is not None and raw_r.lstrip("-").isdigit()) else 91440
+                if cur_r_emu > 38100:
+                    bodyPr.set("rIns", "38100")
+            usable_w = max(16.0, box_pt[2] - 8.0)
+            badge_cap_pt = max(9.0, math.floor((usable_w / max(1.0, new_u * 1.08)) * 2.0) / 2.0)
+            eff_min_pt_floor = min(eff_min_pt_floor, 9.0)
+            eff_orig_badge_pt = max(orig_sz_vals) if orig_sz_vals else (max(def_sz_vals) if def_sz_vals else 18.0)
+            if badge_cap_pt < eff_orig_badge_pt:
+                if len(set(orig_sz_vals)) <= 1:
+                    eff_sz_override = min(badge_cap_pt, orig_max_pt * auto_scale) if orig_sz_vals else badge_cap_pt
+                    eff_sz_override = max(9.0, math.floor(float(eff_sz_override) * 2.0) / 2.0)
+                else:
+                    auto_scale = min(auto_scale, badge_cap_pt / eff_orig_badge_pt)
+                if (
+                    eff_spc_override is None
+                    and tmpl_rPr is not None
+                    and (tmpl_rPr.get("spc") or "0").lstrip("-").isdigit()
+                    and int(tmpl_rPr.get("spc", "0")) > 0
+                ):
+                    eff_spc_override = 0
+        elif is_single_line_shape and box_pt is not None and new_u > 0.4:
             l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
             r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
             avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 3.0)
@@ -827,22 +1184,15 @@ def apply_slot_spec(
             if bodyPr is not None and "wrap" not in opts and box_pt[3] <= orig_max_pt * 2.05:
                 bodyPr.set("wrap", "none")
 
-    tmpl_rPr = None
-    for p in target_ps:
-        r0 = p.find(f"{{{A_NS}}}r")
-        if r0 is not None and r0.find(f"{{{A_NS}}}rPr") is not None:
-            tmpl_rPr = copy.deepcopy(r0.find(f"{{{A_NS}}}rPr"))
-            break
-
     kwargs: dict[str, Any] = dict(
         font_profile=font_profile,
-        sz_override=opts.get("sz"),
+        sz_override=eff_sz_override,
         bold_override=opts.get("b"),
-        spc_override=opts.get("spc"),
+        spc_override=eff_spc_override,
         color_override=opts.get("col"),
         algn_override=opts.get("algn"),
         line_spc_pct=opts.get("line_pct"),
-        min_pt_floor=opts.get("min_pt", default_min_body_pt),
+        min_pt_floor=eff_min_pt_floor,
         template_rPr=tmpl_rPr,
         font_ea_override=opts.get("font_ea"),
         font_latin_override=opts.get("font_latin"),
@@ -2547,40 +2897,129 @@ def rewrite_deck_in_place(
             except Exception:
                 return False
 
-        def _remove_coextensive_backing_frames(pbx: tuple[float, float, float, float]) -> None:
-            for d_ln_f, d_el_f, d_bx_f in nontext_decor_nodes:
-                if d_ln_f == "sp" and abs(d_bx_f[0] - pbx[0]) <= 16.0 and abs(d_bx_f[1] - pbx[1]) <= 16.0 and abs(d_bx_f[2] - pbx[2]) <= 20.0 and abs(d_bx_f[3] - pbx[3]) <= 20.0:
-                    to_remove_els.append(d_el_f)
-
-        for pi, (pic_el, p_box) in enumerate(pic_items):
-            bl_cur = pic_el.find(f".//{{{A_NS}}}blip")
-            mp_cur = r_map.get(bl_cur.get(f"{{{R_NS}}}embed", ""), "") if bl_cur is not None else ""
-            has_svg_cur = bl_cur is not None and bl_cur.find(f".//{{{ASVG_NS}}}svgBlip") is not None
-            c_area_cur = _canvas_area_pt2(p_box)
-            a_frac_cur, hard_vis_cur, grad_vis_cur, sampled_bg_cur = _inspect_blob_layer_stats(zmap.get(mp_cur))
-
-            is_stage_banner_layer = (
-                not has_svg_cur
-                and p_box[2] >= 0.90 * slide_size_pt[0]
-                and 0.40 * slide_size_pt[1] <= p_box[3] <= 0.84 * slide_size_pt[1]
-                and a_frac_cur < 0.08
+        pic_layer_meta: list[dict[str, Any]] = []
+        for _pi_m, (pic_el_m, p_box_m) in enumerate(pic_items):
+            bl_m = pic_el_m.find(f".//{{{A_NS}}}blip")
+            mp_m = r_map.get(bl_m.get(f"{{{R_NS}}}embed", ""), "") if bl_m is not None else ""
+            has_svg_m = bl_m is not None and bl_m.find(f".//{{{ASVG_NS}}}svgBlip") is not None
+            c_area_m = _canvas_area_pt2(p_box_m)
+            a_frac_m, hard_vis_m, grad_vis_m, sampled_bg_m = _inspect_blob_layer_stats(zmap.get(mp_m))
+            is_stage_banner_m = (
+                not has_svg_m
+                and p_box_m[2] >= 0.90 * slide_size_pt[0]
+                and 0.40 * slide_size_pt[1] <= p_box_m[3] <= 0.84 * slide_size_pt[1]
+                and a_frac_m < 0.08
             )
-            is_primary_bg_layer = (
-                (not has_slide_base_bg and c_area_cur >= 0.84 * s_area_total and a_frac_cur < 0.10)
-                or is_stage_banner_layer
+            is_primary_bg_m = (
+                (not has_slide_base_bg and c_area_m >= 0.84 * s_area_total and a_frac_m < 0.10)
+                or is_stage_banner_m
             )
-            if is_primary_bg_layer:
+            if is_primary_bg_m:
                 has_slide_base_bg = True
                 if slide_is_dark:
-                    slide_stage_rgb = sampled_bg_cur
+                    slide_stage_rgb = sampled_bg_m
+            pic_layer_meta.append({
+                "mp": mp_m,
+                "has_svg": has_svg_m,
+                "c_area": c_area_m,
+                "a_frac": a_frac_m,
+                "hard_vis": hard_vis_m,
+                "grad_vis": grad_vis_m,
+                "sampled_bg": sampled_bg_m,
+                "is_primary_bg": is_primary_bg_m,
+            })
+
+        coext_removed_pic_ids: set[int] = set()
+
+        def _remove_coextensive_backing_frames(pbx: tuple[float, float, float, float], hidden_pi: int) -> None:
+            for d_ln_f, d_el_f, d_bx_f in nontext_decor_nodes:
+                if (
+                    d_ln_f == "sp"
+                    and (d_bx_f[2] * d_bx_f[3]) < 0.45 * s_area_total
+                    and abs(d_bx_f[0] - pbx[0]) <= 24.0
+                    and abs(d_bx_f[1] - pbx[1]) <= 24.0
+                    and abs(d_bx_f[2] - pbx[2]) <= 28.0
+                    and abs(d_bx_f[3] - pbx[3]) <= 28.0
+                ):
+                    if d_el_f not in to_remove_els:
+                        to_remove_els.append(d_el_f)
+            for pj, (pic_el_j, p_box_j) in enumerate(pic_items):
+                if pj == hidden_pi or pj in pic_specs or pic_layer_meta[pj]["is_primary_bg"]:
+                    continue
+                if (
+                    (p_box_j[2] * p_box_j[3]) < 0.45 * s_area_total
+                    and abs(p_box_j[0] - pbx[0]) <= 24.0
+                    and abs(p_box_j[1] - pbx[1]) <= 24.0
+                    and abs(p_box_j[2] - pbx[2]) <= 28.0
+                    and abs(p_box_j[3] - pbx[3]) <= 28.0
+                ):
+                    coext_removed_pic_ids.add(pj)
+                    if pic_el_j not in to_remove_els:
+                        to_remove_els.append(pic_el_j)
+                        stats["pics_hidden"] += 1
+
+        def _dim_demoted_picture_for_contrast(
+            pic_node: ET._Element,
+            overlapped_els: list[ET._Element],
+        ) -> None:
+            bl_d = pic_node.find(f".//{{{A_NS}}}blip")
+            rid_d = bl_d.get(f"{{{R_NS}}}embed", "") if bl_d is not None else ""
+            if not rid_d:
+                return
+            mp_d = ""
+            for rel_d in sl_rels:
+                if rel_d.get("Id") == rid_d and rel_d.get("TargetMode") != "External":
+                    mp_d = _resolve_rel(sp_part, rel_d.get("Target", ""))
+                    break
+            if not mp_d or mp_d not in zmap:
+                return
+            txt_lums = [
+                lum
+                for t_sp in overlapped_els
+                for clr in t_sp.findall(f".//{{{A_NS}}}rPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
+                if (lum := _hex_luminance(clr.get("val", ""))) is not None
+            ]
+            use_dark_scrim = bool(slide_is_dark or not txt_lums or max(txt_lums) >= 0.28)
+            try:
+                with Image.open(io.BytesIO(zmap[mp_d])) as im_d:
+                    has_alpha = im_d.mode in ("RGBA", "LA") or "transparency" in im_d.info
+                    work = im_d.convert("RGBA" if has_alpha else "RGB")
+                    arr = np.asarray(work, dtype=np.float32).copy()
+                    if use_dark_scrim:
+                        arr[..., :3] = arr[..., :3] * 0.52
+                    else:
+                        arr[..., :3] = arr[..., :3] * 0.45 + 255.0 * 0.55
+                    out_im = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8))
+                    bio_d = io.BytesIO()
+                    if mp_d.lower().endswith(".png") or has_alpha:
+                        out_im.save(bio_d, format="PNG", optimize=True)
+                    else:
+                        out_im.convert("RGB").save(bio_d, format="JPEG", quality=90, optimize=True)
+                    zmap[mp_d] = bio_d.getvalue()
+            except Exception:
+                pass
+
+        for pi, (pic_el, p_box) in enumerate(pic_items):
+            if pi in coext_removed_pic_ids:
+                continue
+            p_meta = pic_layer_meta[pi]
+            mp_cur = p_meta["mp"]
+            has_svg_cur = p_meta["has_svg"]
+            c_area_cur = p_meta["c_area"]
+            a_frac_cur = p_meta["a_frac"]
+            hard_vis_cur = p_meta["hard_vis"]
+            grad_vis_cur = p_meta["grad_vis"]
+            sampled_bg_cur = p_meta["sampled_bg"]
+            is_primary_bg_layer = p_meta["is_primary_bg"]
 
             if pi in hide_pic_ids:
                 if not is_primary_bg_layer:
                     if _is_opaque_card_photo(pic_el, p_box):
                         hidden_opaque_card_pics.append(p_box)
-                    _remove_coextensive_backing_frames(p_box)
-                    to_remove_els.append(pic_el)
-                    stats["pics_hidden"] += 1
+                    _remove_coextensive_backing_frames(p_box, pi)
+                    if pic_el not in to_remove_els:
+                        to_remove_els.append(pic_el)
+                        stats["pics_hidden"] += 1
                 continue
 
             if pi in pic_specs:
@@ -2589,9 +3028,10 @@ def rewrite_deck_in_place(
                     if not is_primary_bg_layer:
                         if _is_opaque_card_photo(pic_el, p_box):
                             hidden_opaque_card_pics.append(p_box)
-                        _remove_coextensive_backing_frames(p_box)
-                        to_remove_els.append(pic_el)
-                        stats["pics_hidden"] += 1
+                        _remove_coextensive_backing_frames(p_box, pi)
+                        if pic_el not in to_remove_els:
+                            to_remove_els.append(pic_el)
+                            stats["pics_hidden"] += 1
                 else:
                     # Never overwrite thin decorative gold-foil / metallic banner <p:sp>/<a:blipFill> pills with rectangular photos
                     asp_cur = max(p_box[2], p_box[3]) / max(1.0, min(p_box[2], p_box[3]))
@@ -2639,6 +3079,44 @@ def rewrite_deck_in_place(
                         is_floating_cutout=is_floating_slot,
                     ):
                         stats["pics_replaced"] += 1
+                        if not is_floating_slot and str(blend_m).strip().lower() != "cutout" and kept_slot_items:
+                            pic_top = pic_el
+                            while pic_top.getparent() is not None and pic_top.getparent() is not sp_tree:
+                                pic_top = pic_top.getparent()
+                            can_move_pic = pic_top.getparent() is sp_tree and (
+                                pic_top is pic_el or len(pic_top.findall(f".//{{{P_NS}}}sp")) == 0
+                            )
+                            if can_move_pic:
+                                sp_children = list(sp_tree)
+                                pic_dom_pos = sp_children.index(pic_top)
+                                earliest_pos: Optional[int] = None
+                                overlapped_text_els: list[ET._Element] = []
+                                px0, py0, pw_p, ph_p = p_box
+                                for _ksid_z, kel_z, (kx0, ky0, kw_k, kh_k) in kept_slot_items:
+                                    if (kw_k * kh_k) >= 0.45 * s_area_total:
+                                        continue
+                                    k_txt = "".join(t.text or "" for t in kel_z.findall(f".//{{{A_NS}}}t")).strip()
+                                    if not k_txt:
+                                        continue
+                                    ix = max(0.0, min(px0 + pw_p, kx0 + kw_k) - max(px0, kx0))
+                                    iy = max(0.0, min(py0 + ph_p, ky0 + kh_k) - max(py0, ky0))
+                                    ov_ratio = (ix * iy) / max(1.0, kw_k * kh_k)
+                                    if ov_ratio < 0.25:
+                                        continue
+                                    k_top = kel_z
+                                    while k_top.getparent() is not None and k_top.getparent() is not sp_tree:
+                                        k_top = k_top.getparent()
+                                    if k_top.getparent() is sp_tree and k_top is not pic_top:
+                                        k_pos = sp_children.index(k_top)
+                                        if pic_dom_pos > k_pos:
+                                            overlapped_text_els.append(kel_z)
+                                            if earliest_pos is None or k_pos < earliest_pos:
+                                                earliest_pos = k_pos
+                                if earliest_pos is not None:
+                                    anchor_before = sp_children[earliest_pos]
+                                    sp_tree.remove(pic_top)
+                                    sp_tree.insert(list(sp_tree).index(anchor_before), pic_top)
+                                    _dim_demoted_picture_for_contrast(pic_el, overlapped_text_els)
                 continue
 
             # Unreplaced picture layers:
@@ -2663,22 +3141,25 @@ def rewrite_deck_in_place(
                     or (c_area_cur >= 0.16 * s_area_total and a_frac_cur >= 0.15 and grad_vis_cur >= 7.8 and hard_vis_cur >= 0.24)
                 )
             ):
-                to_remove_els.append(pic_el)
-                stats["pics_hidden"] += 1
+                if pic_el not in to_remove_els:
+                    to_remove_els.append(pic_el)
+                    stats["pics_hidden"] += 1
                 continue
 
-            # (c) Strip unreplaced blank pure-white placeholder <p:pic> rectangles on dark flagship slides
+            # (c) Strip unreplaced blank pure-white placeholder <p:pic> rectangles (including SVG white frames) on dark flagship slides
             if (
                 slide_is_dark
                 and not is_primary_bg_layer
-                and not has_svg_cur
+                and bool(mp_cur and mp_cur in zmap)
                 and 1200.0 <= c_area_cur <= 0.35 * s_area_total
                 and a_frac_cur < 0.15
                 and grad_vis_cur < 1.8
                 and (sampled_bg_cur[0] + sampled_bg_cur[1] + sampled_bg_cur[2]) / 3.0 >= 205.0
             ):
-                to_remove_els.append(pic_el)
-                stats["pics_hidden"] += 1
+                _remove_coextensive_backing_frames(p_box, pi)
+                if pic_el not in to_remove_els:
+                    to_remove_els.append(pic_el)
+                    stats["pics_hidden"] += 1
 
         # In scientific mode (or when --emblem is supplied), scrub donor crests or replace/stamp user university emblem
         stamped_emblem_on_slide = False
@@ -2930,12 +3411,35 @@ def rewrite_deck_in_place(
                         continue
             has_overlapping_header_slot = False
             if c_box_i is not None:
-                cx0_b, cy0_b, cw_b, _ch_b = c_box_i
-                for _ks_h, _ke_h, (kx0_h, ky0_h, kw_h, kh_h) in kept_slot_items:
+                cx0_b, cy0_b, cw_b, ch_b = c_box_i
+                c_title_empty = not str(c_spec_i.get("title") or "").strip() if isinstance(c_spec_i, dict) else True
+                max_hdr_bottom = cy0_b
+                for _ks_h, ke_h, (kx0_h, ky0_h, kw_h, kh_h) in kept_slot_items:
                     x_ov = min(cx0_b + cw_b, kx0_h + kw_h) - max(cx0_b, kx0_h)
                     if x_ov >= min(cw_b, kw_h) * 0.35 and (cy0_b - 58.0 <= ky0_h <= cy0_b + 32.0) and kh_h <= 58.0:
                         has_overlapping_header_slot = True
-                        break
+                    bp_h = ke_h.find(f"{{{P_NS}}}txBody/{{{A_NS}}}bodyPr")
+                    is_horz_h = bp_h is None or (bp_h.get("vert") or "horz") in ("horz", "")
+                    kcx_h = kx0_h + kw_h * 0.5
+                    in_top_band = (
+                        (cy0_b - 10.0 <= ky0_h <= cy0_b + 32.0)
+                        or (cy0_b - 24.0 <= ky0_h < cy0_b and (ky0_h + kh_h) > cy0_b + 1.0)
+                    )
+                    if (
+                        is_horz_h
+                        and kh_h <= 42.0
+                        and (cx0_b - 15.0 <= kcx_h <= cx0_b + cw_b + 15.0)
+                        and in_top_band
+                    ):
+                        has_overlapping_header_slot = True
+                        max_hdr_bottom = max(max_hdr_bottom, ky0_h + kh_h + 2.0)
+                if c_title_empty and max_hdr_bottom > cy0_b + 0.5:
+                    dy_ch = round(max_hdr_bottom - cy0_b, 2)
+                    if (ch_b - dy_ch) >= 120.0 and ci < len(chart_frames):
+                        _shift_shape_world_pt(chart_frames[ci], dy=dy_ch, dh=-dy_ch)
+                        c_box_i = (cx0_b, round(cy0_b + dy_ch, 2), cw_b, round(ch_b - dy_ch, 2))
+                        if ci < len(chart_boxes):
+                            chart_boxes[ci] = c_box_i
             if update_chart_in_place(
                 zmap,
                 c_part,

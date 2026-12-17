@@ -56,6 +56,37 @@ def analyze_rendered_slides(
         right_std = float(lum[y0:y1, xr0:xr1].std())
 
         sc = scene_by_no.get(idx, "cover" if idx == 1 else ("closing" if idx == len(pngs) else ""))
+        white_box_frac = 0.0
+        if med_lum <= 0.32:
+            yb0, yb1 = int(270 * 0.18), int(270 * 0.96)
+            row_white_frac = (lum >= 0.88).mean(axis=1)
+            flat_white_mask = np.zeros_like(lum, dtype=bool)
+            for wy in range(yb0, yb1 - 24 + 1, 3):
+                if float(row_white_frac[wy : wy + 24].max()) >= 0.82:
+                    continue
+                for wx in range(6, 480 - 28 - 6 + 1, 3):
+                    pl = lum[wy : wy + 24, wx : wx + 28]
+                    pg = grad[wy : wy + 23, wx : wx + 27]
+                    if (
+                        float((pl >= 0.90).mean()) >= 0.94
+                        and float(pg.mean()) < 0.8
+                        and float((pg > 4.0).mean()) <= 0.01
+                    ):
+                        flat_white_mask[wy : wy + 24, wx : wx + 28] = True
+            white_box_frac = float(flat_white_mask.mean())
+            if white_box_frac >= 0.018:
+                warnings.append({
+                    "slide": idx,
+                    "scene": sc,
+                    "type": "rendered_orphan_white_box",
+                    "white_area_pct": round(white_box_frac * 100.0, 2),
+                    "detail": (
+                        f"第 {idx} 页深色背景 (lum={med_lum:.2f}) 上出现刺眼空白白框区域 "
+                        f"(占全页 {white_box_frac * 100.0:.1f}%)，疑似隐藏图片后残留底框或空白占图"
+                    ),
+                    "action": f"请检查 slide_{idx:03d}.png 并清理残留白框或运行 openppt swap-slide --slide {idx}",
+                })
+
         per_slide_metrics.append({
             "slide": idx,
             "scene": sc,
@@ -64,6 +95,7 @@ def analyze_rendered_slides(
             "left_edge_energy": round(left_grad, 2),
             "right_edge_energy": round(right_grad, 2),
             "bottom_edge_energy": round(bottom_grad, 2),
+            "flat_white_box_pct": round(white_box_frac * 100.0, 2),
         })
 
         is_content_slide = idx not in (1, len(pngs)) and sc not in ("cover", "toc", "closing", "section_divider")

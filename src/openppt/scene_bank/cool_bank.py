@@ -47,16 +47,55 @@ SCENE_ALIASES: dict[str, str] = {
 }
 
 COMPATIBLE_FAMILIES: dict[str, list[str]] = {
-    "neon_blue": ["neon_blue", "cyan_biotech"],
+    "neon_blue": ["neon_blue", "cyan_biotech", "deep_space"],
     "cyan_biotech": ["cyan_biotech", "neon_blue"],
-    "violet_cyber": ["violet_cyber", "neon_blue"],
+    "violet_cyber": ["violet_cyber", "neon_blue", "purple_cyber", "deep_space"],
+    "purple_cyber": ["purple_cyber", "violet_cyber", "neon_blue", "deep_space"],
+    "deep_space": ["deep_space", "neon_blue", "violet_cyber", "purple_cyber"],
     "emerald_cyber": ["emerald_cyber"],
-    "black_gold": ["black_gold"],
-    "crimson_red": ["crimson_red"],
+    "black_gold": ["black_gold", "crimson_gold"],
+    "crimson_red": ["crimson_red", "crimson_gold"],
+    "crimson_gold": ["crimson_gold", "black_gold", "crimson_red"],
     "warm_heritage": ["warm_heritage", "black_gold"],
-    "cobalt_light": ["cobalt_light"],
+    "cobalt_light": ["cobalt_light", "warm_light"],
     "emerald_fresh": ["emerald_fresh"],
+    "warm_light": ["warm_light", "cobalt_light"],
 }
+
+DARK_3D_FAMILIES: frozenset[str] = frozenset({
+    "black_gold",
+    "neon_blue",
+    "emerald_cyber",
+    "cyan_biotech",
+    "violet_cyber",
+    "crimson_red",
+    "crimson_gold",
+    "deep_space",
+    "purple_cyber",
+    "obsidian_gold",
+    "quantum_cyan",
+    "void_purple",
+})
+
+LIGHT_3D_FAMILIES: frozenset[str] = frozenset({
+    "cobalt_light",
+    "emerald_fresh",
+    "warm_light",
+    "slate_light",
+    "ivory_light",
+})
+
+_INSTRUCTION_OR_HELP_SLIDE_RE = re.compile(
+    r"(导航帮助|使用说明|模[板版]说明|操作指南|图标素材|图标库|字体说明|版权声明"
+    r"|导航版式|复制导航到|导航栏.*(?:教程|修改)|批量替换/删除操作步骤"
+    r"|按需(?:使用|添加)\s*[：:]|赠送\s*[：:]?\s*(?:精美)?小?图标|备用图标|PPT模[板版]多种样式)",
+    re.IGNORECASE,
+)
+
+_CLOSING_THANK_RE = re.compile(
+    r"^(?:感谢|致谢|谢谢|敬请|欢迎批评|汇报完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)",
+    re.IGNORECASE,
+)
 
 SCENE_LABELS_ZH: dict[str, str] = {
     "cover": "封面主视觉",
@@ -203,6 +242,10 @@ _MAP_PALETTE_TO_STYLE = {
     "emerald_cyber": "emerald_cyber",
     "obsidian_gold": "black_gold",
     "void_purple": "violet_cyber",
+    "purple_cyber": "violet_cyber",
+    "deep_space": "neon_blue",
+    "crimson_gold": "black_gold",
+    "warm_light": "cobalt_light",
 }
 
 
@@ -257,12 +300,98 @@ def infer_flagship_style(topic: str, style_hint: str | None = "auto", prefer_dar
 
 def _effective_deck_polarity(deck: dict[str, Any]) -> str:
     """Distinguish true dark-stage decks from mixed light-interior decks mis-tagged in v11 catalog."""
-    raw_pol = str(deck.get("polarity") or "dark")
+    fam = str(deck.get("color_family") or "").strip().lower()
+    if fam in LIGHT_3D_FAMILIES or fam.endswith(("_light", "_fresh")):
+        return "light"
+    raw_pol = str(deck.get("polarity") or ("light" if (fam in LIGHT_3D_FAMILIES or fam.endswith(("_light", "_fresh"))) else "dark")).lower()
     if raw_pol == "light":
+        return "light"
+    if deck.get("bg_lum") is not None and float(deck["bg_lum"]) > 0.45:
         return "light"
     if float(deck.get("light_text_ratio", 1.0)) < 0.80:
         return "mixed_light"
     return "dark"
+
+
+def _is_light_3d_family(fam: str | None) -> bool:
+    f = str(fam or "").strip().lower()
+    return bool(f) and (f in LIGHT_3D_FAMILIES or f.endswith(("_light", "_fresh")))
+
+
+def _is_dark_3d_family(fam: str | None) -> bool:
+    f = str(fam or "").strip().lower()
+    return bool(f) and f in DARK_3D_FAMILIES
+
+
+def _count_slide_items(val: Any) -> int:
+    if isinstance(val, (list, tuple, set)):
+        return len(val)
+    try:
+        return int(val or 0)
+    except Exception:
+        return 0
+
+
+def _slide_text_probe(slide: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for k in ("hdr", "sample_text", "text", "title"):
+        v = slide.get(k)
+        if isinstance(v, str) and v.strip():
+            parts.append(v.strip())
+    txts = slide.get("texts")
+    if isinstance(txts, (list, tuple)):
+        parts.extend(str(x).strip() for x in txts if str(x).strip())
+    return " ".join(parts)
+
+
+def _is_instruction_or_help_slide(slide: dict[str, Any]) -> bool:
+    """Reject navigation-tutorial, template-instruction, font-help, copyright, and icon-sheet slides."""
+    probe = _slide_text_probe(slide)
+    return bool(probe and _INSTRUCTION_OR_HELP_SLIDE_RE.search(probe))
+
+
+def _is_clean_closing_slide(slide: dict[str, Any]) -> bool:
+    """Closing slides must never carry native tables, charts, or dense (>10 box) content layouts."""
+    if _is_instruction_or_help_slide(slide):
+        return False
+    if _count_slide_items(slide.get("tables")) > 0:
+        return False
+    if _count_slide_items(slide.get("charts")) > 0:
+        return False
+    if _count_slide_items(slide.get("n_t")) > 10:
+        return False
+    return True
+
+
+def _donor_passes_polarity_guard(
+    anchor_deck: dict[str, Any],
+    donor_deck: dict[str, Any],
+    donor_slide: dict[str, Any] | None = None,
+) -> tuple[bool, float]:
+    """Reject light-family/light-stage donor decks when anchor belongs to a dark 3D family (and vice versa)."""
+    anc_fam = str(anchor_deck.get("color_family") or "")
+    don_fam = str(donor_deck.get("color_family") or "")
+    anc_pol = _effective_deck_polarity(anchor_deck)
+    don_pol = _effective_deck_polarity(donor_deck)
+    anc_is_dark = _is_dark_3d_family(anc_fam) or anc_pol == "dark"
+    anc_is_light = _is_light_3d_family(anc_fam) or anc_pol == "light"
+
+    if anc_is_dark:
+        if _is_light_3d_family(don_fam) or don_pol != "dark":
+            return False, -1000.0
+        if donor_slide is not None:
+            if str(donor_slide.get("polarity") or "").lower() == "light":
+                return False, -1000.0
+            if donor_slide.get("bg_lum") is not None and float(donor_slide["bg_lum"]) > 0.45:
+                return False, -1000.0
+        ltr = float(donor_deck.get("light_text_ratio", 1.0))
+        pen = -22.0 if ltr < 0.90 else 0.0
+        return True, pen
+
+    if anc_is_light:
+        if _is_dark_3d_family(don_fam) or don_pol == "dark":
+            return False, -1000.0
+    return (don_pol == anc_pol), 0.0
 
 
 def _is_portrait_or_cert_wall(slide: dict[str, Any]) -> bool:
@@ -336,6 +465,10 @@ def _infer_slide_topology(s: dict[str, Any]) -> str:
 
 def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     target_scene = SCENE_ALIASES.get(target_scene, target_scene)
+    if _is_instruction_or_help_slide(slide):
+        return 0.0
+    if target_scene == "closing" and not _is_clean_closing_slide(slide):
+        return 0.0
     if not slide_meta_satisfies_scene(slide, target_scene, mode="flagship_3d"):
         return 0.0
     if target_scene not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(slide):
@@ -361,7 +494,9 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     if target_scene == "cover":
         return (base + 30.0) if int(slide.get("p", 0)) == 1 else 0.0
     if target_scene == "closing":
-        return (base + 30.0) if sc == "closing" else 0.0
+        if int(slide.get("p", 0) or 0) == 1:
+            return 0.0
+        return (base + 30.0) if (sc == "closing" or bool(_CLOSING_THANK_RE.search(hdr_txt))) else 0.0
     if target_scene == "toc":
         return (base + 25.0) if sc == "toc" else 0.0
     if target_scene == "comparison_table":
@@ -400,16 +535,18 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         return base + 24.0
     if target_scene in tags:
         return base + 15.0
-    if target_scene == "tech_architecture" and sc in ("general_layout", "process_workflow") and slide.get("n_t", 0) >= 8:
-        return base * 0.72
-    if target_scene == "process_workflow" and sc in ("tech_architecture", "timeline_roadmap"):
-        return base * 0.70
-    if target_scene == "pain_points" and sc in ("market_overview", "general_layout") and 6 <= slide.get("n_t", 0) <= 24:
-        return base * 0.68
-    if target_scene == "business_model" and sc in ("case_impact", "general_layout") and slide.get("n_t", 0) >= 6:
-        return base * 0.68
-    if target_scene == "timeline_roadmap" and sc == "process_workflow":
-        return base * 0.65
+    if target_scene == "tech_architecture" and sc in ("general_layout", "process_workflow") and slide.get("n_t", 0) >= 6:
+        return base * 0.85
+    if target_scene == "process_workflow" and sc in ("tech_architecture", "timeline_roadmap", "general_layout") and slide.get("n_t", 0) >= 6:
+        return base * 0.84
+    if target_scene == "pain_points" and sc in ("market_overview", "general_layout", "tech_architecture") and 6 <= slide.get("n_t", 0) <= 26:
+        return base * 0.84
+    if target_scene == "business_model" and sc in ("case_impact", "general_layout", "market_overview") and slide.get("n_t", 0) >= 6:
+        return base * 0.84
+    if target_scene == "timeline_roadmap" and sc in ("process_workflow", "general_layout") and slide.get("n_t", 0) >= 6:
+        return base * 0.82
+    if target_scene in ("case_impact", "market_overview", "patents_awards", "general_layout") and sc in ("general_layout", "case_impact", "market_overview", "tech_architecture") and slide.get("n_t", 0) >= 6:
+        return base * 0.82
     return 0.0
 
 
@@ -465,12 +602,20 @@ def search_flagship_slides(
     top_k: int = 15,
 ) -> list[dict[str, Any]]:
     compat = set(COMPATIBLE_FAMILIES.get(style, [style])) if style and style != "all" else None
+    style_is_dark = _is_dark_3d_family(style)
+    style_is_light = _is_light_3d_family(style)
     hits: list[dict[str, Any]] = []
     for d in bank.get("decks", []):
         if compat and d.get("color_family") not in compat:
             continue
-        if polarity and d.get("polarity") != polarity:
+        eff_pol = _effective_deck_polarity(d)
+        if polarity and d.get("polarity") != polarity and eff_pol != polarity:
             continue
+        if polarity is None:
+            if style_is_dark and (_is_light_3d_family(d.get("color_family")) or eff_pol != "dark"):
+                continue
+            if style_is_light and (_is_dark_3d_family(d.get("color_family")) or eff_pol == "dark"):
+                continue
         same_bonus = 10.0 if (style and d.get("color_family") == style) else 0.0
         for s in d.get("slides", []):
             aff = _slide_matches_scene(s, scene)
@@ -509,7 +654,7 @@ def plan_flagship_deck(
     variant: int | None = None,
     prefer_dark: bool = True,
     prefer_editable_cover: bool = True,
-    max_donors: int = 3,
+    max_donors: int = 1,
     bank: dict[str, Any] | None = None,
     manifest: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -523,7 +668,11 @@ def plan_flagship_deck(
         manifest = {"decks": [], "capsules": []}
 
     is_auto_style = not style or style == "auto"
-    inferred_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
+    bank_families = {str(d.get("color_family") or "") for d in bank.get("decks", [])}
+    if not is_auto_style and style in bank_families:
+        inferred_style = style
+    else:
+        inferred_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
     resolved_style = inferred_style
     raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
     req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
@@ -533,10 +682,18 @@ def plan_flagship_deck(
     cap_lookup = {(c.get("orig_rel"), int(c.get("p", 0))): c for c in (manifest.get("capsules") or [])}
     deck_slim_lookup = {d.get("orig_rel"): d for d in (manifest.get("decks") or [])}
 
+    has_editable_cover_pool = any(
+        bool(d.get("cover_editable"))
+        for d in bank.get("decks", [])
+        if is_auto_style or d.get("color_family") in compat_fams
+    )
+
     # Wide-open 170-template pool in auto mode: allow all color families & both dark/clean-light decks,
     # filtering ONLY vertical-domain clashes; lock intra-deck color/polarity cohesion AFTER anchor selection!
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for d in bank.get("decks", []):
+        if prefer_editable_cover and not anchor_query and has_editable_cover_pool and not d.get("cover_editable"):
+            continue
         eff_pol = _effective_deck_polarity(d)
         dom_delta = _domain_affinity_delta(topic, d)
         if anchor_query:
@@ -550,9 +707,9 @@ def plan_flagship_deck(
         else:
             if d.get("color_family") not in compat_fams:
                 continue
-            if prefer_dark and resolved_style not in ("cobalt_light", "emerald_fresh") and eff_pol != "dark":
+            if prefer_dark and not _is_light_3d_family(resolved_style) and (eff_pol != "dark" or _is_light_3d_family(d.get("color_family"))):
                 continue
-            if (not prefer_dark or resolved_style in ("cobalt_light", "emerald_fresh")) and eff_pol == "dark":
+            if (not prefer_dark or _is_light_3d_family(resolved_style)) and (eff_pol == "dark" or _is_dark_3d_family(d.get("color_family"))):
                 continue
 
         # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
@@ -566,13 +723,14 @@ def plan_flagship_deck(
         m_info = deck_slim_lookup.get(d.get("rel")) or {}
         slim_mb = float(m_info.get("slim_mb", d.get("mb", 60.0)))
         size_pen = 8.0 if slim_mb > 110.0 else (2.0 if slim_mb > 75.0 else 0.0)
-        rec_pen = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
+        raw_rec = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
+        rec_pen = min(12.5, raw_rec * 0.28)
 
         deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
         poison_pen = 0.0
-        if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")):
+        if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类", "06-集蜂智翼")):
             aq_low = (anchor_query or "").lower()
-            if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007", "45-智星鸿运", "智星鸿运", "藻类")):
+            if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007", "45-智星鸿运", "智星鸿运", "藻类", "集蜂智翼")):
                 poison_pen = 30.0
 
         used: set[int] = set()
@@ -626,6 +784,14 @@ def plan_flagship_deck(
         return s.strip().lower()
 
     anchor_stem = _title_stem(anchor["name"])
+    anchor_usable_count = sum(1 for s in anchor.get("slides", []) if not _is_instruction_or_help_slide(s))
+    if max_donors <= 0 or mode != "hybrid":
+        deck_max_donors = 0
+    elif len(req_pairs) > max(1, anchor_usable_count):
+        deck_max_donors = max(max_donors, min(3, 1 + (len(req_pairs) - anchor_usable_count + 2) // 3))
+    else:
+        deck_max_donors = max_donors
+
     used_anchor_p: set[int] = set()
     plan_slides: list[dict[str, Any]] = []
     donor_decks_used: dict[str, int] = {}
@@ -657,58 +823,78 @@ def plan_flagship_deck(
                 best_a = a
                 best_s = s
 
+        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or not best_s.get("charts"))
+        missing_tables = sc == "comparison_table" and (best_s is None or not best_s.get("tables"))
+        missing_map = sc == "china_or_world_map" and (best_s is None or "china_or_world_map" not in best_s.get("tags", []))
+        anchor_lacks_struct_widget = missing_charts or missing_tables or missing_map
+
+        # Anchor-first cohesion: keep anchor slide whenever anchor already satisfies the scene (best_a >= 60.0)
+        # and does not lack a required native chart/table/map widget.
         need_donor = (
             mode == "hybrid"
-            and sc not in ("cover", "closing")
+            and deck_max_donors > 0
+            and sc != "cover"
             and (
                 best_s is None
-                or best_adj_a < 78.0
-                or (sc in ("market_charts", "experimental_results") and not best_s.get("charts"))
-                or (sc == "comparison_table" and not best_s.get("tables"))
-                or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
+                or best_a < 60.0
+                or anchor_lacks_struct_widget
             )
         )
 
-        hard_struct_gap = (
-            best_s is None
-            or (sc in ("market_charts", "experimental_results") and not best_s.get("charts"))
-            or (sc == "comparison_table" and not best_s.get("tables"))
-            or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
-        )
-        eff_max_donors = max_donors + 2 if hard_struct_gap else max_donors
+        eff_max_donors = deck_max_donors
         chosen_donor = None
         if need_donor:
+            widget_only_rescue = best_s is not None and best_a >= 60.0 and anchor_lacks_struct_widget
             donor_cands: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
             for dd in bank.get("decks", []):
                 if dd["id"] == anchor["id"]:
                     continue
                 if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
                     continue
-                if dd.get("color_family") not in compat_fams or _effective_deck_polarity(dd) != _effective_deck_polarity(anchor):
+                if dd.get("color_family") not in compat_fams:
+                    continue
+                ok_pol, pol_delta = _donor_passes_polarity_guard(anchor, dd)
+                if not ok_pol:
                     continue
                 if tuple(round(x) for x in dd.get("size_pt", [0, 0])) != anchor_size:
                     continue
                 if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= eff_max_donors:
                     continue
-                reuse_bonus = 10.0 if dd["rel"] in donor_decks_used else 0.0
-                exact_fam_bonus = 24.0 if dd["color_family"] == anchor["color_family"] else 0.0
+                reuse_bonus = 14.0 if dd["rel"] in donor_decks_used else 0.0
+                exact_fam_bonus = 40.0 if dd.get("color_family") == anchor.get("color_family") else 0.0
                 donor_dom = _domain_affinity_delta(topic, dd) * 0.6
                 for ds in dd.get("slides", []):
+                    if _is_instruction_or_help_slide(ds):
+                        continue
                     if sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(ds):
                         continue
+                    ok_s_pol, _ = _donor_passes_polarity_guard(anchor, dd, ds)
+                    if not ok_s_pol:
+                        continue
+                    if widget_only_rescue:
+                        if missing_charts and not ds.get("charts"):
+                            continue
+                        if missing_tables and not ds.get("tables"):
+                            continue
+                        if missing_map and "china_or_world_map" not in ds.get("tags", []):
+                            continue
                     da = _slide_matches_scene(ds, sc)
                     if da <= 0.0:
                         continue
                     da_adj = da + _rhythm_delta(ds)
-                    base_cmp = best_adj_a if best_s is not None else 0.0
-                    if da_adj >= max(80.0, base_cmp + 10.0):
+                    min_thresh = 60.0 if (best_s is None or best_a < 60.0 or widget_only_rescue) else max(80.0, best_adj_a + 10.0)
+                    if da >= 60.0 and da_adj >= min_thresh:
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
-                        # Bonus when 1-slide atomic capsule is directly fetchable (~1-3 MB instead of full deck!)
                         has_cap_bonus = 5.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
                         pen = max(0, ds.get("svg_blip", 0) - 2) * 4.0
                         d_rec_pen = donor_recency_penalty(dd["name"], int(ds["p"]), usage)
-                        donor_cands.append((da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom - pen - d_rec_pen, da, dd, ds))
+                        donor_cands.append((
+                            da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom + pol_delta - pen - d_rec_pen,
+                            da,
+                            dd,
+                            ds,
+                        ))
             if donor_cands:
                 donor_cands.sort(key=lambda z: -z[0])
                 chosen_donor = select_diverse_donor(
@@ -771,32 +957,74 @@ def plan_flagship_deck(
                 "warnings": _slide_warnings(best_s),
             })
         else:
-            rem = [
-                s
-                for s in anchor.get("slides", [])
-                if s["p"] not in used_anchor_p
-                and slide_meta_satisfies_scene(s, sc, mode="flagship_3d")
-                and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
-            ]
-            if not rem and sc not in ("cover", "closing"):
+            if sc == "closing":
+                # Never pick a table/chart/dense content slide for closing!
+                # Prefer a clean minimal/divider slide on anchor, else reuse/adapt the cover shell.
+                total_anc = len(anchor.get("slides", []))
                 rem = [
                     s
                     for s in anchor.get("slides", [])
                     if s["p"] not in used_anchor_p
                     and int(s.get("p", 0)) != 1
-                    and s.get("scene") not in ("cover", "closing", "section_divider")
-                    and int(s.get("n_t", 0)) >= 4
+                    and _is_clean_closing_slide(s)
+                    and not _is_portrait_or_cert_wall(s)
+                    and (
+                        s.get("scene") in ("closing", "section_divider")
+                        or (int(s.get("p", 0)) == total_anc and _count_slide_items(s.get("n_t")) <= 8)
+                    )
+                ]
+                if not rem:
+                    # Reuse/adapt clean cover shell (tables == 0, charts == 0)
+                    rem = [
+                        s
+                        for s in anchor.get("slides", [])
+                        if int(s.get("p", 0)) == 1
+                        and not _is_instruction_or_help_slide(s)
+                        and _count_slide_items(s.get("tables")) == 0
+                        and _count_slide_items(s.get("charts")) == 0
+                    ]
+                if not rem:
+                    rem = [
+                        s
+                        for s in anchor.get("slides", [])
+                        if s["p"] not in used_anchor_p
+                        and _is_clean_closing_slide(s)
+                        and not _is_portrait_or_cert_wall(s)
+                    ]
+                rem.sort(key=lambda z: (_count_slide_items(z.get("n_t")), -float(z.get("cool_score", 0.0))))
+            else:
+                rem = [
+                    s
+                    for s in anchor.get("slides", [])
+                    if s["p"] not in used_anchor_p
+                    and not _is_instruction_or_help_slide(s)
+                    and slide_meta_satisfies_scene(s, sc, mode="flagship_3d")
                     and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
                 ]
-            if not rem:
-                rem = [
-                    s for s in anchor.get("slides", [])
-                    if s["p"] not in used_anchor_p and int(s.get("p", 0)) != 1
-                ]
-            rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
+                if not rem and sc != "cover":
+                    rem = [
+                        s
+                        for s in anchor.get("slides", [])
+                        if s["p"] not in used_anchor_p
+                        and int(s.get("p", 0)) != 1
+                        and not _is_instruction_or_help_slide(s)
+                        and s.get("scene") not in ("cover", "closing", "section_divider")
+                        and int(s.get("n_t", 0)) >= 4
+                        and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
+                    ]
+                if not rem:
+                    rem = [
+                        s
+                        for s in anchor.get("slides", [])
+                        if s["p"] not in used_anchor_p
+                        and not _is_instruction_or_help_slide(s)
+                        and (int(s.get("p", 0)) == 1 if sc == "cover" else int(s.get("p", 0)) != 1)
+                    ]
+                rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
             if rem:
                 fb = rem[0]
-                used_anchor_p.add(int(fb["p"]))
+                if int(fb["p"]) != 1 or sc == "cover":
+                    used_anchor_p.add(int(fb["p"]))
                 chosen_topo = _infer_slide_topology(fb)
                 prev_topology = chosen_topo
                 plan_slides.append({

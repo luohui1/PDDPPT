@@ -6,6 +6,7 @@ into a 1-pass `contract.json` + `spec_template.json` without modifying the origi
 """
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import re
@@ -13,15 +14,26 @@ from typing import Any, Sequence
 import zipfile
 
 from lxml import etree as ET
+import numpy as np
+from PIL import Image
 
 from ..critic.renderer import render_pptx_to_pngs
-from ..ooxml.package import A_NS, C_NS, EMU, NS, P_NS
-from ..rewriter.slot_contract import extract_slot_contract
+from ..ooxml.package import A_NS, C_NS, EMU, NS, P_NS, R_NS
+from ..palettes import apply_color_transforms, composite_over_hex
+from ..rewriter.slot_contract import (
+    _iter_tree_world,
+    _rels_path,
+    _resolve_rel,
+    _slide_paths_and_size,
+    cjk_units,
+    extract_slot_contract,
+)
 from .cool_bank import SCENE_ALIASES, SCENE_LABELS_ZH
-from .scene_validator import slide_meta_satisfies_scene
+from .scene_validator import _resolve_clr_parent, _resolve_container_fill, _resolve_scheme_colors, slide_meta_satisfies_scene
 
 _PROMO_OR_TRASH_RE = re.compile(
     r"(稻壳儿|docer|觅元素|包图网|千图网|摄图网|演界网|第一ppt|优品ppt|变色龙|islide|"
+    r"导航帮助|使用说明|模板说明|图标库|"
     r"字体说明|字体版权|版权声明|商用授权|模板使用说明|使用指南|感谢您的下载|感谢下载|"
     r"更多模板|海量素材|矢量图标库|可编辑图标|常用图标|替换图片方法)",
     re.IGNORECASE,
@@ -30,7 +42,226 @@ _CLOSING_RE = re.compile(
     r"(感谢聆听|感谢观看|感谢您的|敬请批评|批评指正|谢谢大家|汇报完毕|thank\s*you|thanks\s*for|q\s*&\s*a)",
     re.IGNORECASE,
 )
-_TOC_RE = re.compile(r"^(?:目录|汇报目录|汇报提纲|contents?|agenda|catalog|index)\b", re.IGNORECASE)
+_TOC_RE = re.compile(r"^(?:目录|汇报目录|汇报提纲|报告提纲|contents?|agenda|catalog|index)\b", re.IGNORECASE)
+_FIXED_TOC_BANNER_TOKENS = frozenset({
+    "目",
+    "录",
+    "目录",
+    "汇报目录",
+    "汇报提纲",
+    "报告提纲",
+    "汇报答辩",
+    "提纲",
+    "导航",
+    "CONTENTS",
+    "CONTENT",
+    "CATALOG",
+    "INDEX",
+    "AGENDA",
+})
+_CHAPTER_NUM_ONLY_RE = re.compile(r"^(?:0?[1-9]|1[0-2]|PART\s*0?[1-9]|(?:CH|CHAPTER)\s*0?[1-9])$", re.IGNORECASE)
+
+
+def _rgb_hex_lum(hex_rgb: str) -> float:
+    hx = str(hex_rgb or "000000").lstrip("#")
+    if len(hx) != 6:
+        return 0.0
+    try:
+        r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    except Exception:
+        return 0.0
+
+
+def _detect_chapter_highlight_divider_slides(
+    zmap: dict[str, bytes],
+    slide_parts: list[str],
+    sw_pt: float,
+    sh_pt: float,
+) -> dict[int, int]:
+    """Return `{1_based_slide_no: faint_item_count}` for light partial-highlight chapter transition slides.
+
+    Matches slides where 1 chapter title is dark/accent colored (`lum < 0.65`) while `>= 2` sibling items
+    have washed-out faint gray text (`lum >= 0.74`) on a light background (`bg_lum >= 0.75`).
+    """
+    scheme = _resolve_scheme_colors(zmap)
+    rel_layout = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+    rel_master = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+    slide_area = max(1.0, sw_pt * sh_pt)
+    detected: dict[int, int] = {}
+
+    def _part_rels(part_name: str | None) -> tuple[dict[str, str], str | None, str | None]:
+        if not part_name:
+            return {}, None, None
+        rp = _rels_path(part_name)
+        if rp not in zmap:
+            return {}, None, None
+        rm: dict[str, str] = {}
+        lay, mas = None, None
+        for r in ET.fromstring(zmap[rp]):
+            if r.get("TargetMode") == "External":
+                continue
+            tgt = _resolve_rel(part_name, r.get("Target", ""))
+            rm[r.get("Id") or ""] = tgt
+            if r.get("Type") == rel_layout:
+                lay = tgt
+            elif r.get("Type") == rel_master:
+                mas = tgt
+        return rm, lay, mas
+
+    for pno, sp in enumerate(slide_parts, start=1):
+        if pno == 1:
+            continue
+        rm_s, lay_p, _ = _part_rels(sp)
+        rm_l, _, mas_p = _part_rels(lay_p) if lay_p and lay_p in zmap else ({}, None, None)
+        rm_m, _, _ = _part_rels(mas_p) if mas_p and mas_p in zmap else ({}, None, None)
+
+        chain: list[tuple[str, ET._Element, dict[str, str]]] = []
+        if mas_p and mas_p in zmap:
+            chain.append((mas_p, ET.fromstring(zmap[mas_p]), rm_m))
+        if lay_p and lay_p in zmap:
+            chain.append((lay_p, ET.fromstring(zmap[lay_p]), rm_l))
+        rt_s = ET.fromstring(zmap[sp])
+        chain.append((sp, rt_s, rm_s))
+
+        if rt_s.find(f".//{{{C_NS}}}chart") is not None or rt_s.find(f".//{{{A_NS}}}tbl") is not None:
+            continue
+
+        stage_bg = scheme.get("bg1", "FFFFFF")
+        for _p_c, rt_c, rm_c in chain:
+            bg_el = rt_c.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg")
+            if bg_el is not None:
+                c = _resolve_container_fill(bg_el.find(f"{{{P_NS}}}bgPr"), scheme, rm_c, zmap)
+                if c:
+                    stage_bg = composite_over_hex(c[0], stage_bg, c[1])
+                bg_ref = bg_el.find(f"{{{P_NS}}}bgRef")
+                if bg_ref is not None:
+                    cr = _resolve_clr_parent(bg_ref, scheme)
+                    if cr:
+                        stage_bg = composite_over_hex(cr[0], stage_bg, cr[1])
+
+        all_layers: list[tuple[bool, str, ET._Element, tuple[float, float, float, float], dict[str, str]]] = []
+        eff_slide_bg = stage_bg
+        for p_c, rt_c, rm_c in chain:
+            tr = rt_c.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            if tr is None:
+                continue
+            is_sl = p_c == sp
+            for ln, el, bx in _iter_tree_world(tr):
+                if not is_sl and el.find(f".//{{{P_NS}}}ph") is not None:
+                    continue
+                all_layers.append((is_sl, ln, el, bx, rm_c))
+                if bx[2] * bx[3] >= 0.60 * slide_area:
+                    tx_chk = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip() if ln == "sp" else ""
+                    if not tx_chk:
+                        c = _resolve_container_fill(el.find(f"{{{P_NS}}}spPr"), scheme, rm_c, zmap) if ln == "sp" else None
+                        if ln == "pic":
+                            bf = el.find(f".//{{{A_NS}}}blip")
+                            mp = rm_c.get(bf.get(f"{{{R_NS}}}embed", ""), "") if bf is not None else ""
+                            if mp and mp in zmap:
+                                try:
+                                    with Image.open(io.BytesIO(zmap[mp])) as im:
+                                        arr = np.asarray(im.convert("RGBA").resize((32, 18)), dtype=np.float32)
+                                        a_m = float(arr[..., 3].mean() / 255.0)
+                                        vis = arr[..., 3] >= 32
+                                        if a_m >= 0.45 and vis.any():
+                                            rm_v = round(float(arr[..., 0][vis].mean()))
+                                            gm_v = round(float(arr[..., 1][vis].mean()))
+                                            bm_v = round(float(arr[..., 2][vis].mean()))
+                                            c = (f"{rm_v:02X}{gm_v:02X}{bm_v:02X}", a_m)
+                                except Exception:
+                                    pass
+                        if c and c[1] >= 0.45:
+                            eff_slide_bg = composite_over_hex(c[0], eff_slide_bg, c[1])
+
+        if _rgb_hex_lum(eff_slide_bg) < 0.75:
+            continue
+
+        slide_text_boxes = [
+            (idx_l, el, bx, rm_c, "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip())
+            for idx_l, (is_sl, ln, el, bx, rm_c) in enumerate(all_layers)
+            if is_sl and ln == "sp"
+        ]
+        slide_text_boxes = [it for it in slide_text_boxes if it[4] and it[2][0] < sw_pt - 2.0 and it[2][1] < sh_pt - 2.0]
+        if not (3 <= len(slide_text_boxes) <= 16):
+            continue
+
+        has_toc_banner = any(
+            re.sub(r"\s+", "", txt).upper() in _FIXED_TOC_BANNER_TOKENS or bool(_TOC_RE.match(txt))
+            for _, _, _, _, txt in slide_text_boxes
+        )
+        num_badges = sum(1 for _, _, _, _, txt in slide_text_boxes if _CHAPTER_NUM_ONLY_RE.fullmatch(txt.strip()))
+        inline_numbered_items = sum(
+            1 for _, _, _, _, txt in slide_text_boxes if re.match(r"^(?:0?[1-9]|第[一二三四五六七八九][章部分节])\s*\S+", txt.strip())
+        )
+        if not (has_toc_banner or num_badges >= 2 or inline_numbered_items >= 3):
+            continue
+
+        dark_accent_items = 0
+        faint_gray_items = 0
+        for idx_l, el, bx, rm_c, txt in slide_text_boxes:
+            compact = re.sub(r"\s+", "", txt)
+            if compact.upper() in _FIXED_TOC_BANNER_TOKENS or _CHAPTER_NUM_ONLY_RE.fullmatch(txt.strip()):
+                continue
+            if bx[1] >= sh_pt - 45.0 or cjk_units(txt) < 2.0:
+                continue
+
+            # Resolve local background behind shape center so white text inside dark badges is ignored
+            tcx, tcy = bx[0] + bx[2] * 0.5, bx[1] + bx[3] * 0.5
+            local_bg = stage_bg
+            for _, bln, bel, bbx, brm in all_layers[:idx_l]:
+                if bbx[0] - 2.0 <= tcx <= bbx[0] + bbx[2] + 2.0 and bbx[1] - 2.0 <= tcy <= bbx[1] + bbx[3] + 2.0:
+                    if bln == "sp":
+                        bc = _resolve_container_fill(bel.find(f"{{{P_NS}}}spPr"), scheme, brm, zmap)
+                        if bc is None and bel.find(f"{{{P_NS}}}spPr/{{{A_NS}}}noFill") is None:
+                            bst = bel.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef")
+                            if bst is not None and (bst.get("idx") or "0") != "0":
+                                bc = _resolve_clr_parent(bst, scheme)
+                        if bc and bc[1] >= 0.25:
+                            local_bg = composite_over_hex(bc[0], local_bg, bc[1])
+                    elif bln == "pic":
+                        bf = bel.find(f".//{{{A_NS}}}blip")
+                        mp = brm.get(bf.get(f"{{{R_NS}}}embed", ""), "") if bf is not None else ""
+                        if mp and mp in zmap:
+                            try:
+                                with Image.open(io.BytesIO(zmap[mp])) as im:
+                                    rgba = im.convert("RGBA")
+                                    px = max(0, min(rgba.width - 1, round(((tcx - bbx[0]) / max(1.0, bbx[2])) * (rgba.width - 1))))
+                                    py = max(0, min(rgba.height - 1, round(((tcy - bbx[1]) / max(1.0, bbx[3])) * (rgba.height - 1))))
+                                    r_p, g_p, b_p, a_p = rgba.getpixel((px, py))
+                                    if a_p >= 90:
+                                        local_bg = composite_over_hex(f"{r_p:02X}{g_p:02X}{b_p:02X}", local_bg, a_p / 255.0)
+                            except Exception:
+                                pass
+            own_c = _resolve_container_fill(el.find(f"{{{P_NS}}}spPr"), scheme, rm_c, zmap)
+            if own_c is None and el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}noFill") is None:
+                ost = el.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef")
+                if ost is not None and (ost.get("idx") or "0") != "0":
+                    own_c = _resolve_clr_parent(ost, scheme)
+            if own_c and own_c[1] >= 0.25:
+                local_bg = composite_over_hex(own_c[0], local_bg, own_c[1])
+            if _rgb_hex_lum(local_bg) < 0.72:
+                continue
+
+            fg_hex = scheme.get("tx1", "000000")
+            for r_el in el.findall(f".//{{{A_NS}}}r"):
+                if not "".join(t.text or "" for t in r_el.findall(f"{{{A_NS}}}t")).strip():
+                    continue
+                rpr = r_el.find(f"{{{A_NS}}}rPr")
+                fc = _resolve_clr_parent(rpr.find(f"{{{A_NS}}}solidFill") if rpr is not None else None, scheme)
+                if fc:
+                    fg_hex = composite_over_hex(fc[0], local_bg, fc[1])
+                    break
+            fg_lum = _rgb_hex_lum(fg_hex)
+            if fg_lum >= 0.74:
+                faint_gray_items += 1
+            elif fg_lum < 0.65:
+                dark_accent_items += 1
+
+        if dark_accent_items == 1 and faint_gray_items >= 2:
+            detected[pno] = faint_gray_items
+
+    return detected
 
 
 def _infer_custom_slide_scene(
@@ -174,14 +405,13 @@ def inspect_custom_template(
 
     vec_counts: dict[int, int] = {}
     with zipfile.ZipFile(src_p, "r") as zf:
-        slide_xmls = sorted(
-            (n for n in zf.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
-            key=lambda s: int(re.search(r"slide(\d+)\.xml", s).group(1)),
-        )
-        for idx, s_name in enumerate(slide_xmls, start=1):
-            rt = ET.fromstring(zf.read(s_name))
-            vec_counts[idx] = len(rt.findall(".//p:sp", NS)) + len(rt.findall(".//p:grpSp", NS))
+        zmap = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
+    ordered_slide_parts, _ = _slide_paths_and_size(zmap)
+    for idx, s_name in enumerate(ordered_slide_parts, start=1):
+        rt = ET.fromstring(zmap[s_name])
+        vec_counts[idx] = len(rt.findall(".//p:sp", NS)) + len(rt.findall(".//p:grpSp", NS))
 
+    highlight_dividers = _detect_chapter_highlight_divider_slides(zmap, ordered_slide_parts, sw_pt, sh_pt)
     font_profile, polarity = _detect_template_font_and_polarity(src_p, contract)
     slides_raw = contract.get("slides") or []
     total_slides = len(slides_raw)
@@ -210,6 +440,12 @@ def inspect_custom_template(
             n_content_pics=len(content_pics),
             n_vec_shapes=vec_counts.get(pno, 0),
         )
+        sub_role: str | None = None
+        if not is_skip and pno in highlight_dividers:
+            sc_inf = "section_divider"
+            sub_role = "chapter_highlight_divider"
+            summary_zh = f"章节高亮过渡页 (1 项高亮 + {highlight_dividers[pno]} 项浅灰弱化，非全量目录)"
+
         if is_skip:
             skipped_promo_slides.append(pno)
         else:
@@ -221,7 +457,7 @@ def inspect_custom_template(
             if str(s.get("text") or "").strip()
         ]
         u_sum = round(sum(float(s.get("orig_u") or 0.0) for s in vis_slots), 1)
-        slide_catalog.append({
+        entry: dict[str, Any] = {
             "p": pno,
             "scene": sc_inf,
             "scene_zh": SCENE_LABELS_ZH.get(sc_inf, "宣传/说明页(跳过)" if is_skip else sc_inf),
@@ -235,7 +471,10 @@ def inspect_custom_template(
             "char_clusters": len(sl.get("char_clusters") or []),
             "hdr": sample_txts[0] if sample_txts else "",
             "preview_texts": sample_txts,
-        })
+        }
+        if sub_role is not None:
+            entry["sub_role"] = sub_role
+        slide_catalog.append(entry)
 
     profile_out: dict[str, Any] = {
         "template_name": src_p.stem,
@@ -338,6 +577,10 @@ def plan_and_materialize_custom_template(
                 if score > best_score:
                     best_score = score
                     best_s = s
+            if best_s is None and canon_sc == "toc":
+                div_pool = [s for s in usable if s.get("sub_role") == "chapter_highlight_divider" and int(s["p"]) not in used_p]
+                if div_pool:
+                    best_s = div_pool[0]
             if best_s is None:
                 # Relaxed content fallback within user's own template (still excluding cover/closing/TOC/promo)
                 pool = [
