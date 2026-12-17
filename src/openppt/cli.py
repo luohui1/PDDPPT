@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -16,7 +17,8 @@ from .assembler import (
     infer_source_band,
     recolor_pptx_full_stack,
 )
-from .critic.auditor import audit_and_repair_package
+from .critic.auditor import audit_and_repair_package, inspect_package_visual_risks
+from .critic.quality_scorer import score_presentation
 from .critic.renderer import render_pptx_to_pngs
 from .critic.visual_qa import analyze_rendered_slides
 from .distiller import run_distillation
@@ -110,6 +112,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             pass
 
     custom_tpl = getattr(args, "template", None)
+    max_donors = getattr(args, "max_donors", 1)
+    max_donors_int = 1 if max_donors is None else max(0, int(max_donors))
     explicit_slides = (
         [int(x.strip()) for x in args.slides.split(",") if x.strip().isdigit()]
         if getattr(args, "slides", None)
@@ -124,25 +128,29 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         )
         eff_mode = str(plan.get("mode") or args.mode)
     elif args.mode == "flagship_3d":
-        plan = plan_flagship_deck(
-            args.topic,
-            style=args.style,
-            scenes=scenes,
-            anchor_query=args.anchor_query,
-            variant=getattr(args, "variant", None),
-            cache_dir=cache_dir,
-        )
+        flag_kwargs: dict[str, Any] = {
+            "style": args.style,
+            "scenes": scenes,
+            "anchor_query": args.anchor_query,
+            "variant": getattr(args, "variant", None),
+            "cache_dir": cache_dir,
+        }
+        if "max_donors" in inspect.signature(plan_flagship_deck).parameters:
+            flag_kwargs["max_donors"] = max_donors_int
+        plan = plan_flagship_deck(args.topic, **flag_kwargs)
         recipe = materialize_flagship_plan(plan, cache_dir=cache_dir)
         eff_mode = "flagship_3d"
     else:
-        plan = plan_scientific_deck(
-            args.topic,
-            palette=args.style,
-            scenes=scenes,
-            anchor_query=args.anchor_query,
-            variant=getattr(args, "variant", None),
-            cache_dir=cache_dir,
-        )
+        sci_kwargs: dict[str, Any] = {
+            "palette": args.style,
+            "scenes": scenes,
+            "anchor_query": args.anchor_query,
+            "variant": getattr(args, "variant", None),
+            "cache_dir": cache_dir,
+        }
+        if "max_donors" in inspect.signature(plan_scientific_deck).parameters:
+            sci_kwargs["max_donors"] = max_donors_int
+        plan = plan_scientific_deck(args.topic, **sci_kwargs)
         recipe = materialize_scientific_plan(plan, cache_dir=cache_dir)
         eff_mode = "scientific"
 
@@ -237,6 +245,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 
     # Post-splice actual OOXML scene-structure verification & automatic hot-swap repair
     auto_repaired_slides: list[dict[str, Any]] = []
+    auto_repair_failures: list[dict[str, Any]] = []
     if not is_custom_tpl:
         struct_issues = verify_contract_scene_structures(contract)
         for iss in struct_issues:
@@ -256,8 +265,13 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
                     "previous": sw_res["previous_source"],
                     "replaced_with": sw_res["new_source"],
                 })
-            except Exception:
-                continue
+            except Exception as exc:
+                auto_repair_failures.append({
+                    "slide": bad_sl,
+                    "target_scene": str(iss["target_scene"]),
+                    "reason": iss["reason"],
+                    "error": str(exc),
+                })
         if auto_repaired_slides:
             contract = json.loads(c_path.read_text(encoding="utf-8"))
 
@@ -265,6 +279,53 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         pp = Path(args.plan_out)
         pp.parent.mkdir(parents=True, exist_ok=True)
         pp.write_text(json.dumps({"plan": plan, "recipe": recipe}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    anchor_deck_name = str((plan.get("anchor_deck") or {}).get("name") or "")
+    plan_by_slide = {int(s["out_slide"]): s for s in (plan.get("slides") or []) if isinstance(s, dict) and "out_slide" in s}
+    scene_by_slide = {int(s["slide"]): s for s in (contract.get("slide_scenes") or []) if isinstance(s, dict) and "slide" in s}
+    anchor_slides_cnt = 0
+    donor_slides: list[dict[str, Any]] = []
+    per_slide_structure: list[dict[str, Any]] = []
+    for sl in contract.get("slides") or []:
+        s_no = int(sl["slide"])
+        sc_meta = scene_by_slide.get(s_no) or {}
+        pl_meta = plan_by_slide.get(s_no) or {}
+        sl_deck_name = str(sc_meta.get("deck_name") or pl_meta.get("deck_name") or pl_meta.get("deck_title") or anchor_deck_name)
+        sl_scene = str(sc_meta.get("target_scene") or pl_meta.get("target_scene") or "")
+        if is_custom_tpl or (sl_deck_name and anchor_deck_name and sl_deck_name == anchor_deck_name):
+            src_role = "anchor"
+        elif sl_deck_name and anchor_deck_name and sl_deck_name != anchor_deck_name:
+            src_role = "donor"
+        else:
+            src_role = "donor" if str(pl_meta.get("source_role") or "") == "donor" else "anchor"
+        sl_photos = sum(1 for pic in (sl.get("replaceable_pics") or []) if pic.get("role") == "content_photo")
+        per_slide_structure.append({
+            "slide": s_no,
+            "scene": sl_scene,
+            "source_role": src_role,
+            "slots": len(sl.get("slots") or []),
+            "charts": len(sl.get("charts") or []),
+            "tables": len(sl.get("tables") or []),
+            "content_photos": sl_photos,
+        })
+        if src_role == "donor":
+            donor_slides.append({
+                "slide": s_no,
+                "deck_name": sl_deck_name,
+                "target_scene": sl_scene,
+            })
+        else:
+            anchor_slides_cnt += 1
+
+    scaffold_review = {
+        "anchor_slides": anchor_slides_cnt,
+        "donor_slides": donor_slides,
+        "per_slide_structure": per_slide_structure,
+        "review_hint": (
+            "填写 rewrite_spec.json 前请先核对 per_slide_structure 的卡片/槽位数、图表/表格与配图位是否匹配每页内容节点数，"
+            "必要时先运行 openppt render 检查 assembled.pptx 整套风格一致性（若单页版式不适配可先 swap-slide，或用 --max-donors 0 锁定单一母版）。"
+        ),
+    }
 
     charts_total = sum(len(sl.get("charts", [])) for sl in contract["slides"])
     tables_total = sum(len(sl.get("tables", [])) for sl in contract["slides"])
@@ -278,7 +339,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "out_pptx": str(out_p.resolve()),
         "contract": str(c_path.resolve()),
         "spec_template": str(st_path.resolve()),
-        "anchor_deck": plan["anchor_deck"]["name"],
+        "anchor_deck": anchor_deck_name,
         "resolved_style": resolved_style,
         "slide_count": contract["slide_count"],
         "sync_group_count": len(contract["sync_groups"]),
@@ -288,6 +349,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "visual_prompts_count": len(contract["visual_prompts"]),
         "custom_user_template": is_custom_tpl,
         "auto_repaired_slides": auto_repaired_slides,
+        "auto_repair_failures": auto_repair_failures,
+        "scaffold_review": scaffold_review,
         "compose": comp_stats,
         "harmonize": harm_stats,
         "hue_align": hue_stats,
@@ -296,38 +359,162 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     return 0
 
 
+def compute_delivery_status(
+    res: dict[str, Any],
+    *,
+    render_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Classify rewrite output into `structure_failed`, `visual_review_required`, `visual_unverified`, or `deliverable`."""
+    audit_obj = res.get("audit") or {}
+    hard_issues = int(audit_obj.get("hard_issues", 0) or 0)
+    audit_warn_slides: set[int] = set()
+    hard_slides: set[int] = set()
+    blocking_reasons: list[str] = []
+
+    if hard_issues > 0:
+        blocking_reasons.append(f"hard_issues:{hard_issues}")
+        for h_key in ("leaks", "scene_mismatches", "hollow_slides", "contrast_issues", "overflow_issues", "chart_issues", "cluster_char_issues"):
+            for item in audit_obj.get(h_key) or []:
+                if isinstance(item, dict) and item.get("slide") is not None:
+                    hard_slides.add(int(item["slide"]))
+        for dup in audit_obj.get("duplicate_charts") or []:
+            if isinstance(dup, dict):
+                for s_d in dup.get("slides") or []:
+                    hard_slides.add(int(s_d))
+
+    for w_list_key in ("layout_warnings", "visual_risks"):
+        for w in audit_obj.get(w_list_key) or []:
+            if not isinstance(w, dict):
+                continue
+            w_type = str(w.get("type") or "layout_warning")
+            if w.get("slide") is not None:
+                sl_i = int(w["slide"])
+                audit_warn_slides.add(sl_i)
+                tok = f"{w_type}@S{sl_i:02d}"
+                if tok not in blocking_reasons:
+                    blocking_reasons.append(tok)
+            for sl_j in w.get("slides") or []:
+                sl_j_int = int(sl_j)
+                audit_warn_slides.add(sl_j_int)
+                tok = f"{w_type}@S{sl_j_int:02d}"
+                if tok not in blocking_reasons:
+                    blocking_reasons.append(tok)
+
+    rendered_vqa = res.get("rendered_visual_qa") or {}
+    rendered_slides = int(rendered_vqa.get("rendered_slides", 0) or 0)
+    rendered_flagged: set[int] = {int(s) for s in (rendered_vqa.get("flagged_slides") or [])}
+    for vw in rendered_vqa.get("visual_qa_warnings") or []:
+        if isinstance(vw, dict) and vw.get("slide") is not None:
+            sl_v = int(vw["slide"])
+            rendered_flagged.add(sl_v)
+            v_tok = f"{vw.get('type') or 'visual_qa_warning'}@S{sl_v:02d}"
+            if v_tok not in blocking_reasons:
+                blocking_reasons.append(v_tok)
+
+    union_flagged_slides = audit_warn_slides | rendered_flagged
+    visual_verified = bool(render_dir and rendered_slides > 0)
+    if not visual_verified and "visual_unverified" not in blocking_reasons:
+        blocking_reasons.append("visual_unverified")
+
+    if hard_issues > 0:
+        state = "structure_failed"
+    elif union_flagged_slides:
+        state = "visual_review_required"
+    elif not render_dir or rendered_slides == 0:
+        state = "visual_unverified"
+    else:
+        state = "deliverable"
+
+    return {
+        "state": state,
+        "deliverable": state == "deliverable",
+        "visual_verified": visual_verified,
+        "flagged_slides": sorted(union_flagged_slides | hard_slides) if hard_issues > 0 else sorted(union_flagged_slides),
+        "blocking_reasons": [] if state == "deliverable" else blocking_reasons,
+    }
+
+
 def _cmd_rewrite(args: argparse.Namespace) -> int:
     spec_input: str | Path | dict[str, Any] = args.spec
     contract_arg = getattr(args, "contract", None)
     skip_vv = getattr(args, "skip_visual_verify", False)
     emblem_arg = getattr(args, "emblem", None)
+    loaded_contract: dict[str, Any] | None = None
+    if contract_arg and Path(contract_arg).is_file():
+        try:
+            loaded_contract = json.loads(Path(contract_arg).read_text(encoding="utf-8"))
+        except Exception:
+            loaded_contract = None
     if contract_arg or skip_vv or emblem_arg:
         spec_obj = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         if contract_arg:
             spec_obj["contract"] = contract_arg
+        elif isinstance(spec_obj.get("contract"), dict) and loaded_contract is None:
+            loaded_contract = spec_obj["contract"]
         if skip_vv:
             spec_obj["allow_visual_warnings"] = True
         if emblem_arg:
             spec_obj["emblem"] = emblem_arg
         spec_input = spec_obj
+    elif Path(args.spec).is_file():
+        try:
+            raw_spec_peek = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+            c_ref = raw_spec_peek.get("contract")
+            if isinstance(c_ref, dict):
+                loaded_contract = c_ref
+            elif isinstance(c_ref, str) and Path(c_ref).is_file():
+                loaded_contract = json.loads(Path(c_ref).read_text(encoding="utf-8"))
+        except Exception:
+            loaded_contract = None
+
     res = rewrite_deck_in_place(args.pptx, spec_input, args.output)
+    out_pptx_p = Path(args.output)
+    if out_pptx_p.is_file() and isinstance(res.get("audit"), dict):
+        extra_risks = inspect_package_visual_risks(out_pptx_p, contract=loaded_contract)
+        existing_lw = list(res["audit"].get("layout_warnings") or [])
+        seen_sigs = {
+            (w.get("slide"), w.get("type"), w.get("detail"))
+            for w in existing_lw
+            if isinstance(w, dict)
+        }
+        for rk in extra_risks:
+            sig = (rk.get("slide"), rk.get("type"), rk.get("detail"))
+            if sig not in seen_sigs:
+                existing_lw.append(rk)
+                seen_sigs.add(sig)
+        res["audit"]["layout_warnings"] = existing_lw
+        res["audit"]["visual_risks"] = extra_risks
+
     render_dir = getattr(args, "render_dir", None)
     if render_dir:
-        r_res = render_pptx_to_pngs(Path(args.output), Path(render_dir))
-        slide_scenes_meta = None
-        if contract_arg and Path(contract_arg).is_file():
-            try:
-                slide_scenes_meta = json.loads(Path(contract_arg).read_text(encoding="utf-8")).get("slide_scenes")
-            except Exception:
-                slide_scenes_meta = None
+        r_res = render_pptx_to_pngs(out_pptx_p, Path(render_dir))
+        slide_scenes_meta = loaded_contract.get("slide_scenes") if isinstance(loaded_contract, dict) else None
         res["render"] = r_res
         res["rendered_visual_qa"] = analyze_rendered_slides(render_dir, slide_scenes=slide_scenes_meta)
+
+    res["delivery_status"] = compute_delivery_status(res, render_dir=render_dir)
+    min_gate = getattr(args, "min_score", None)
+    eff_gate = float(min_gate) if min_gate is not None else 8.0
+    res["quality_score"] = score_presentation(
+        out_pptx_p if out_pptx_p.is_file() else None,
+        rewrite_result=res,
+        contract=loaded_contract,
+        render_dir=render_dir,
+        min_pass_score=eff_gate,
+    )
+
     if args.report:
         rp = Path(args.report)
         rp.parent.mkdir(parents=True, exist_ok=True)
         rp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0 if res["audit"]["hard_issues"] == 0 else 2
+    if res["audit"]["hard_issues"] > 0:
+        return 2
+    if getattr(args, "strict_delivery", False) and res["delivery_status"]["state"] != "deliverable":
+        return 3
+    if min_gate is not None and not res["quality_score"]["pass_gate"]:
+        return 4
+    return 0
 
 
 def _cmd_visual_verify(args: argparse.Namespace) -> int:
@@ -353,8 +540,25 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     pal_name = ("neon_blue" if args.mode == "flagship_3d" else "nsfc_navy") if args.palette == "auto" else args.palette
     pal = get_palette(pal_name, mode=args.mode)
     _, report = audit_and_repair_package(pkg, pal, auto_repair=False)
+    report["quality_score"] = score_presentation(p, audit_report=report, mode=args.mode)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["hard_issues"] == 0 else 2
+
+
+def _cmd_score(args: argparse.Namespace) -> int:
+    p = Path(args.pptx)
+    loaded_contract = None
+    if args.contract and Path(args.contract).is_file():
+        loaded_contract = json.loads(Path(args.contract).read_text(encoding="utf-8"))
+    res = score_presentation(
+        p,
+        contract=loaded_contract,
+        render_dir=args.render_dir,
+        mode=args.mode,
+        min_pass_score=float(args.min_score),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["pass_gate"] else 4
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
@@ -516,6 +720,12 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--chapters", default=None, help="Comma-separated top nav chapter labels")
     p_assemble.add_argument("--anchor-query", default=None, help="Optional substring to prefer an anchor deck")
     p_assemble.add_argument("--variant", type=int, default=None, help="Optional diversity variant index (0..9) across top-tier candidate decks")
+    p_assemble.add_argument(
+        "--max-donors",
+        type=int,
+        default=1,
+        help="Max external donor decks to borrow when anchor lacks a required chart/table scene; set 0 to lock strictly to 1 single anchor template",
+    )
     p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_assemble.add_argument("-o", "--output", required=True, help="Output assembled .pptx path")
     p_assemble.add_argument("--contract", required=True, help="Output slot_contract.json path")
@@ -533,6 +743,17 @@ def main(argv: list[str] | None = None) -> int:
     p_rewrite.add_argument("--render-dir", default=None, help="Optional directory to render 1080p PNGs + overview_grid.png and run visual QA")
     p_rewrite.add_argument("--report", default=None, help="Optional rewrite audit report JSON")
     p_rewrite.add_argument("--skip-visual-verify", action="store_true", help="Keep visual audit in report without failing hard_issues")
+    p_rewrite.add_argument(
+        "--strict-delivery",
+        action="store_true",
+        help="Return exit code 3 when delivery_status.state != 'deliverable'",
+    )
+    p_rewrite.add_argument(
+        "--min-score",
+        type=float,
+        default=None,
+        help="Optional minimum 10-point rubric score gate (e.g. 8.0); returns exit code 4 if quality_score.score < min_score",
+    )
     p_rewrite.set_defaults(func=_cmd_rewrite)
 
     p_vv = sub.add_parser("visual-verify", help="Audit replacement AI images for resolution, duplicate dHash reuse, and background polarity")
@@ -553,6 +774,14 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--palette", default="nsfc_navy")
     p_audit.add_argument("--mode", default="scientific", choices=["scientific", "flagship_3d"])
     p_audit.set_defaults(func=_cmd_audit)
+
+    p_score = sub.add_parser("score", help="Score a .pptx deliverable on the standardized 10.0-point 5-dimension rubric with 3 redline caps")
+    p_score.add_argument("pptx", help="Path to .pptx file")
+    p_score.add_argument("--contract", default=None, help="Optional contract.json path")
+    p_score.add_argument("--render-dir", default=None, help="Optional directory containing rendered slide_*.png")
+    p_score.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
+    p_score.add_argument("--min-score", type=float, default=8.0, help="Pass threshold (default 8.0)")
+    p_score.set_defaults(func=_cmd_score)
 
     p_render = sub.add_parser("render", help="Render .pptx slides to 1920x1080 PNGs")
     p_render.add_argument("pptx", help="Path to .pptx file")

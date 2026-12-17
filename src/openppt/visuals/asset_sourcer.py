@@ -6,10 +6,17 @@ import io
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib.parse import urljoin
+import warnings
 
-import fitz
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
 import httpx
 import numpy as np
 from PIL import Image
@@ -17,29 +24,44 @@ from PIL import Image
 from .visual_constraints import compute_dhash_64, hamming_distance_64
 
 _HTTP_HEADERS = {
-    "User-Agent": "PDDPPT-AssetSourcer/1.0 (https://github.com/luohui1/PDDPPT; academic research presentation builder)"
+    "User-Agent": "OpenPPT/1.0 (https://github.com/luohui1/PDDPPT; open-access presentation asset sourcer) python-httpx"
 }
+_MID_DOT_RE = re.compile("[" + chr(0xB7) + chr(0x30FB) + "]+")
 _ARXIV_ID_RE = re.compile(r"(?:arxiv[:/\s]*|abs/|pdf/|html/)?(\d{4}\.\d{4,5}(?:v\d+)?)\b", re.IGNORECASE)
 _FIG_CAP_RE = re.compile(r"^\s*(?:Figure|Fig\.?|图)\s*(\d+|[IVX]+)\b\s*[:.\-—]?\s*(.*)", re.IGNORECASE | re.DOTALL)
 _TBL_CAP_RE = re.compile(r"^\s*(?:Table|Tab\.?|表)\s*(\d+|[IVX]+)\b\s*[:.\-—]?\s*(.*)", re.IGNORECASE | re.DOTALL)
+_REF_HEADING_RE = re.compile(
+    r"^(?:(?:\d+(?:\.\d+)*|[IVX]+)\.?\s+)?(?:References?|Bibliography|Works\s+Cited|参\s*考\s*文\s*献)"
+    r"(?:\s*$|(?=\s*[:.\-—]|\s*\[\d+\]|\s+\d+\.\s+[A-Z\u4e00-\u9fff]))",
+    re.IGNORECASE,
+)
+_COMMONS_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "into", "onto", "over", "under", "about",
+    "between", "through", "during", "before", "after", "above", "below", "using",
+    "based", "via", "towards", "toward", "study", "analysis", "method", "system",
+    "systems", "model", "models", "high", "low", "new", "modern", "advanced",
+    "smart", "intelligent", "photo", "image", "picture", "illustration", "diagram",
+    "filetype", "bitmap",
+})
 
 
 def _clean_ws(text: str) -> str:
-    s = re.sub(r"[\u00b7\u30fb]+", " ", text or "")
+    s = _MID_DOT_RE.sub(" ", text or "")
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _trim_white_margin(im: Image.Image, pad_px: int = 16) -> Image.Image:
+def _trim_white_margin(im: Image.Image, pad_px: int = 16, bottom_pad_px: int | None = None) -> Image.Image:
     rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
     non_white = (rgb[..., 0] < 246) | (rgb[..., 1] < 246) | (rgb[..., 2] < 246)
     if not non_white.any():
         return im
     ys, xs = np.where(non_white)
     h, w = rgb.shape[:2]
+    bot_pad = pad_px if bottom_pad_px is None else bottom_pad_px
     x0 = max(0, int(xs.min()) - pad_px)
     y0 = max(0, int(ys.min()) - pad_px)
     x1 = min(w, int(xs.max()) + 1 + pad_px)
-    y1 = min(h, int(ys.max()) + 1 + pad_px)
+    y1 = min(h, int(ys.max()) + 1 + bot_pad)
     if (x1 - x0) < 64 or (y1 - y0) < 64:
         return im
     return im.crop((x0, y0, x1, y1))
@@ -186,6 +208,7 @@ def _extract_pdf_figures_and_text(
         elif len(p0_texts) >= 2:
             pdf_info["abstract"] = " ".join(p0_texts[1:5])[:1200]
 
+    reached_references = False
     for p_no in range(len(doc)):
         page = doc[p_no]
         pw, ph = float(page.rect.width), float(page.rect.height)
@@ -194,6 +217,8 @@ def _extract_pdf_figures_and_text(
 
         for bi, blk in enumerate(raw_blocks):
             txt = _clean_ws(blk[4])
+            if not reached_references and _REF_HEADING_RE.match(txt):
+                reached_references = True
             tb_m = _TBL_CAP_RE.match(txt)
             if tb_m and len(tables_txt) < 8:
                 near = [txt]
@@ -202,8 +227,18 @@ def _extract_pdf_figures_and_text(
                     if nt != txt and len(nt) <= 260 and any(ch.isdigit() for ch in nt):
                         near.append(nt)
                 tables_txt.append(" | ".join(near)[:650])
-            if len(pdf_info["sections_preview"]) < 10 and re.match(r"^(?:\d+(?:\.\d+)?|[IVX]+\.)\s+[A-Z\u4e00-\u9fff]", txt) and len(txt) <= 120:
-                nxt = _clean_ws(raw_blocks[bi + 1][4])[:260] if (bi + 1) < len(raw_blocks) else ""
+            if (
+                not reached_references
+                and len(pdf_info["sections_preview"]) < 10
+                and re.match(r"^(?:\d+(?:\.\d+)*\.?|[IVX]+\.)\s+[A-Z\u4e00-\u9fff]", txt)
+                and len(txt) <= 120
+                and not re.search(r"\b(?:et\s+al\.|arXiv:\d|doi:|pp\.\s*\d|vol\.\s*\d)", txt, re.IGNORECASE)
+            ):
+                nxt = ""
+                if (bi + 1) < len(raw_blocks):
+                    cand_nxt = _clean_ws(raw_blocks[bi + 1][4])
+                    if not _REF_HEADING_RE.match(cand_nxt):
+                        nxt = cand_nxt[:260]
                 pdf_info["sections_preview"].append(f"{txt}: {nxt}")
 
         if len(figs) + (start_idx - 1) >= max_figs:
@@ -294,29 +329,38 @@ def _extract_pdf_figures_and_text(
                 u_rc.include_rect(r)
 
             # Include short figure axis/panel labels adjacent to union rect
+            is_bottom_captioned = u_rc.y1 <= cap_rc.y0 + 3.5
+            max_label_y1 = (cap_rc.y0 - 0.5) if is_bottom_captioned else (u_rc.y1 + 28.0)
             for blk in raw_blocks:
                 b_rc = fitz.Rect(blk[:4])
                 b_txt = _clean_ws(blk[4])
-                if len(b_txt) <= 90 and not _FIG_CAP_RE.match(b_txt) and not _TBL_CAP_RE.match(b_txt):
+                if len(b_txt) <= 130 and b_rc.height <= 30.0 and not _FIG_CAP_RE.match(b_txt) and not _TBL_CAP_RE.match(b_txt):
                     if (
                         b_rc.x0 >= col_x0 - 6.0
                         and b_rc.x1 <= col_x1 + 6.0
                         and b_rc.y0 >= max(ceil_y, u_rc.y0 - 22.0)
-                        and b_rc.y1 <= min(cap_rc.y0 - 1.0, u_rc.y1 + 22.0)
+                        and b_rc.y1 <= min(max_label_y1, u_rc.y1 + 28.0)
                     ):
                         u_rc.include_rect(b_rc)
 
             if u_rc.width < 70.0 or u_rc.height < 48.0:
                 continue
+            # Add +10pt extra bottom padding (16pt total below u_rc.y1, clamped to page height and above bottom caption)
+            # so multi-subplot bottom X-axis tick labels are never clipped tight.
+            raw_bot_y = min(ph, u_rc.y1 + 16.0)
+            if is_bottom_captioned and cap_rc.y0 > u_rc.y0 + 24.0:
+                bot_y = min(ph, max(min(ph, u_rc.y1 + 10.0), min(raw_bot_y, cap_rc.y0 - 0.5)))
+            else:
+                bot_y = raw_bot_y
             clip_rc = fitz.Rect(
-                max(6.0, u_rc.x0 - 6.0),
-                max(6.0, u_rc.y0 - 6.0),
-                min(pw - 6.0, u_rc.x1 + 6.0),
-                min(ph - 6.0, u_rc.y1 + 6.0),
+                max(4.0, u_rc.x0 - 6.0),
+                max(4.0, u_rc.y0 - 6.0),
+                min(pw - 4.0, u_rc.x1 + 6.0),
+                bot_y,
             )
             pix = page.get_pixmap(matrix=fitz.Matrix(300.0 / 72.0, 300.0 / 72.0), clip=clip_rc, alpha=False)
             im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            im = _trim_white_margin(im, pad_px=16)
+            im = _trim_white_margin(im, pad_px=16, bottom_pad_px=int(round(10.0 * 300.0 / 72.0)))
             arr_g = np.asarray(im.convert("L"), dtype=np.float32)
             if min(im.size) < 180 or float(arr_g.std()) < 5.0:
                 continue
@@ -440,6 +484,76 @@ def _adapt_image_for_dark_stage(im: Image.Image) -> Image.Image:
     return Image.fromarray(out_rgb, mode="RGB")
 
 
+def _build_simplified_commons_queries(q_clean: str) -> list[str]:
+    """Build primary query followed by 2-3 most specific/longest keyword fallback queries when >3 words yield 0 hits."""
+    raw_words = [
+        w.strip("\"'`")
+        for w in re.split(r"[\s,;/|()\[\]{}:]+", q_clean)
+        if len(w.strip("\"'`")) >= 2
+    ]
+    queries: list[str] = [f"{q_clean} filetype:bitmap"]
+    seen_q = {queries[0].lower()}
+
+    def _add_q(q_str: str) -> None:
+        ql = q_str.lower()
+        if ql not in seen_q:
+            seen_q.add(ql)
+            queries.append(q_str)
+
+    specific: list[tuple[int, int, str]] = []
+    seen_tok: set[str] = set()
+    for idx, tok in enumerate(raw_words):
+        low = tok.lower()
+        if low in _COMMONS_STOPWORDS or low in seen_tok:
+            continue
+        seen_tok.add(low)
+        cjk_n = sum(1 for ch in tok if "\u4e00" <= ch <= "\u9fff")
+        spec_len = len(tok) + cjk_n
+        specific.append((spec_len, -idx, tok))
+
+    if not specific:
+        specific = [(len(tok), -idx, tok) for idx, tok in enumerate(raw_words)]
+    specific.sort(reverse=True)
+    top_tokens = [t[2] for t in specific]
+
+    if len(raw_words) > 3 or len(top_tokens) >= 3:
+        if len(top_tokens) >= 3:
+            _add_q(f"{' '.join(top_tokens[:3])} filetype:bitmap")
+        if len(top_tokens) >= 2:
+            _add_q(f"{' '.join(top_tokens[:2])} filetype:bitmap")
+        if len(top_tokens) >= 3:
+            _add_q(f"{' OR '.join(top_tokens[:3])} filetype:bitmap")
+    elif len(top_tokens) == 2:
+        _add_q(f"{top_tokens[0]} {top_tokens[1]} filetype:bitmap")
+        _add_q(f"{top_tokens[0]} OR {top_tokens[1]} filetype:bitmap")
+    return queries
+
+
+def _http_get_with_429_backoff(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, str] | None = None,
+    timeout: float = 25.0,
+    max_retries: int = 2,
+) -> httpx.Response:
+    """Perform HTTP GET with brief exponential backoff on HTTP 429 rate-limit responses."""
+    last_resp: httpx.Response | None = None
+    for attempt in range(max_retries + 1):
+        resp = client.get(url, params=params, timeout=timeout)
+        last_resp = resp
+        if resp.status_code != 429 or attempt >= max_retries:
+            return resp
+        ra = (resp.headers.get("Retry-After") or "").strip() if hasattr(resp, "headers") and resp.headers else ""
+        try:
+            delay = min(2.0, max(0.15, float(ra))) if ra else (0.25 * (2 ** attempt))
+        except ValueError:
+            delay = 0.25 * (2 ** attempt)
+        time.sleep(delay)
+    assert last_resp is not None
+    return last_resp
+
+
 def fetch_external_images(
     query: str,
     out_dir: str | Path,
@@ -453,18 +567,16 @@ def fetch_external_images(
     q_clean = _clean_ws(query)
     saved: list[dict[str, Any]] = []
     seen_hashes: list[int] = []
+    query_used = q_clean
 
-    words = [w for w in re.split(r"[\s,;/|]+", q_clean) if len(w) >= 2]
-    candidate_queries = [f"{q_clean} filetype:bitmap"]
-    if len(words) >= 3:
-        candidate_queries.append(f"{' '.join(words[:2])} filetype:bitmap")
-        candidate_queries.append(f"{' OR '.join(words[:3])} filetype:bitmap")
-    elif len(words) == 2:
-        candidate_queries.append(f"{words[0]} OR {words[1]} filetype:bitmap")
+    candidate_queries = _build_simplified_commons_queries(q_clean)
 
     with httpx.Client(headers=_HTTP_HEADERS, follow_redirects=True, timeout=25.0) as client:
-        for gsr_q in candidate_queries:
+        for q_idx, gsr_q in enumerate(candidate_queries):
             if len(saved) >= limit:
+                break
+            # Only fall back to simplified 2-3 keyword queries when preceding query produced 0 hits
+            if q_idx > 0 and len(saved) > 0:
                 break
             params = {
                 "action": "query",
@@ -477,9 +589,14 @@ def fetch_external_images(
                 "iiprop": "url|size|mime",
                 "iiurlwidth": "1440",
             }
-            resp = client.get("https://commons.wikimedia.org/w/api.php", params=params)
+            resp = _http_get_with_429_backoff(client, "https://commons.wikimedia.org/w/api.php", params=params, timeout=25.0)
+            if resp.status_code == 429:
+                break
             resp.raise_for_status()
-            pages = ((resp.json().get("query") or {}).get("pages") or {}).values()
+            pages = list(((resp.json().get("query") or {}).get("pages") or {}).values())
+            if not pages:
+                continue
+            query_used = gsr_q.replace(" filetype:bitmap", "").strip()
             for pg in pages:
                 if len(saved) >= limit:
                     break
@@ -502,7 +619,7 @@ def fetch_external_images(
                 if not dl_url:
                     continue
                 try:
-                    ir = client.get(dl_url, timeout=20.0)
+                    ir = _http_get_with_429_backoff(client, dl_url, timeout=20.0)
                     if ir.status_code != 200:
                         continue
                     im = Image.open(io.BytesIO(ir.content))
@@ -537,9 +654,20 @@ def fetch_external_images(
                 except Exception:
                     continue
 
-    manifest = {"query": q_clean, "count": len(saved), "images": saved, "out_dir": str(dest)}
+    manifest = {"query": q_clean, "effective_query": query_used, "count": len(saved), "images": saved, "out_dir": str(dest)}
     (dest / "images_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
+
+
+def fetch_commons_images(
+    query: str,
+    out_dir: str | Path,
+    *,
+    limit: int = 4,
+    dark_stage: bool = False,
+) -> dict[str, Any]:
+    """Alias for Wikimedia Commons image search with automatic simplified keyword fallback."""
+    return fetch_external_images(query, out_dir, limit=limit, dark_stage=dark_stage)
 
 
 def _knockout_exterior_white_to_rgba(im: Image.Image) -> Image.Image:

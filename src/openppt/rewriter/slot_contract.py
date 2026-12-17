@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 from pathlib import Path
 import posixpath
 import re
@@ -460,7 +461,10 @@ def _extract_table_summary(tbl_el: ET._Element, idx: int, box: tuple[float, floa
     rows = tbl_el.findall(f"{{{A_NS}}}tr")
     preview: list[list[str]] = []
     max_cols = 0
+    raw_row_h: list[float] = []
     for r in rows:
+        h_attr = r.get("h", "")
+        raw_row_h.append(int(h_attr) / EMU_PER_PT if h_attr.isdigit() and int(h_attr) > 0 else 0.0)
         tcs = r.findall(f"{{{A_NS}}}tc")
         max_cols = max(max_cols, len(tcs))
         row_txts = [
@@ -471,13 +475,181 @@ def _extract_table_summary(tbl_el: ET._Element, idx: int, box: tuple[float, floa
             for tc in tcs
         ]
         preview.append(row_txts)
-    return {
+
+    grid_cols = tbl_el.findall(f"{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol")
+    raw_col_w = [
+        int(gc.get("w", "0")) / EMU_PER_PT
+        for gc in grid_cols
+        if (gc.get("w") or "").isdigit() and int(gc.get("w", "0")) > 0
+    ]
+    summary: dict[str, Any] = {
         "table_idx": idx,
         "box_pt": list(box),
         "rows": len(rows),
         "cols": max_cols,
         "preview": preview,
     }
+    if raw_col_w and len(raw_col_w) == max_cols and sum(raw_col_w) > 0.0 and box[2] > 0.0:
+        scale_w = box[2] / sum(raw_col_w)
+        summary["col_widths_pt"] = [round(w * scale_w, 1) for w in raw_col_w]
+    if raw_row_h and all(h > 0.0 for h in raw_row_h) and sum(raw_row_h) > 0.0 and box[3] > 0.0:
+        scale_h = box[3] / sum(raw_row_h)
+        summary["row_heights_pt"] = [round(h * scale_h, 1) for h in raw_row_h]
+    return summary
+
+
+def _is_top_corner_academic_crest(
+    box: tuple[float, float, float, float],
+    sw_pt: float,
+    sh_pt: float,
+    slide_idx: int,
+) -> bool:
+    """Detect top-corner or cover-top-center institutional/university crest positions."""
+    x, y, w, h = box
+    if w <= 4.0 or h <= 4.0 or h > 115.0 or w > 220.0:
+        return False
+    asp = w / max(1.0, h)
+    is_square_crest = 0.78 <= asp <= 1.28 and 24.0 <= w <= 112.0
+    in_tl = y <= 40.0 and h <= 78.0 and x <= 68.0 and w <= 86.0
+    in_tr = y <= 40.0 and h <= 78.0 and x >= sw_pt - 215.0 and w <= 210.0
+    in_cover_top_center = (slide_idx == 1) and is_square_crest and y <= 115.0 and (sw_pt * 0.35 <= (x + w * 0.5) <= sw_pt * 0.65)
+    return bool(in_tl or in_tr or in_cover_top_center)
+
+
+def _locate_axis_index(offset: float, spans: list[float], total_len: float, count: int) -> int:
+    if count <= 1 or total_len <= 0.0:
+        return 0
+    clamped = max(0.0, min(total_len - 1e-3, offset))
+    if spans and len(spans) == count and sum(spans) > 0.0:
+        acc = 0.0
+        for idx_s, sp_w in enumerate(spans):
+            acc += sp_w
+            if clamped <= acc or idx_s == count - 1:
+                return idx_s
+    step = total_len / float(count)
+    return max(0, min(count - 1, int(clamped // max(1e-3, step))))
+
+
+def _classify_table_overlay_slots(
+    tables: list[dict[str, Any]],
+    slots: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Classify slots near/overlapping `<a:tbl>` into protected side-column card slots vs auto-hidden interior ghosts."""
+    overlay_hints: list[dict[str, Any]] = []
+    auto_hide_ids: set[str] = set()
+    if not tables or not slots:
+        return overlay_hints, auto_hide_ids
+
+    for tbl in tables:
+        tbx = tbl.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+        tx, ty, tw, th = float(tbx[0]), float(tbx[1]), float(tbx[2]), float(tbx[3])
+        if tw <= 0.0 or th <= 0.0:
+            continue
+
+        near_records: list[dict[str, Any]] = []
+        for sl in slots:
+            sbx = sl.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+            sx, sy, sw_s, sh_s = float(sbx[0]), float(sbx[1]), float(sbx[2]), float(sbx[3])
+            cx = sx + sw_s * 0.5
+            cy = sy + sh_s * 0.5
+            if (tx - 16.0 <= cx <= tx + tw + 16.0) and (ty - 42.0 <= cy <= ty + th + 16.0):
+                near_records.append(sl)
+
+        # Group vertically aligned column-card slots (>=3 stacked slots forming a distinct column over/near the table)
+        col_cand = [
+            sl for sl in near_records
+            if float((sl.get("box_pt") or [0, 0, 0, 0])[2]) < tw * 0.65
+        ]
+        n_cand = len(col_cand)
+        visited = [False] * n_cand
+        side_column_sids: set[str] = set()
+        for i in range(n_cand):
+            if visited[i]:
+                continue
+            comp_idx = [i]
+            visited[i] = True
+            q_idx = [i]
+            while q_idx:
+                cur = q_idx.pop()
+                bx_a = col_cand[cur].get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+                xa, ya, wa, ha = float(bx_a[0]), float(bx_a[1]), float(bx_a[2]), float(bx_a[3])
+                cxa = xa + wa * 0.5
+                for j in range(n_cand):
+                    if visited[j]:
+                        continue
+                    bx_b = col_cand[j].get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+                    xb, yb, wb, hb = float(bx_b[0]), float(bx_b[1]), float(bx_b[2]), float(bx_b[3])
+                    cxb = xb + wb * 0.5
+                    if (abs(cxa - cxb) <= 32.0 or abs(xa - xb) <= 28.0) and max(wa, wb) <= min(wa, wb) * 2.4 + 24.0:
+                        visited[j] = True
+                        comp_idx.append(j)
+                        q_idx.append(j)
+            if len(comp_idx) >= 3:
+                cys = [
+                    float((col_cand[k].get("box_pt") or [0, 0, 0, 0])[1])
+                    + float((col_cand[k].get("box_pt") or [0, 0, 0, 0])[3]) * 0.5
+                    for k in comp_idx
+                ]
+                distinct_rows = len({int(round(cy_v / 14.0)) for cy_v in cys})
+                if distinct_rows >= 3 and (max(cys) - min(cys)) >= 32.0:
+                    for k in comp_idx:
+                        side_column_sids.add(str(col_cand[k]["slot_id"]))
+
+        preview = tbl.get("preview") or []
+        n_rows = max(1, int(tbl.get("rows") or len(preview) or 1))
+        n_cols = max(1, int(tbl.get("cols") or max((len(r) for r in preview), default=1) or 1))
+        col_widths = [float(x) for x in (tbl.get("col_widths_pt") or [])]
+        row_heights = [float(x) for x in (tbl.get("row_heights_pt") or [])]
+
+        tbl_ghost_sids: list[str] = []
+        for sl in near_records:
+            sid = str(sl["slot_id"])
+            sbx = sl.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+            sx, sy, sw_s, sh_s = float(sbx[0]), float(sbx[1]), float(sbx[2]), float(sbx[3])
+            cx = sx + sw_s * 0.5
+            cy = sy + sh_s * 0.5
+            strictly_inside = (
+                sw_s < tw * 0.65
+                and sh_s < th * 0.55
+                and (tx + 6.0 <= cx <= tx + tw - 6.0)
+                and (ty + 3.0 <= cy <= ty + th - 3.0)
+                and sx >= tx - 6.0
+                and (sx + sw_s) <= (tx + tw + 6.0)
+            )
+            if not strictly_inside or sid in side_column_sids:
+                continue
+
+            # Keep slot editable when the underlying table cell or column is empty/placeholder background
+            if preview:
+                c_idx = _locate_axis_index(cx - tx, col_widths, tw, n_cols)
+                r_idx = _locate_axis_index(cy - ty, row_heights, th, n_rows)
+                cell_txt = ""
+                if 0 <= r_idx < len(preview) and 0 <= c_idx < len(preview[r_idx]):
+                    cell_txt = str(preview[r_idx][c_idx] or "").strip()
+                col_non_empty = sum(
+                    1 for row in preview if 0 <= c_idx < len(row) and str(row[c_idx] or "").strip()
+                )
+                if not cell_txt or col_non_empty <= max(1, len(preview) // 3):
+                    continue
+
+            tbl_ghost_sids.append(sid)
+            auto_hide_ids.add(sid)
+
+        if near_records:
+            hint_entry: dict[str, Any] = {
+                "table_idx": tbl.get("table_idx", 0),
+                "table_box_pt": list(tbx),
+                "overlapping_slots": [str(sl["slot_id"]) for sl in near_records],
+            }
+            if side_column_sids:
+                hint_entry["side_column_slots"] = [
+                    str(sl["slot_id"]) for sl in near_records if str(sl["slot_id"]) in side_column_sids
+                ]
+            if tbl_ghost_sids:
+                hint_entry["interior_ghost_slots"] = tbl_ghost_sids
+            overlay_hints.append(hint_entry)
+
+    return overlay_hints, auto_hide_ids
 
 
 def extract_slot_contract(
@@ -610,7 +782,26 @@ def extract_slot_contract(
         chart_i = 0
         tbl_i = 0
 
-        for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
+        world_nodes = list(_iter_tree_world(sp_tree))
+        slide_media_counts: dict[str, int] = {}
+        for _pre_ln, _pre_el, _pre_box in world_nodes:
+            _m_part = ""
+            if _pre_ln == "pic":
+                _bl = _pre_el.find(f".//{{{A_NS}}}blip")
+                _rid = _bl.get(f"{{{R_NS}}}embed", "") if _bl is not None else ""
+                _m_part = r_map.get(_rid, "")
+            elif _pre_ln == "sp":
+                _tx_b = _pre_el.find(f"{{{P_NS}}}txBody")
+                _has_t = any((t.text or "").strip() for t in _tx_b.findall(f".//{{{A_NS}}}t")) if _tx_b is not None else False
+                _sbf = _pre_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
+                if not _has_t and _sbf is not None:
+                    _bl = _sbf.find(f".//{{{A_NS}}}blip")
+                    _rid = _bl.get(f"{{{R_NS}}}embed", "") if _bl is not None else ""
+                    _m_part = r_map.get(_rid, "")
+            if _m_part:
+                slide_media_counts[_m_part] = slide_media_counts.get(_m_part, 0) + 1
+
+        for dom_idx, (ln, el, box) in enumerate(world_nodes):
             nv_pr = el.find(f".//{{{P_NS}}}cNvPr")
             shape_name = nv_pr.get("name", "") if nv_pr is not None else ""
             is_sp_blip_fill = False
@@ -658,13 +849,32 @@ def extract_slot_contract(
                 canvas_area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
                 px_w, px_h, alpha_frac, opaque_frac, hard_of_vis, grad_vis = _inspect_media(media_part)
                 aspect_max = max(w, h) / max(1.0, min(w, h))
+                media_use_count = slide_media_counts.get(media_part, 0)
 
+                is_named_backdrop = shape_name.lower().startswith("openppt_backdrop")
+                is_full_slide_backdrop_layer = (
+                    not has_svg
+                    and not is_tiled
+                    and w >= 0.90 * sw
+                    and h >= 0.82 * sh
+                    and alpha_frac < 0.20
+                )
                 is_full_width_stage_banner = (
                     not has_svg
                     and not is_tiled
                     and w >= 0.90 * sw
-                    and 0.40 * sh <= h <= 0.84 * sh
-                    and alpha_frac < 0.08
+                    and alpha_frac < 0.20
+                    and (
+                        (0.40 * sh <= h < 0.82 * sh)
+                        or (0.24 * sh < h < 0.40 * sh and (box[1] <= 0.08 * sh or (box[1] + h) >= 0.92 * sh))
+                    )
+                )
+                is_full_width_header_footer_strip = (
+                    not has_svg
+                    and not is_tiled
+                    and w >= 0.90 * sw
+                    and h <= 0.24 * sh
+                    and (box[1] <= 0.18 * sh or (box[1] + h) >= 0.80 * sh)
                 )
                 is_top_header_strip = (
                     not has_svg
@@ -674,15 +884,15 @@ def extract_slot_contract(
                     and box[0] >= sw * 0.58
                 )
                 is_primary_base_backdrop = (
-                    not has_base_backdrop
-                    and (
-                        (canvas_area >= 0.84 * slide_area and alpha_frac < 0.10)
-                        or is_full_width_stage_banner
-                    )
+                    is_named_backdrop
+                    or is_full_slide_backdrop_layer
+                    or is_full_width_stage_banner
+                    or (not has_base_backdrop and canvas_area >= 0.84 * slide_area and alpha_frac < 0.10)
                 )
                 is_stacked_donor_scene_overlay = (
                     has_base_backdrop
-                    and not is_full_width_stage_banner
+                    and not is_primary_base_backdrop
+                    and not is_full_width_header_footer_strip
                     and not has_svg
                     and not is_tiled
                     and canvas_area >= 0.58 * slide_area
@@ -690,11 +900,28 @@ def extract_slot_contract(
                     and hard_of_vis >= 0.11
                 )
                 is_thin_pill_foil = is_sp_blip_fill and (min(w, h) <= 44.0 or aspect_max >= 3.0)
+
+                is_compact_near_square = (
+                    max(w, h) <= 140.0
+                    and aspect_max <= 2.35
+                    and canvas_area < 16500.0
+                )
+                is_ultra_faint_glow = (
+                    grad_vis < 0.42
+                    and hard_of_vis < 0.08
+                    and opaque_frac < 0.008
+                )
+                allow_lighting_overlay = (
+                    not is_compact_near_square
+                    or media_use_count >= 3
+                    or is_ultra_faint_glow
+                )
                 is_smooth_light_ribbon = (
                     not has_svg
                     and not is_tiled
                     and alpha_frac >= 0.35
                     and grad_vis < 5.4
+                    and allow_lighting_overlay
                 )
                 is_large_hero_cutout = (
                     not has_svg
@@ -719,14 +946,14 @@ def extract_slot_contract(
                     )
                 )
 
-                is_engine_owned_asset = (
+                is_engine_owned_asset = (not is_named_backdrop) and (
                     shape_name.lower().startswith(("openppt_", "useremblem", "hud_", "pedestal_", "chart_"))
                     or any(tok in media_part.lower() for tok in ("openppt_", "user_emblem_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
                 )
-                if is_primary_base_backdrop or is_full_width_stage_banner:
+                if is_primary_base_backdrop:
                     p_role = "backdrop_photo"
                     has_base_backdrop = True
-                elif is_engine_owned_asset or is_top_header_strip:
+                elif is_engine_owned_asset or is_top_header_strip or is_full_width_header_footer_strip:
                     p_role = "lighting_overlay"
                 elif is_stacked_donor_scene_overlay:
                     p_role = "donor_backdrop_overlay"
@@ -736,7 +963,8 @@ def extract_slot_contract(
                 elif is_thin_pill_foil:
                     p_role = "decor_or_icon"
                 elif is_smooth_light_ribbon or (
-                    not has_svg
+                    allow_lighting_overlay
+                    and not has_svg
                     and not is_tiled
                     and alpha_frac >= 0.45
                     and hard_of_vis < 0.24
@@ -754,6 +982,7 @@ def extract_slot_contract(
                     p_role = "decor_or_icon"
                 pics.append({
                     "pic_idx": pic_i,
+                    "dom_z": dom_idx,
                     "shape_name": shape_name,
                     "box_pt": list(box),
                     "aspect": round(w / max(1.0, h), 3),
@@ -768,6 +997,12 @@ def extract_slot_contract(
                     "has_svg_blip": has_svg,
                     "is_tiled": is_tiled,
                     "role": p_role,
+                    "_opaque_frac": opaque_frac,
+                    "_hard_of_vis": hard_of_vis,
+                    "_is_engine_owned": is_engine_owned_asset,
+                    "_is_header_footer_strip": bool(is_top_header_strip or is_full_width_header_footer_strip),
+                    "_is_thin_pill_foil": is_thin_pill_foil,
+                    "_is_ultra_faint_glow": is_ultra_faint_glow,
                 })
                 pic_i += 1
 
@@ -786,7 +1021,25 @@ def extract_slot_contract(
                         c_sum = _extract_chart_summary(zmap[c_part], c_rmap, c_part)
                         c_sum["chart_idx"] = chart_i
                         c_sum["box_pt"] = list(box)
-                        c_sum["is_decorative"] = bool(s_idx == 1 or box[2] < 195.0 or box[3] < 115.0)
+                        cats_clean = [str(c).strip() for c in (c_sum.get("categories") or []) if str(c).strip()]
+                        generic_ser_re = re.compile(r"^(?:series|系列|列|s)\s*\d*$", re.IGNORECASE)
+                        has_named_series = any(
+                            str(s.get("name") or "").strip()
+                            and not generic_ser_re.fullmatch(str(s.get("name") or "").strip())
+                            for s in (c_sum.get("series") or [])
+                        )
+                        has_real_chart_labels = (
+                            len(cats_clean) >= 2
+                            or has_named_series
+                            or bool(str(c_sum.get("title") or "").strip())
+                        )
+                        is_cover_chart = (s_idx == 1 and total_slides >= 2) or (scene_by_slide.get(s_idx) == "cover")
+                        if is_cover_chart:
+                            c_sum["is_decorative"] = True
+                        elif has_real_chart_labels:
+                            c_sum["is_decorative"] = bool(box[2] < 75.0 or box[3] < 60.0)
+                        else:
+                            c_sum["is_decorative"] = bool(box[2] < 88.0 or box[3] < 72.0)
                         charts.append(c_sum)
                         chart_i += 1
                 tbl_el = el.find(f".//{{{A_NS}}}tbl")
@@ -849,6 +1102,7 @@ def extract_slot_contract(
             slot_rec: dict[str, Any] = {
                 "slot_id": slot_id,
                 "shape_idx": slot_i,
+                "dom_z": _dom_idx,
                 "shape_name": shape_name,
                 "box_pt": list(box),
                 "role_hint": role_hint,
@@ -942,23 +1196,233 @@ def extract_slot_contract(
                     {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
                 )
 
-        # Detect overlay/adjacent text slots over native tables
-        overlay_hints: list[dict[str, Any]] = []
-        for tbl in tables:
-            tx, ty, tw, th = tbl["box_pt"]
-            near_slots = []
+        # Post-pass 1: Promote aligned parallel sibling card/module photo groups (e.g. 3-card mosaic + photo row)
+        card_cands: list[dict[str, Any]] = []
+        for p in pics:
+            pw_c, ph_c = float(p["box_pt"][2]), float(p["box_pt"][3])
+            mp_c = str(p["media_part"] or "")
+            if (
+                p["role"] in ("backdrop_photo", "donor_backdrop_overlay")
+                or p["_is_engine_owned"]
+                or p["_is_header_footer_strip"]
+                or p["is_tiled"]
+                or p["has_svg_blip"]
+                or p["_is_thin_pill_foil"]
+                or min(pw_c, ph_c) < 34.0
+                or float(p["canvas_area_pt2"]) < 2200.0
+            ):
+                continue
+            if float(p["alpha_frac"]) >= 0.80 and slide_media_counts.get(mp_c, 0) >= 3 and p["role"] != "content_photo":
+                continue
+            if float(p["alpha_frac"]) >= 0.65 and p["role"] != "content_photo":
+                continue
+            card_cands.append(p)
+
+        n_cc = len(card_cands)
+        cc_vis = [False] * n_cc
+        pg_counter = 0
+        for i_cc in range(n_cc):
+            if cc_vis[i_cc]:
+                continue
+            comp_p = [card_cands[i_cc]]
+            cc_vis[i_cc] = True
+            queue_cc = [i_cc]
+            while queue_cc:
+                cur_cc = queue_cc.pop()
+                bx_a = card_cands[cur_cc]["box_pt"]
+                xa, ya, wa, ha = float(bx_a[0]), float(bx_a[1]), float(bx_a[2]), float(bx_a[3])
+                cxa, cya = xa + wa * 0.5, ya + ha * 0.5
+                for j_cc in range(n_cc):
+                    if cc_vis[j_cc]:
+                        continue
+                    bx_b = card_cands[j_cc]["box_pt"]
+                    xb, yb, wb, hb = float(bx_b[0]), float(bx_b[1]), float(bx_b[2]), float(bx_b[3])
+                    cxb, cyb = xb + wb * 0.5, yb + hb * 0.5
+                    if abs(wa - wb) / max(1.0, max(wa, wb)) > 0.22 or abs(ha - hb) / max(1.0, max(ha, hb)) > 0.22:
+                        continue
+                    if math.hypot(cxa - cxb, cya - cyb) < 0.45 * min(min(wa, ha), min(wb, hb)):
+                        continue
+                    if abs(ya - yb) <= 24.0 or abs(cya - cyb) <= 24.0 or abs(xa - xb) <= 24.0 or abs(cxa - cxb) <= 24.0:
+                        cc_vis[j_cc] = True
+                        comp_p.append(card_cands[j_cc])
+                        queue_cc.append(j_cc)
+            if len(comp_p) >= 2:
+                has_content_member = any(m["role"] == "content_photo" for m in comp_p)
+                distinct_mps = {str(m["media_part"]) for m in comp_p if m.get("media_part")}
+                is_distinct_opaque_cards = (
+                    len(distinct_mps) >= 2
+                    and all(float(m["alpha_frac"]) < 0.35 and float(m["canvas_area_pt2"]) >= 4500.0 for m in comp_p)
+                )
+                if has_content_member or is_distinct_opaque_cards:
+                    gid_p = f"s{s_idx:02d}_pg{pg_counter:02d}"
+                    pg_counter += 1
+                    for m in comp_p:
+                        m["role"] = "content_photo"
+                        m["sibling_group_id"] = gid_p
+
+        # Post-pass 2: Promote compact partner/brand logos clustered near cutout stickers or unique .bin/.emf/.wmf emblems
+        def _is_anchor_sticker(p_item: dict[str, Any]) -> bool:
+            if p_item["role"] != "content_photo":
+                return False
+            bx_s = p_item["box_pt"]
+            ws, hs = float(bx_s[2]), float(bx_s[3])
+            return bool(
+                p_item.get("is_cutout_sticker")
+                or p_item.get("sub_role") == "brand_or_badge"
+                or (float(p_item["alpha_frac"]) >= 0.15 and 20.0 <= min(ws, hs) <= 135.0 and max(ws, hs) <= 155.0)
+            )
+
+        changed_badge = True
+        while changed_badge:
+            changed_badge = False
+            anchors = [p for p in pics if _is_anchor_sticker(p)]
+            for p in pics:
+                if p["role"] in ("content_photo", "backdrop_photo", "donor_backdrop_overlay"):
+                    continue
+                if p["has_svg_blip"] or p["is_tiled"] or p["_is_engine_owned"] or p["_is_thin_pill_foil"] or p["_is_ultra_faint_glow"]:
+                    continue
+                bx_l = tuple(float(v) for v in p["box_pt"])
+                xl, yl, wl, hl = bx_l
+                asp_l = max(wl, hl) / max(1.0, min(wl, hl))
+                mp_l = str(p.get("media_part") or "")
+                if not (22.0 <= min(wl, hl) <= 125.0 and max(wl, hl) <= 145.0 and asp_l <= 2.5):
+                    continue
+                if not mp_l or slide_media_counts.get(mp_l, 0) > 2:
+                    continue
+                if _is_top_corner_academic_crest(bx_l, sw, sh, s_idx):
+                    continue
+                cxl, cyl = xl + wl * 0.5, yl + hl * 0.5
+                matched_anchor = None
+                for anc in anchors:
+                    abx = anc["box_pt"]
+                    acx = float(abx[0]) + float(abx[2]) * 0.5
+                    acy = float(abx[1]) + float(abx[3]) * 0.5
+                    if (
+                        math.hypot(cxl - acx, cyl - acy) <= 160.0
+                        or (abs(cyl - acy) <= 28.0 and abs(cxl - acx) <= 260.0)
+                        or (abs(cxl - acx) <= 28.0 and abs(cyl - acy) <= 220.0)
+                    ):
+                        matched_anchor = anc
+                        break
+                is_unique_vector_emblem = (
+                    mp_l.lower().endswith((".bin", ".emf", ".wmf"))
+                    and slide_media_counts.get(mp_l, 0) == 1
+                    and yl >= 72.0
+                    and (float(p["_hard_of_vis"]) >= 0.20 or float(p["_opaque_frac"]) >= 0.015 or float(p["grad_vis"]) >= 0.55)
+                )
+                if matched_anchor is not None or is_unique_vector_emblem:
+                    p["role"] = "content_photo"
+                    p["sub_role"] = "brand_or_badge"
+                    for anc_near in anchors:
+                        if not anc_near.get("is_cutout_sticker"):
+                            continue
+                        nbx = anc_near["box_pt"]
+                        ncx = float(nbx[0]) + float(nbx[2]) * 0.5
+                        ncy = float(nbx[1]) + float(nbx[3]) * 0.5
+                        if (
+                            math.hypot(cxl - ncx, cyl - ncy) <= 165.0
+                            or (abs(cyl - ncy) <= 28.0 and abs(cxl - ncx) <= 260.0)
+                            or (abs(cxl - ncx) <= 28.0 and abs(cyl - ncy) <= 220.0)
+                        ):
+                            anc_near.setdefault("sub_role", "brand_or_badge")
+                    changed_badge = True
+
+        # Post-pass 3: Annotate Z-order text occlusion (occludes_slots) & link coextensive/paired backing frame pics
+        for p in pics:
+            if p["role"] != "content_photo" or p["has_svg_blip"]:
+                continue
+            px, py, pw, ph = (float(v) for v in p["box_pt"])
+            pz = int(p["dom_z"])
+            occluded: list[str] = []
             for sl in slots:
-                sx, sy, sw_s, sh_s = sl["box_pt"]
-                cx = sx + sw_s * 0.5
-                cy = sy + sh_s * 0.5
-                if (tx - 16.0 <= cx <= tx + tw + 16.0) and (ty - 42.0 <= cy <= ty + th + 16.0):
-                    near_slots.append(sl["slot_id"])
-            if near_slots:
-                overlay_hints.append({
-                    "table_idx": tbl["table_idx"],
-                    "table_box_pt": tbl["box_pt"],
-                    "overlapping_slots": near_slots,
-                })
+                if pz <= int(sl.get("dom_z", -1)):
+                    continue
+                sx, sy, sw_s, sh_s = (float(v) for v in sl["box_pt"])
+                if sx >= sw - 2.0 or sy >= sh - 2.0 or (sx + sw_s) <= 2.0 or (sy + sh_s) <= 2.0:
+                    continue
+                sl_area = sw_s * sh_s
+                if sl_area <= 1.0:
+                    continue
+                if float(sl.get("orig_u") or 0.0) <= 0.4 and sl_area >= 0.25 * slide_area:
+                    continue
+                ix = max(0.0, min(px + pw, sx + sw_s) - max(px, sx))
+                iy = max(0.0, min(py + ph, sy + sh_s) - max(py, sy))
+                if (ix * iy) / sl_area >= 0.25:
+                    occluded.append(str(sl["slot_id"]))
+            if occluded:
+                p["occludes_slots"] = occluded
+
+        linked_backing_ids: set[int] = set()
+        backing_by_pic: dict[int, list[int]] = {}
+        for p in pics:
+            if p["role"] != "content_photo":
+                continue
+            px, py, pw, ph = (float(v) for v in p["box_pt"])
+            p_idx_cur = int(p["pic_idx"])
+            for q in pics:
+                q_idx_cur = int(q["pic_idx"])
+                if q_idx_cur == p_idx_cur or q["role"] in ("backdrop_photo", "donor_backdrop_overlay", "content_photo"):
+                    continue
+                qx, qy, qw, qh = (float(v) for v in q["box_pt"])
+                if abs(qx - px) <= 24.0 and abs(qy - py) <= 24.0 and abs(qw - pw) <= 28.0 and abs(qh - ph) <= 28.0:
+                    backing_by_pic.setdefault(p_idx_cur, []).append(q_idx_cur)
+                    linked_backing_ids.add(q_idx_cur)
+
+        # Pair aligned blank placeholder SVG/solid frame boxes (e.g. 3 blank bordered frames aligned with 3 column badges)
+        blank_frame_pics = [
+            q for q in pics
+            if int(q["pic_idx"]) not in linked_backing_ids
+            and q["role"] == "decor_or_icon"
+            and float(q["grad_vis"]) <= 0.15
+            and float(q["alpha_frac"]) <= 0.05
+            and 2500.0 <= float(q["canvas_area_pt2"]) < 0.35 * slide_area
+        ]
+        content_pics_on_slide = [p for p in pics if p["role"] == "content_photo"]
+        if len(blank_frame_pics) >= 2 and len(content_pics_on_slide) >= len(blank_frame_pics):
+            tentative_pairs: list[tuple[int, int]] = []
+            used_content_p: set[int] = set()
+            for q in blank_frame_pics:
+                qx, qy, qw, qh = (float(v) for v in q["box_pt"])
+                qcx, qcy = qx + qw * 0.5, qy + qh * 0.5
+                best_p: Optional[int] = None
+                best_dist = 1e9
+                for p in content_pics_on_slide:
+                    p_id_c = int(p["pic_idx"])
+                    if p_id_c in used_content_p:
+                        continue
+                    px, py, pw, ph = (float(v) for v in p["box_pt"])
+                    pcx, pcy = px + pw * 0.5, py + ph * 0.5
+                    col_ok = abs(qcx - pcx) <= 24.0 or abs(qx - px) <= 24.0
+                    row_ok = abs(qcy - pcy) <= 24.0 or abs(qy - py) <= 24.0
+                    if col_ok or row_ok:
+                        d_align = min(abs(qcx - pcx), abs(qx - px)) if col_ok else min(abs(qcy - pcy), abs(qy - py))
+                        if d_align < best_dist:
+                            best_dist = d_align
+                            best_p = p_id_c
+                if best_p is not None:
+                    used_content_p.add(best_p)
+                    tentative_pairs.append((best_p, int(q["pic_idx"])))
+            if len(tentative_pairs) >= 2:
+                for p_id_m, q_id_m in tentative_pairs:
+                    backing_by_pic.setdefault(p_id_m, []).append(q_id_m)
+                    linked_backing_ids.add(q_id_m)
+
+        for p in pics:
+            b_list = backing_by_pic.get(int(p["pic_idx"]))
+            if b_list:
+                p["backing_pic_indices"] = sorted(set(b_list))
+            for tmp_k in (
+                "_opaque_frac",
+                "_hard_of_vis",
+                "_is_engine_owned",
+                "_is_header_footer_strip",
+                "_is_thin_pill_foil",
+                "_is_ultra_faint_glow",
+            ):
+                p.pop(tmp_k, None)
+
+        # Detect overlay/adjacent text slots over native tables (preserving >=3 vertically aligned side-column card slots)
+        overlay_hints, _tbl_ghost_ids = _classify_table_overlay_slots(tables, slots)
 
         slides_out.append({
             "slide": s_idx,
@@ -1255,7 +1719,7 @@ def build_spec_template(
                 for fid in cl.get("follower_slot_ids") or []:
                     merged_follower_ids.add(str(fid))
 
-        tbl_boxes = [tuple(float(v) for v in (tb.get("box_pt") or [0, 0, 0, 0])) for tb in (sl.get("tables") or [])]
+        _ov_hints_tpl, tbl_ghost_slot_ids = _classify_table_overlay_slots(sl.get("tables") or [], sl_slots)
         main_chart_boxes = [
             tuple(float(v) for v in (ch.get("box_pt") or [0, 0, 0, 0]))
             for ch in (sl.get("charts") or [])
@@ -1273,13 +1737,9 @@ def build_spec_template(
             if bx[0] >= sw_pt - 2.0 or bx[1] >= sh_pt - 2.0 or (bx[0] + bx[2]) <= 2.0 or (bx[1] + bx[3]) <= 2.0:
                 auto_hide_slots.append(sid)
                 continue
-            # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> grid or main <c:chart> plot area
-            in_tbl_or_chart = False
+            # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> non-empty cell or main <c:chart> plot area
+            in_tbl_or_chart = sid in tbl_ghost_slot_ids
             scx, scy = bx[0] + bx[2] * 0.5, bx[1] + bx[3] * 0.5
-            for tx0, ty0, tw_b, th_b in tbl_boxes:
-                if bx[2] < tw_b * 0.65 and bx[3] < th_b * 0.55 and (tx0 + 6.0 <= scx <= tx0 + tw_b - 6.0) and (ty0 + 3.0 <= scy <= ty0 + th_b - 3.0):
-                    in_tbl_or_chart = True
-                    break
             if not in_tbl_or_chart:
                 for cx0_m, cy0_m, cw_m, ch_m in main_chart_boxes:
                     if bx[2] < cw_m * 0.62 and bx[3] < ch_m * 0.48 and (cx0_m + 6.0 <= scx <= cx0_m + cw_m - 6.0) and (cy0_m + 22.0 <= scy <= cy0_m + ch_m - 6.0):
@@ -1347,6 +1807,8 @@ def build_spec_template(
 
         default_hide_pics: list[int] = []
         pics_tpl: dict[str, Any] = {}
+        pic_guide: dict[str, Any] = {}
+        brand_badge_indices: list[int] = []
         is_cover_or_closing = (s_no == 1) or (s_no == total_slides and s_no >= 4)
         for p in sl.get("replaceable_pics") or []:
             if p.get("has_svg_blip"):
@@ -1361,9 +1823,21 @@ def build_spec_template(
                 continue
             area_p = float(p.get("area_pt2") or 0.0)
             asp_p = float(p.get("aspect") or 1.0)
-            is_small_sticker_or_banner = bool(p.get("is_cutout_sticker"))
+            is_brand_badge = p.get("sub_role") == "brand_or_badge"
+            is_small_sticker_or_banner = bool(p.get("is_cutout_sticker")) or is_brand_badge
+            backing_ids = [int(b_i) for b_i in (p.get("backing_pic_indices") or [])]
+            occ_slots = [str(s_id) for s_id in (p.get("occludes_slots") or []) if str(s_id) not in auto_hide_slots]
+            z_order_note = ""
+            if occ_slots:
+                occ_desc = f"{', '.join(occ_slots[:3])} 等" if len(occ_slots) > 1 else occ_slots[0]
+                z_order_note = f"该图片原位于文字层上方(遮挡 {occ_desc})：若替换为不透明实景图将自动下沉至文字下方，或可直接加入 hide_pics"
+
             if is_small_sticker_or_banner:
                 default_hide_pics.append(p_idx)
+                for b_id in backing_ids:
+                    default_hide_pics.append(b_id)
+                if is_brand_badge:
+                    brand_badge_indices.append(p_idx)
             else:
                 vp_meta = vp_lookup.get((s_no, p_idx)) or {}
                 pbx = p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
@@ -1391,6 +1865,13 @@ def build_spec_template(
                     "recommended_fit": slot_fit,
                     "ai_image_prompt": base_prompt,
                 }
+                if p.get("sibling_group_id"):
+                    req_item["sibling_group_id"] = str(p["sibling_group_id"])
+                if backing_ids:
+                    req_item["backing_pic_indices"] = backing_ids
+                if z_order_note:
+                    req_item["occludes_slots"] = occ_slots
+                    req_item["z_order_note"] = z_order_note
                 required_visuals.append(req_item)
                 pic_stub: dict[str, Any] = {
                     "src": f"<FILL_IMAGE_PATH_S{s_no:02d}_PIC{p_idx}>",
@@ -1398,7 +1879,18 @@ def build_spec_template(
                 }
                 if is_cutout_layer:
                     pic_stub["blend"] = "cutout"
+                if z_order_note:
+                    pic_stub["z_order_note"] = z_order_note
+                    pic_guide[str(p_idx)] = {"occludes_slots": occ_slots, "z_order_note": z_order_note}
                 pics_tpl[str(p_idx)] = pic_stub
+
+        if brand_badge_indices:
+            pic_guide["brand_or_badge_pics"] = {
+                "pic_indices": sorted(set(brand_badge_indices)),
+                "note": "原模板合作方/品牌徽标组已默认加入 hide_pics 以防无关品牌残留；如需展示新品牌图标可在 pics 中替换并移出 hide_pics",
+            }
+        if default_hide_pics:
+            default_hide_pics = sorted(set(default_hide_pics))
 
         charts_tpl: dict[str, Any] = {}
         for ch in sl.get("charts") or []:
@@ -1448,6 +1940,8 @@ def build_spec_template(
             sl_entry["tables"] = tables_tpl
         if pics_tpl:
             sl_entry["pics"] = pics_tpl
+        if pic_guide:
+            sl_entry["pic_guide"] = pic_guide
         if default_hide_pics:
             sl_entry["hide_pics"] = default_hide_pics
         slides_tpl[str(s_no)] = sl_entry

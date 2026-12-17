@@ -262,12 +262,50 @@ def _knockout_studio_backdrop_rgba(
     return rgba_full, True
 
 
-def _save_clean(work: Image.Image, has_alpha: bool) -> tuple[bytes, str]:
+def _slot_max_long_px(orig_long: int, target_pt: float) -> int:
+    """Compute slot-aware pixel cap: `min(orig_dim, max(1280, int(target_pt * 2.4)))`, never > 1920px."""
+    budget = min(1920, max(1280, int(max(1.0, float(target_pt)) * 2.4)))
+    return max(1, min(int(orig_long), budget))
+
+
+def _downsample_image_for_slot(im: Image.Image, target_pt: float) -> Image.Image:
+    orig_long = max(im.width, im.height)
+    cap_px = _slot_max_long_px(orig_long, target_pt)
+    if orig_long <= cap_px:
+        return im
+    scale = cap_px / float(orig_long)
+    nw = max(1, int(round(im.width * scale)))
+    nh = max(1, int(round(im.height * scale)))
+    return im.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def _has_meaningful_transparency(im: Image.Image) -> bool:
+    """Return True only when at least one pixel has alpha < 252."""
+    if im.mode in ("RGBA", "LA"):
+        alpha = np.asarray(im.getchannel("A"), dtype=np.uint8)
+        return bool((alpha < 252).any())
+    if im.mode in ("P", "PA") or "transparency" in im.info:
+        rgba = im.convert("RGBA")
+        alpha = np.asarray(rgba.getchannel("A"), dtype=np.uint8)
+        return bool((alpha < 252).any())
+    return False
+
+
+def _save_clean(work: Image.Image, has_alpha: bool = False, *, target_pt: float = 960.0) -> tuple[bytes, str]:
+    work = _downsample_image_for_slot(work, target_pt)
+    need_alpha = _has_meaningful_transparency(work)
     bio = io.BytesIO()
-    if has_alpha:
+    if need_alpha:
         work.convert("RGBA").save(bio, format="PNG", optimize=True)
         return bio.getvalue(), "png"
-    work.convert("RGB").save(bio, format="JPEG", quality=92, optimize=True)
+    if work.mode in ("RGBA", "LA", "P", "PA"):
+        rgba = work.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        rgb_im = bg
+    else:
+        rgb_im = work.convert("RGB")
+    rgb_im.save(bio, format="JPEG", quality=88, optimize=True)
     return bio.getvalue(), "jpg"
 
 
@@ -285,14 +323,16 @@ def composite_replacement_image(
     fit_mode: str = "cover",
 ) -> tuple[bytes, str]:
     """Crop, cap resolution, and blend a replacement image onto a slide stage."""
-    has_alpha = im.mode in ("RGBA", "LA", "PA") or ("transparency" in im.info)
+    has_alpha = _has_meaningful_transparency(im)
     work = im.convert("RGBA") if has_alpha else im.convert("RGB")
 
     bx, by, bw, bh = float(box_pt[0]), float(box_pt[1]), float(box_pt[2]), float(box_pt[3])
     sw, sh = max(1.0, float(slide_size_pt[0])), max(1.0, float(slide_size_pt[1]))
+    target_pt = max(bw, bh) if (bw > 0.0 and bh > 0.0) else max(sw, sh)
+    slot_cap_px = float(min(1920, max(1280, int(target_pt * 2.4))))
 
     if blend_mode == "ui_device_frame" and bw > 4.0 and bh > 4.0:
-        px_scale = min(max(work.width / bw, work.height / bh, 3.0), 2048.0 / max(bw, bh))
+        px_scale = min(max(work.width / bw, work.height / bh, 3.0), slot_cap_px / max(bw, bh))
         cw = max(128, round(bw * px_scale))
         ch = max(128, round(bh * px_scale))
         pad = max(10, round(min(cw, ch) * 0.04))
@@ -330,7 +370,7 @@ def composite_replacement_image(
             width=max(2, round(min(cw, ch) * 0.004)),
         )
         canvas.alpha_composite(ui_rounded, (ox, oy))
-        return _save_clean(canvas, True)
+        return _save_clean(canvas, True, target_pt=target_pt)
 
     # Priority 1: True Neural Subject Cutout ("把主体彻底分离、零黑底、紧致放大强视觉冲击")
     want_neural_cutout = (
@@ -340,12 +380,12 @@ def composite_replacement_image(
     if want_neural_cutout and bw > 4.0 and bh > 4.0:
         cut_im, did_neural = _neural_cutout_subject_rgba(work, stage_bg_rgb)
         if did_neural and cut_im is not None:
-            scale = min(max(cut_im.width / bw, cut_im.height / bh, 3.0), 1600.0 / max(bw, bh))
+            scale = min(max(cut_im.width / bw, cut_im.height / bh, 3.0), min(1600.0, slot_cap_px) / max(bw, bh))
             size = (max(32, round(bw * scale)), max(32, round(bh * scale)))
             cut_im.thumbnail(size, Image.Resampling.LANCZOS)
             canvas = Image.new("RGBA", size, (0, 0, 0, 0))
             canvas.paste(cut_im, ((size[0] - cut_im.width) // 2, (size[1] - cut_im.height) // 2))
-            return _save_clean(canvas, True)
+            return _save_clean(canvas, True, target_pt=target_pt)
 
     if fit_mode == "contain" and bw > 0 and bh > 0:
         # Preserve the entire UI or diagram, including edge controls.
@@ -355,25 +395,21 @@ def composite_replacement_image(
             if did_ko:
                 work = Image.fromarray(np.clip(ko_rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA")
                 has_alpha = True
-        scale = min(max(work.width / bw, work.height / bh), 2048 / max(bw, bh))
+        cap_contain_px = float(_slot_max_long_px(max(work.size), target_pt))
+        scale = min(max(work.width / bw, work.height / bh), cap_contain_px / max(bw, bh))
         size = (max(1, round(bw * scale)), max(1, round(bh * scale)))
         work.thumbnail(size, Image.Resampling.LANCZOS)
         canvas = Image.new("RGBA", size, (0, 0, 0, 0))
         canvas.paste(work, ((size[0] - work.width) // 2, (size[1] - work.height) // 2))
-        return _save_clean(canvas, True)
+        return _save_clean(canvas, True, target_pt=target_pt)
 
     if fit_mode == "cover" and bw > 4.0 and bh > 4.0:
         work = _smart_saliency_crop(work, bw / bh)
 
-    if max(work.size) > 2048:
-        scale = 2048.0 / float(max(work.size))
-        work = work.resize(
-            (max(1, int(round(work.size[0] * scale))), max(1, int(round(work.size[1] * scale)))),
-            Image.Resampling.LANCZOS,
-        )
+    work = _downsample_image_for_slot(work, target_pt)
 
     if blend_mode == "raw" or not is_dark_stage or min(work.size) < 32:
-        return _save_clean(work, has_alpha)
+        return _save_clean(work, has_alpha, target_pt=target_pt)
 
     slide_area = sw * sh
     box_area = max(0.0, bw) * max(0.0, bh)
@@ -432,9 +468,7 @@ def composite_replacement_image(
         rgba[..., :3] = rgba[..., :3] * (1.0 - blend_t) + stage_base * blend_t
 
         out_im = Image.fromarray(np.clip(rgba, 0.0, 255.0).astype(np.uint8))
-        bio = io.BytesIO()
-        out_im.save(bio, format="PNG", optimize=True)
-        return bio.getvalue(), "png"
+        return _save_clean(out_im, True, target_pt=target_pt)
 
     if use_hud_card:
         base = work.convert("RGBA")
@@ -488,9 +522,6 @@ def composite_replacement_image(
         c_arr = np.array(card, dtype=np.float32)
         c_arr[..., 3] = c_arr[..., 3] * mask_arr
         out_im = Image.fromarray(np.clip(c_arr, 0.0, 255.0).astype(np.uint8))
+        return _save_clean(out_im, True, target_pt=target_pt)
 
-        bio = io.BytesIO()
-        out_im.save(bio, format="PNG", optimize=True)
-        return bio.getvalue(), "png"
-
-    return _save_clean(work, has_alpha)
+    return _save_clean(work, has_alpha, target_pt=target_pt)

@@ -15,6 +15,80 @@ FIXED_STRUCTURAL_ANY_SLIDE: set[str] = {"目录", "汇报目录"}
 FIXED_STRUCTURAL_TOC_SLIDE: set[str] = {"目录", "汇报目录", "提纲", "导航", "致谢", "感谢"}
 FIXED_STRUCTURAL_UPPER: set[str] = {"VS", "PK"}
 
+_ORDINAL_WRAP_RE = re.compile(
+    r"^[\s()（）\[\]【】<>《》「」『』.、,，:：\-—_]+|[\s()（）\[\]【】<>《》「」『』.、,，:：\-—_]+$"
+)
+
+_ORDINAL_NUMERAL_FAMILIES: tuple[tuple[str, ...], ...] = (
+    ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"),
+    ("壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"),
+    ("甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"),
+    tuple(chr(0x2460 + i) for i in range(20)),  # Circled 1..20
+    tuple(chr(0x2776 + i) for i in range(10)),  # Dingbat negative circled 1..10
+    tuple(chr(0x24F5 + i) for i in range(10)),  # Double circled 1..10
+    tuple(chr(0x2474 + i) for i in range(20)),  # Parenthesized 1..20
+    tuple(chr(0x2160 + i) for i in range(12)),  # Unicode Roman uppercase I..XII
+    tuple(chr(0x2170 + i) for i in range(12)),  # Unicode Roman lowercase i..xii
+    ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"),
+    ("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"),
+)
+
+_ORDINAL_LATIN_FAMILIES: tuple[tuple[str, ...], ...] = (
+    tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+    tuple("abcdefghijklmnopqrstuvwxyz"),
+    tuple(chr(0xFF21 + i) for i in range(26)),  # Fullwidth A..Z
+    tuple(chr(0xFF41 + i) for i in range(26)),  # Fullwidth a..z
+    tuple(chr(0x24B6 + i) for i in range(26)),  # Circled A..Z
+    tuple(chr(0x24D0 + i) for i in range(26)),  # Circled a..z
+)
+
+
+def is_ordinal_enumeration_sequence(tokens: list[str]) -> bool:
+    """Return True if `tokens` (`len >= 2`) form a consecutive ordinal/enumeration sequence."""
+    if len(tokens) < 2:
+        return False
+    cleaned = [_ORDINAL_WRAP_RE.sub("", str(tok or "")) for tok in tokens]
+    if any(not t for t in cleaned):
+        return False
+
+    # 1. Arabic / fullwidth digits (e.g. 1..4, 01..04)
+    int_vals: list[int] = []
+    all_ints = True
+    for t in cleaned:
+        try:
+            if t.isdigit():
+                int_vals.append(int(t))
+            else:
+                all_ints = False
+                break
+        except ValueError:
+            all_ints = False
+            break
+    if all_ints and len(int_vals) == len(cleaned):
+        if (
+            all(1 <= v <= 30 for v in int_vals)
+            and all(int_vals[i] == int_vals[0] + i for i in range(len(int_vals)))
+            and (len(int_vals) >= 3 or int_vals[0] <= 10)
+        ):
+            return True
+
+    # 2. Chinese numerals, stems, circled digits, Roman numerals
+    for fam in _ORDINAL_NUMERAL_FAMILIES:
+        if all(t in fam for t in cleaned):
+            idxs = [fam.index(t) for t in cleaned]
+            if all(idxs[i] == idxs[0] + i for i in range(len(idxs))) and (len(idxs) >= 3 or idxs[0] <= 8):
+                return True
+
+    # 3. Latin enumerations (A..H); 2-item pairs must start at A so English words like HI/NO never false-match
+    for fam in _ORDINAL_LATIN_FAMILIES:
+        if all(t in fam for t in cleaned):
+            idxs = [fam.index(t) for t in cleaned]
+            if all(idxs[i] == idxs[0] + i for i in range(len(idxs))):
+                if (len(idxs) == 2 and idxs[0] == 0) or (len(idxs) >= 3 and idxs[0] <= 7):
+                    return True
+
+    return False
+
 _TEMPLATE_BUDGET_PREFIX_RE = re.compile(
     r"^\[[^\[\]\r\n]*?(?:单字|第?\d+[行段])<=[0-9.]+字\]\s*"
 )
@@ -149,6 +223,8 @@ def _recommended_cluster_max_chars(
 ) -> int:
     if cluster_kind == "fixed_structural":
         return k
+    if orientation == "grid_2x2":
+        return 8 if (is_cover or is_closing) else 4
     if orientation == "vertical":
         if is_cover or is_closing:
             return min(8, max(4, k + 2))
@@ -160,6 +236,159 @@ def _recommended_cluster_max_chars(
     if k <= 2 and max_pt < 34.0:
         return 4
     return min(12, max(4, k * 2 + 2))
+
+
+def _cand_cx(c: dict[str, Any]) -> float:
+    return float(c["box"][0]) + float(c["box"][2]) * 0.5
+
+
+def _cand_cy(c: dict[str, Any]) -> float:
+    return float(c["box"][1]) + float(c["box"][3]) * 0.5
+
+
+def _has_intervening_candidate_horizontal(
+    cur: dict[str, Any],
+    nxt: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    exclude_ids: set[str],
+) -> bool:
+    cur_bx = cur["box"]
+    nxt_bx = nxt["box"]
+    cur_cx = _cand_cx(cur)
+    nxt_cx = _cand_cx(nxt)
+    lo_cx = min(cur_cx, nxt_cx) + 4.0
+    hi_cx = max(cur_cx, nxt_cx) - 4.0
+    if hi_cx <= lo_cx:
+        return False
+    band_y0 = min(cur_bx[1], nxt_bx[1])
+    band_y1 = max(cur_bx[1] + cur_bx[3], nxt_bx[1] + nxt_bx[3])
+    min_h = max(1.0, min(cur_bx[3], nxt_bx[3]))
+    for mid_c in candidates:
+        mid_id = mid_c["slot_id"]
+        if mid_id in exclude_ids:
+            continue
+        mcx = _cand_cx(mid_c)
+        if not (lo_cx < mcx < hi_cx):
+            continue
+        mbx = mid_c["box"]
+        ov_y = min(band_y1, mbx[1] + mbx[3]) - max(band_y0, mbx[1])
+        if ov_y >= 0.20 * max(1.0, min(min_h, mbx[3])):
+            return True
+    return False
+
+
+def _validate_and_order_2x2_grid(
+    four: list[dict[str, Any]],
+    all_unused: list[dict[str, Any]],
+    non_candidate_boxes: list[tuple[str, tuple[float, float, float, float]]],
+) -> Optional[list[dict[str, Any]]]:
+    """If `four` form a compact 2x2 single-char seal/grid, return `[TL, TR, BL, BR]` in Z-order."""
+    by_cy = sorted(four, key=lambda m: (_cand_cy(m), _cand_cx(m), m["order_idx"]))
+    top_two = sorted(by_cy[:2], key=lambda m: (_cand_cx(m), m["order_idx"]))
+    bot_two = sorted(by_cy[2:], key=lambda m: (_cand_cx(m), m["order_idx"]))
+    tl, tr = top_two[0], top_two[1]
+    bl, br = bot_two[0], bot_two[1]
+
+    min_pt = min(m["pt"] for m in four)
+    max_pt = max(m["pt"] for m in four)
+    if min_pt <= 0.0 or (max_pt / min_pt) > 1.50:
+        return None
+
+    avg_w = sum(m["box"][2] for m in four) / 4.0
+    avg_h = sum(m["box"][3] for m in four) / 4.0
+    if avg_w <= 2.0 or avg_h <= 2.0:
+        return None
+
+    tl_cx, tr_cx = _cand_cx(tl), _cand_cx(tr)
+    bl_cx, br_cx = _cand_cx(bl), _cand_cx(br)
+    tl_cy, tr_cy = _cand_cy(tl), _cand_cy(tr)
+    bl_cy, br_cy = _cand_cy(bl), _cand_cy(br)
+
+    # Row horizontal progression & compact horizontal spacing
+    if (tr_cx - tl_cx) < avg_w * 0.40 or (br_cx - bl_cx) < avg_w * 0.40:
+        return None
+    gap_top_x = tr["box"][0] - (tl["box"][0] + tl["box"][2])
+    gap_bot_x = br["box"][0] - (bl["box"][0] + bl["box"][2])
+    if not (-0.45 * avg_w <= gap_top_x <= 1.45 * avg_w):
+        return None
+    if not (-0.45 * avg_w <= gap_bot_x <= 1.45 * avg_w):
+        return None
+
+    # Intra-row vertical tolerance (tolerates +-5pt+ y jitter between TL and TR)
+    row_y_tol = max(10.0, 0.58 * avg_h)
+    if abs(tl_cy - tr_cy) > row_y_tol or abs(bl_cy - br_cy) > row_y_tol:
+        return None
+
+    # Column horizontal alignment within 0.55 * avg_w
+    col_l_diff = min(abs(tl_cx - bl_cx), abs(tl["box"][0] - bl["box"][0]))
+    col_r_diff = min(abs(tr_cx - br_cx), abs(tr["box"][0] - br["box"][0]))
+    if col_l_diff > 0.55 * avg_w or col_r_diff > 0.55 * avg_w:
+        return None
+
+    # Distinct upper row vs lower row with compact vertical spacing
+    if (bl_cy - tl_cy) < 0.42 * avg_h or (br_cy - tr_cy) < 0.42 * avg_h:
+        return None
+    if (min(bl_cy, br_cy) - max(tl_cy, tr_cy)) < max(6.0, 0.28 * avg_h):
+        return None
+    gap_l_y = bl["box"][1] - (tl["box"][1] + tl["box"][3])
+    gap_r_y = br["box"][1] - (tr["box"][1] + tr["box"][3])
+    if not (-0.45 * avg_h <= gap_l_y <= 1.35 * avg_h):
+        return None
+    if not (-0.45 * avg_h <= gap_r_y <= 1.35 * avg_h):
+        return None
+
+    ux0 = min(m["box"][0] for m in four)
+    uy0 = min(m["box"][1] for m in four)
+    ux1 = max(m["box"][0] + m["box"][2] for m in four)
+    uy1 = max(m["box"][1] + m["box"][3] for m in four)
+    uw = max(1.0, ux1 - ux0)
+    uh = max(1.0, uy1 - uy0)
+    if not (0.42 <= (uw / uh) <= 2.45):
+        return None
+
+    four_ids = {m["slot_id"] for m in four}
+    if (
+        _has_intervening_slot_horizontal(tl["box"], tr["box"], non_candidate_boxes, four_ids)
+        or _has_intervening_slot_horizontal(bl["box"], br["box"], non_candidate_boxes, four_ids)
+        or _has_intervening_slot_vertical(tl["box"], bl["box"], non_candidate_boxes, four_ids)
+        or _has_intervening_slot_vertical(tr["box"], br["box"], non_candidate_boxes, four_ids)
+    ):
+        return None
+
+    # Exclusivity: do not chop a 2x3+ multi-char row pair or a 3x2+ vertical column table
+    top_mean_cy = 0.5 * (tl_cy + tr_cy)
+    bot_mean_cy = 0.5 * (bl_cy + br_cy)
+    for other in all_unused:
+        if other["slot_id"] in four_ids:
+            continue
+        obx = other["box"]
+        ocx, ocy = _cand_cx(other), _cand_cy(other)
+        if (ux0 - 4.0 <= ocx <= ux1 + 4.0) and (uy0 - 4.0 <= ocy <= uy1 + 4.0):
+            return None
+        pt_hi = max(max_pt, other["pt"])
+        pt_lo = min(min_pt, other["pt"])
+        if pt_lo <= 0.0 or (pt_hi / pt_lo) > 1.55:
+            continue
+        # Horizontal continuation of Row 0 or Row 1
+        if abs(ocy - top_mean_cy) <= row_y_tol:
+            g_left = tl["box"][0] - (obx[0] + obx[2])
+            g_right = obx[0] - (tr["box"][0] + tr["box"][2])
+            if (-0.45 * avg_w <= g_left <= 1.45 * avg_w) or (-0.45 * avg_w <= g_right <= 1.45 * avg_w):
+                return None
+        if abs(ocy - bot_mean_cy) <= row_y_tol:
+            g_left = bl["box"][0] - (obx[0] + obx[2])
+            g_right = obx[0] - (br["box"][0] + br["box"][2])
+            if (-0.45 * avg_w <= g_left <= 1.45 * avg_w) or (-0.45 * avg_w <= g_right <= 1.45 * avg_w):
+                return None
+        # Vertical continuation of Column 0 or Column 1
+        if min(abs(ocx - tl_cx), abs(ocx - bl_cx)) <= 0.55 * avg_w:
+            if (0.25 * avg_h <= (tl_cy - ocy) <= 2.1 * avg_h) or (0.25 * avg_h <= (ocy - bl_cy) <= 2.1 * avg_h):
+                return None
+        if min(abs(ocx - tr_cx), abs(ocx - br_cx)) <= 0.55 * avg_w:
+            if (0.25 * avg_h <= (tr_cy - ocy) <= 2.1 * avg_h) or (0.25 * avg_h <= (ocy - br_cy) <= 2.1 * avg_h):
+                return None
+
+    return [tl, tr, bl, br]
 
 
 def detect_char_clusters(
@@ -212,8 +441,56 @@ def detect_char_clusters(
     used_ids: set[str] = set()
     raw_groups: list[tuple[str, list[dict[str, Any]]]] = []
 
-    # Pass 1: Horizontal / staggered rows sorted left-to-right
-    horiz_sorted = sorted(candidates, key=lambda c: (round(c["box"][0], 1), round(c["box"][1], 1), c["order_idx"]))
+    # Pass 0: Compact 2x2 single-char seal/grid blocks sorted in Z-order (Row 0 L->R, Row 1 L->R)
+    if len(candidates) >= 4:
+        grid_scan = sorted(
+            candidates,
+            key=lambda c: (round(_cand_cy(c) / 20.0), round(_cand_cx(c), 1), c["order_idx"]),
+        )
+        for i_a, c_a in enumerate(grid_scan):
+            if c_a["slot_id"] in used_ids:
+                continue
+            unused_pool = [c for c in grid_scan if c["slot_id"] not in used_ids]
+            if len(unused_pool) < 4:
+                break
+            ax, ay = _cand_cx(c_a), _cand_cy(c_a)
+            aw, ah = c_a["box"][2], c_a["box"][3]
+            nearby = [
+                c
+                for c in unused_pool
+                if c["slot_id"] != c_a["slot_id"]
+                and abs(_cand_cx(c) - ax) <= max(aw, c["box"][2]) * 3.0 + 24.0
+                and abs(_cand_cy(c) - ay) <= max(ah, c["box"][3]) * 3.0 + 24.0
+            ]
+            if len(nearby) < 3:
+                continue
+            best_quad: Optional[list[dict[str, Any]]] = None
+            best_area = 1e18
+            n_near = min(len(nearby), 10)
+            for i1 in range(n_near):
+                for i2 in range(i1 + 1, n_near):
+                    for i3 in range(i2 + 1, n_near):
+                        quad = [c_a, nearby[i1], nearby[i2], nearby[i3]]
+                        ordered_quad = _validate_and_order_2x2_grid(quad, unused_pool, non_candidate_boxes)
+                        if ordered_quad is not None:
+                            qx0 = min(m["box"][0] for m in ordered_quad)
+                            qy0 = min(m["box"][1] for m in ordered_quad)
+                            qx1 = max(m["box"][0] + m["box"][2] for m in ordered_quad)
+                            qy1 = max(m["box"][1] + m["box"][3] for m in ordered_quad)
+                            q_area = (qx1 - qx0) * (qy1 - qy0)
+                            if q_area < best_area:
+                                best_area = q_area
+                                best_quad = ordered_quad
+            if best_quad is not None:
+                for item in best_quad:
+                    used_ids.add(item["slot_id"])
+                raw_groups.append(("grid_2x2", best_quad))
+
+    # Pass 1: Horizontal / alternating-stagger rows sorted strictly by x_center left-to-right
+    horiz_sorted = sorted(
+        (c for c in candidates if c["slot_id"] not in used_ids),
+        key=lambda c: (round(_cand_cx(c), 2), round(_cand_cy(c), 2), c["order_idx"]),
+    )
     for start_c in horiz_sorted:
         if start_c["slot_id"] in used_ids:
             continue
@@ -223,8 +500,9 @@ def detect_char_clusters(
         while True:
             cur = chain[-1]
             cur_bx = cur["box"]
-            cur_cy = cur_bx[1] + cur_bx[3] * 0.5
-            chain_mean_cy = sum(item["box"][1] + item["box"][3] * 0.5 for item in chain) / len(chain)
+            cur_cx = _cand_cx(cur)
+            cur_cy = _cand_cy(cur)
+            chain_mean_cy = sum(_cand_cy(item) for item in chain) / len(chain)
             chain_max_h = max(item["box"][3] for item in chain)
             best_nxt: Optional[dict[str, Any]] = None
             best_dist = 1e9
@@ -233,27 +511,54 @@ def detect_char_clusters(
                 if cid in used_ids or any(cid == m["slot_id"] for m in chain):
                     continue
                 nxt_bx = cand["box"]
-                dx = nxt_bx[0] - cur_bx[0]
-                max_dx = max(cur_bx[2], nxt_bx[2]) * 2.4 + 28.0
-                if dx < 0.0 or dx > max_dx:
+                nxt_cx = _cand_cx(cand)
+                nxt_cy = _cand_cy(cand)
+                dcx = nxt_cx - cur_cx
+                min_step_cx = max(4.0, min(cur_bx[2], nxt_bx[2]) * 0.25)
+                if dcx < min_step_cx:
                     continue
-                nxt_cy = nxt_bx[1] + nxt_bx[3] * 0.5
-                if abs(nxt_cy - cur_cy) > max(cur_bx[3], nxt_bx[3]) * 0.95:
-                    continue
-                if abs(nxt_cy - chain_mean_cy) > max(chain_max_h, nxt_bx[3]) * 1.2:
-                    continue
+
+                avg_w = 0.5 * (cur_bx[2] + nxt_bx[2])
+                edge_gap = nxt_bx[0] - (cur_bx[0] + cur_bx[2])
                 new_max_pt = max(g_max_pt, cand["pt"])
                 new_min_pt = min(g_min_pt, cand["pt"])
-                if new_min_pt <= 0.0 or (new_max_pt / new_min_pt) > 1.45:
+                is_display = new_max_pt >= 36.0
+
+                if is_display:
+                    if edge_gap > 1.6 * avg_w or dcx > 2.65 * avg_w:
+                        continue
+                else:
+                    if edge_gap > 1.6 * avg_w + 16.0 or dcx > 2.8 * avg_w + 16.0:
+                        continue
+
+                ov_y = min(cur_bx[1] + cur_bx[3], nxt_bx[1] + nxt_bx[3]) - max(cur_bx[1], nxt_bx[1])
+                min_h = max(1.0, min(cur_bx[3], nxt_bx[3]))
+                max_h = max(cur_bx[3], nxt_bx[3])
+
+                if is_display:
+                    vert_ok = (ov_y / min_h >= 0.22) or (abs(nxt_cy - cur_cy) <= 0.72 * max_h)
+                    chain_cys = [_cand_cy(m) for m in chain] + [nxt_cy]
+                    band_max_h = max(chain_max_h, nxt_bx[3])
+                    band_ok = (max(chain_cys) - min(chain_cys)) <= band_max_h * 0.95
+                    if not (vert_ok and band_ok):
+                        continue
+                else:
+                    if abs(nxt_cy - cur_cy) > max_h * 0.95:
+                        continue
+                    if abs(nxt_cy - chain_mean_cy) > max(chain_max_h, nxt_bx[3]) * 1.2:
+                        continue
+
+                max_pt_ratio = 1.85 if is_display else 1.45
+                if new_min_pt <= 0.0 or (new_max_pt / new_min_pt) > max_pt_ratio:
                     continue
-                if _has_intervening_slot_horizontal(
-                    cur_bx,
-                    nxt_bx,
-                    non_candidate_boxes,
-                    exclude_ids={m["slot_id"] for m in chain} | {cid},
-                ):
+
+                excl_ids = {m["slot_id"] for m in chain} | {cid}
+                if _has_intervening_slot_horizontal(cur_bx, nxt_bx, non_candidate_boxes, exclude_ids=excl_ids):
                     continue
-                dist = dx + abs(nxt_cy - cur_cy) * 0.35
+                if _has_intervening_candidate_horizontal(cur, cand, horiz_sorted, exclude_ids=excl_ids):
+                    continue
+
+                dist = dcx + abs(nxt_cy - cur_cy) * 0.30
                 if dist < best_dist:
                     best_dist = dist
                     best_nxt = cand
@@ -264,14 +569,15 @@ def detect_char_clusters(
             g_min_pt = min(g_min_pt, best_nxt["pt"])
 
         if len(chain) >= 2:
+            chain.sort(key=lambda m: (_cand_cx(m), m["order_idx"]))
             for item in chain:
                 used_ids.add(item["slot_id"])
             raw_groups.append(("horizontal", chain))
 
-    # Pass 2: Vertical 2-4 char emblem stacks among remaining unclustered candidates
+    # Pass 2: Vertical 2-4 char emblem stacks (and multi-row ordinal columns) among remaining candidates
     vert_sorted = sorted(
         (c for c in candidates if c["slot_id"] not in used_ids),
-        key=lambda c: (round(c["box"][1], 1), round(c["box"][0], 1), c["order_idx"]),
+        key=lambda c: (round(_cand_cy(c), 2), round(_cand_cx(c), 2), c["order_idx"]),
     )
     for start_c in vert_sorted:
         if start_c["slot_id"] in used_ids:
@@ -279,11 +585,14 @@ def detect_char_clusters(
         chain = [start_c]
         g_min_pt = start_c["pt"]
         g_max_pt = start_c["pt"]
-        while len(chain) < 4:
+        while len(chain) < 12:
+            if len(chain) >= 4 and not is_ordinal_enumeration_sequence([m["char"] for m in chain]):
+                break
             cur = chain[-1]
             cur_bx = cur["box"]
-            cur_cx = cur_bx[0] + cur_bx[2] * 0.5
-            chain_mean_cx = sum(item["box"][0] + item["box"][2] * 0.5 for item in chain) / len(chain)
+            cur_cx = _cand_cx(cur)
+            cur_cy = _cand_cy(cur)
+            chain_mean_cx = sum(_cand_cx(item) for item in chain) / len(chain)
             chain_max_w = max(item["box"][2] for item in chain)
             best_nxt = None
             best_dist = 1e9
@@ -291,12 +600,18 @@ def detect_char_clusters(
                 cid = cand["slot_id"]
                 if cid in used_ids or any(cid == m["slot_id"] for m in chain):
                     continue
-                nxt_bx = cand["box"]
-                dy = nxt_bx[1] - cur_bx[1]
-                max_dy = max(cur_bx[3], nxt_bx[3]) * 1.9
-                if dy < 0.0 or dy > max_dy:
+                trial_tokens = [m["char"] for m in chain] + [cand["char"]]
+                trial_is_ord = is_ordinal_enumeration_sequence(trial_tokens)
+                if len(chain) >= 4 and not trial_is_ord:
                     continue
-                nxt_cx = nxt_bx[0] + nxt_bx[2] * 0.5
+                nxt_bx = cand["box"]
+                nxt_cx = _cand_cx(cand)
+                nxt_cy = _cand_cy(cand)
+                dcy = nxt_cy - cur_cy
+                dy_top = nxt_bx[1] - cur_bx[1]
+                max_dy = max(cur_bx[3], nxt_bx[3]) * (3.2 if trial_is_ord else 1.9)
+                if dcy < max(4.0, min(cur_bx[3], nxt_bx[3]) * 0.25) or dy_top > max_dy:
+                    continue
                 if abs(nxt_cx - cur_cx) > max(cur_bx[2], nxt_bx[2]) * 0.85:
                     continue
                 if abs(nxt_cx - chain_mean_cx) > max(chain_max_w, nxt_bx[2]) * 0.95:
@@ -312,7 +627,7 @@ def detect_char_clusters(
                     exclude_ids={m["slot_id"] for m in chain} | {cid},
                 ):
                     continue
-                dist = dy + abs(nxt_cx - cur_cx) * 0.35
+                dist = dcy + abs(nxt_cx - cur_cx) * 0.35
                 if dist < best_dist:
                     best_dist = dist
                     best_nxt = cand
@@ -322,18 +637,26 @@ def detect_char_clusters(
             g_max_pt = max(g_max_pt, best_nxt["pt"])
             g_min_pt = min(g_min_pt, best_nxt["pt"])
 
-        if 2 <= len(chain) <= 4:
+        chain_is_ord = is_ordinal_enumeration_sequence([m["char"] for m in chain])
+        if (2 <= len(chain) <= 4) or (len(chain) >= 2 and chain_is_ord):
+            chain.sort(key=lambda m: (_cand_cy(m), m["order_idx"]))
             for item in chain:
                 used_ids.add(item["slot_id"])
             raw_groups.append(("vertical", chain))
 
     # Sort discovered clusters in slide visual reading order
-    raw_groups.sort(key=lambda pair: (round(pair[1][0]["box"][1] / 28.0), round(pair[1][0]["box"][0], 1)))
+    raw_groups.sort(
+        key=lambda pair: (
+            round(min(m["box"][1] for m in pair[1]) / 28.0),
+            round(min(m["box"][0] for m in pair[1]), 1),
+        )
+    )
 
     clusters_out: list[dict[str, Any]] = []
     for c_idx, (orientation, chain) in enumerate(raw_groups):
         member_ids = [m["slot_id"] for m in chain]
-        combined_text = "".join(m["char"] for m in chain)
+        member_tokens = [m["char"] for m in chain]
+        combined_text = "".join(member_tokens)
         max_pt = round(max(m["pt"] for m in chain), 1)
         ux0 = min(m["box"][0] for m in chain)
         uy0 = min(m["box"][1] for m in chain)
@@ -342,7 +665,8 @@ def detect_char_clusters(
         union_box = [round(ux0, 1), round(uy0, 1), round(max(1.0, ux1 - ux0), 1), round(max(1.0, uy1 - uy0), 1)]
 
         is_fixed = (
-            combined_text in FIXED_STRUCTURAL_ANY_SLIDE
+            is_ordinal_enumeration_sequence(member_tokens)
+            or combined_text in FIXED_STRUCTURAL_ANY_SLIDE
             or combined_text.upper() in FIXED_STRUCTURAL_UPPER
             or (is_toc_context and combined_text in FIXED_STRUCTURAL_TOC_SLIDE)
         )
@@ -592,6 +916,68 @@ def _compute_vertical_merge_geometry(
     return (formatted_txt, merged_box, recommended_sz_pt, "ctr", n_lines > 1)
 
 
+def _compute_grid_2x2_merge_geometry(
+    txt: str,
+    union_box: tuple[float, float, float, float],
+    orig_max_pt: float,
+    slide_size_pt: tuple[float, float],
+    obstacle_boxes: list[tuple[float, float, float, float]],
+) -> tuple[str, tuple[float, float, float, float], float, str, bool]:
+    """Compute `(formatted_txt, merged_box_pt, recommended_sz_pt, algn, is_multiline)` for 2x2 seal grids."""
+    ux, uy, uw, uh = union_box
+    slide_w, slide_h = float(slide_size_pt[0]), float(slide_size_pt[1])
+    slide_area = max(1.0, slide_w * slide_h)
+    margin_pt = 20.0
+    left_limit = min(ux, margin_pt) if ux < margin_pt else margin_pt
+    right_limit = max(ux + uw, slide_w - margin_pt) if (ux + uw) > (slide_w - margin_pt) else (slide_w - margin_pt)
+
+    for ox, oy, ow, oh in obstacle_boxes:
+        if ow <= 4.0 or oh <= 4.0 or (ow * oh) >= 0.46 * slide_area:
+            continue
+        ix = min(ux + uw, ox + ow) - max(ux, ox)
+        iy = min(uy + uh, oy + oh) - max(uy, oy)
+        if ix > 8.0 and iy > 8.0:
+            continue
+        v_ov = min(uy + uh - 2.0, oy + oh) - max(uy + 2.0, oy)
+        if v_ov <= 6.0:
+            continue
+        if ox >= ux + uw - 8.0:
+            right_limit = min(right_limit, ox - 10.0)
+        elif (ox + ow) <= ux + 8.0:
+            left_limit = max(left_limit, ox + ow + 10.0)
+
+    right_limit = max(right_limit, ux + uw)
+    left_limit = min(left_limit, ux)
+
+    cjk_u = max(0.8, cjk_units_cluster(txt))
+    is_multiline = ("\n" in txt) or (cjk_u > 2.2)
+    formatted_txt = _split_two_balanced_lines(txt) if (is_multiline and "\n" not in txt) else txt
+    line_u = max((cjk_units_cluster(seg) for seg in formatted_txt.split("\n")), default=cjk_u)
+
+    union_cx = ux + uw * 0.5
+    half_span = max(uw * 0.5, min(union_cx - left_limit, right_limit - union_cx))
+    max_seal_w = min(half_span * 2.0, max(uw * 1.45, uw + 36.0))
+    desired_w = max(uw, line_u * orig_max_pt * 1.12 + 12.0)
+    target_w = max(uw, min(max_seal_w, desired_w))
+    target_x = union_cx - target_w * 0.5
+
+    min_sz_floor = min(orig_max_pt, 14.0)
+    fit_by_w = (target_w - 8.0) / max(1.0, line_u * 1.08)
+    max_avail_h = max(uh, min(uh * 1.25, slide_h - margin_pt - uy))
+    fit_by_h = (max_avail_h - 6.0) / (2.40 if is_multiline else 1.35)
+    recommended_sz_pt = round(min(orig_max_pt, max(min_sz_floor, min(fit_by_w, fit_by_h))), 1)
+    need_h = (recommended_sz_pt * 2.45 + 6.0) if is_multiline else (recommended_sz_pt * 1.40 + 6.0)
+    target_h = max(uh, min(max_avail_h, need_h))
+
+    merged_box = (
+        round(max(4.0, target_x), 1),
+        round(uy, 1),
+        round(max(24.0, target_w), 1),
+        round(max(18.0, target_h), 1),
+    )
+    return (formatted_txt, merged_box, recommended_sz_pt, "ctr", is_multiline)
+
+
 def resolve_cluster_rewrite_plan(
     clusters: list[dict[str, Any]],
     by_key: dict[str, Any],
@@ -756,7 +1142,7 @@ def resolve_cluster_rewrite_plan(
                 len(txt) == k
                 and "\n" not in txt
                 and all(not ch.isspace() for ch in txt)
-                and orientation in ("horizontal", "vertical")
+                and orientation in ("horizontal", "vertical", "grid_2x2")
             ):
                 for idx_m, mid in enumerate(member_ids):
                     ch_str = txt[idx_m]
@@ -788,6 +1174,10 @@ def resolve_cluster_rewrite_plan(
             if orientation == "vertical":
                 fmt_txt, merged_box, rec_sz, algn, is_multi = _compute_vertical_merge_geometry(
                     txt, union_box, orig_max_pt, slide_size_pt
+                )
+            elif orientation == "grid_2x2":
+                fmt_txt, merged_box, rec_sz, algn, is_multi = _compute_grid_2x2_merge_geometry(
+                    txt, union_box, orig_max_pt, slide_size_pt, combined_obstacles
                 )
             else:
                 fmt_txt, merged_box, rec_sz, algn, is_multi = _compute_horizontal_merge_geometry(
