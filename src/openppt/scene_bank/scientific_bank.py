@@ -400,17 +400,19 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str) -> float:
             return (base * 0.45) if is_gantt_sched else (base + 28.0)
         return (base + 12.0) if (sc == "comparison_table" and not is_gantt_sched) else 0.0
     if target_scene in ("market_charts", "experimental_results"):
+        fig_bonus = 9.0 if 1 <= int(s.get("pics", 0)) <= 3 else 0.0
         if s.get("charts", 0) >= 1:
-            return base + 28.0
+            return base + 28.0 + fig_bonus
         if sc == target_scene:
-            return base + 20.0
+            return base + 20.0 + fig_bonus
         if target_scene == "experimental_results" and "has_pics" in tags and s.get("n_t", 0) >= 5:
-            return base + 12.0
+            return base + 18.0 + fig_bonus
         return 0.0
+    fig_b = 8.0 if (target_scene in ("tech_architecture", "process_workflow") and 1 <= int(s.get("pics", 0)) <= 3) else 0.0
     if sc == target_scene:
-        return base + 24.0
+        return base + 24.0 + fig_b
     if target_scene in tags:
-        return base + 14.0
+        return base + 14.0 + fig_b
     if target_scene in ("tech_architecture", "process_workflow") and sc in ("tech_architecture", "process_workflow", "general_layout") and s.get("n_t", 0) >= 5:
         return base * 0.78
     if target_scene in ("pain_points", "timeline_roadmap", "patents_awards") and sc == "general_layout" and s.get("n_t", 0) >= 6:

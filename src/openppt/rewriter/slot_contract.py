@@ -729,23 +729,41 @@ def build_spec_template(
         for slot in sl.get("slots") or []:
             slot_lookup[(s_no, slot["slot_id"])] = slot
 
-    def _slot_budget_tag(slot: dict[str, Any]) -> str:
+    def _line_budget_tag(w_pt: float, h_pt: float, max_pt: float, line_orig_u: float, idx_label: str = "1行") -> str:
+        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+        cap = max(1, min(int(round(line_orig_u * 1.06 + 0.4)), phys_1line))
+        return f"[{idx_label}<={cap}字]"
+
+    def _slot_template_value(slot: dict[str, Any]) -> str | list[str]:
         bx = slot.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
         w_pt, h_pt = max(12.0, float(bx[2])), max(10.0, float(bx[3]))
         max_pt = max(9.0, float(slot.get("max_pt") or 14.0))
         b_hi = float((slot.get("budget_u") or [1.0, 8.0])[1])
         if slot.get("single_char"):
-            return "[单字<=1字]"
-        phys_1line = max(1, int((w_pt - 4.0) / (max_pt * 1.04)))
-        para_n = int(slot.get("para_count") or 1)
-        orig_txt = str(slot.get("text") or "")
-        is_one_line = para_n <= 1 and "\n" not in orig_txt and h_pt <= max_pt * 2.25
+            p0 = str(slot.get("text") or "").strip()[:4]
+            return f"[单字<=1字] {p0}".strip()
+        paras = [str(p).strip() for p in (slot.get("paragraphs") or []) if str(p).strip()]
+        if len(paras) >= 2:
+            out_lines: list[str] = []
+            for li, p_txt in enumerate(paras, start=1):
+                lu = max(1.5, cjk_units(p_txt))
+                phys_1 = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+                if h_pt <= max_pt * (len(paras) + 0.9) * 1.35:
+                    l_cap = max(1, min(int(round(lu * 1.06 + 0.4)), phys_1))
+                    out_lines.append(f"[第{li}行<={l_cap}字] {p_txt[:26]}")
+                else:
+                    l_cap = max(2, int(round(lu * 1.06 + 0.5)))
+                    out_lines.append(f"[第{li}段<={l_cap}字] {p_txt[:28]}")
+            return out_lines
+        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+        orig_txt = str(slot.get("text") or "").replace("\n", " ").strip()
+        is_one_line = h_pt <= max_pt * 2.25
         if is_one_line:
-            cap = max(1, min(int(round(b_hi + 0.4)), phys_1line))
-            return f"[1行<={cap}字]"
+            cap = max(1, min(int(round(b_hi + 0.3)), phys_1line))
+            return f"[1行<={cap}字] {orig_txt[:28]}"
         est_lines = max(2, min(6, int(round(h_pt / max(12.0, max_pt * 1.32)))))
         cap_multi = max(4, min(int(round(b_hi + 0.6)), phys_1line * est_lines))
-        return f"[{est_lines}行<={cap_multi}字]"
+        return f"[{est_lines}行<={cap_multi}字] {orig_txt[:32]}"
 
     sync_out: dict[str, str] = {}
     synced_slot_ids: set[str] = set()
@@ -770,15 +788,27 @@ def build_spec_template(
         for item in (contract.get("slide_scenes") or [])
         if isinstance(item, dict) and "slide" in item
     }
+    vp_lookup = {
+        (int(vp["slide"]), int(vp["pic_idx"])): vp
+        for vp in (contract.get("visual_prompts") or [])
+        if isinstance(vp, dict) and "slide" in vp and "pic_idx" in vp
+    }
+    default_fit = "contain" if mode == "scientific" else "cover"
+    required_visuals: list[dict[str, Any]] = []
 
     slides_tpl: dict[str, Any] = {}
     for sl in contract.get("slides") or []:
         s_no = int(sl["slide"])
         sc_meta = scene_lookup.get(s_no) or {}
         tbl_boxes = [tuple(float(v) for v in (tb.get("box_pt") or [0, 0, 0, 0])) for tb in (sl.get("tables") or [])]
+        main_chart_boxes = [
+            tuple(float(v) for v in (ch.get("box_pt") or [0, 0, 0, 0]))
+            for ch in (sl.get("charts") or [])
+            if not ch.get("is_decorative")
+        ]
 
         auto_hide_slots: list[str] = []
-        slots_map: dict[str, str] = {}
+        slots_map: dict[str, Any] = {}
         kept_boxes: list[tuple[float, float, float, float]] = []
 
         for slot in sl.get("slots") or []:
@@ -788,30 +818,58 @@ def build_spec_template(
             if bx[0] >= sw_pt - 2.0 or bx[1] >= sh_pt - 2.0 or (bx[0] + bx[2]) <= 2.0 or (bx[1] + bx[3]) <= 2.0:
                 auto_hide_slots.append(sid)
                 continue
-            # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> grid
-            in_tbl = False
+            # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> grid or main <c:chart> plot area
+            in_tbl_or_chart = False
             scx, scy = bx[0] + bx[2] * 0.5, bx[1] + bx[3] * 0.5
             for tx0, ty0, tw_b, th_b in tbl_boxes:
                 if bx[2] < tw_b * 0.65 and bx[3] < th_b * 0.55 and (tx0 + 6.0 <= scx <= tx0 + tw_b - 6.0) and (ty0 + 3.0 <= scy <= ty0 + th_b - 3.0):
-                    in_tbl = True
+                    in_tbl_or_chart = True
                     break
-            if in_tbl:
+            if not in_tbl_or_chart:
+                for cx0_m, cy0_m, cw_m, ch_m in main_chart_boxes:
+                    if bx[2] < cw_m * 0.62 and bx[3] < ch_m * 0.48 and (cx0_m + 6.0 <= scx <= cx0_m + cw_m - 6.0) and (cy0_m + 22.0 <= scy <= cy0_m + ch_m - 6.0):
+                        in_tbl_or_chart = True
+                        break
+            if in_tbl_or_chart:
                 auto_hide_slots.append(sid)
                 continue
             kept_boxes.append(bx)
             if sid in synced_slot_ids:
                 continue
-            tag = _slot_budget_tag(slot)
-            preview_t = str(slot.get("text") or "").replace("\n", " / ").strip()
-            if len(preview_t) > 30:
-                preview_t = preview_t[:30] + "..."
-            slots_map[sid] = f"{tag} {preview_t}"
+            slots_map[sid] = _slot_template_value(slot)
 
-        default_hide_pics = [
-            int(p["pic_idx"])
-            for p in (sl.get("replaceable_pics") or [])
-            if p.get("role") == "content_photo" and not p.get("has_svg_blip")
-        ]
+        default_hide_pics: list[int] = []
+        pics_tpl: dict[str, Any] = {}
+        for p in sl.get("replaceable_pics") or []:
+            if p.get("role") != "content_photo" or p.get("has_svg_blip"):
+                continue
+            p_idx = int(p["pic_idx"])
+            area_p = float(p.get("area_pt2") or 0.0)
+            asp_p = float(p.get("aspect") or 1.0)
+            is_small_sticker_or_banner = bool(
+                p.get("is_cutout_sticker")
+                and (area_p < 26000.0 or asp_p >= 3.3 or asp_p <= 0.31)
+            )
+            if is_small_sticker_or_banner:
+                default_hide_pics.append(p_idx)
+            else:
+                vp_meta = vp_lookup.get((s_no, p_idx)) or {}
+                pbx = p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
+                rec_px = vp_meta.get("recommended_size_px") or [max(640, int(pbx[2] * 4)), max(480, int(pbx[3] * 4))]
+                prompt_hint = str(vp_meta.get("prompt_zh") or vp_meta.get("prompt_en") or f"Slide {s_no} topic visual matching {pbx[2]:.0f}x{pbx[3]:.0f}pt frame")
+                required_visuals.append({
+                    "slide": s_no,
+                    "pic_idx": p_idx,
+                    "box_pt": pbx,
+                    "aspect_ratio": round(asp_p, 2),
+                    "recommended_size_px": rec_px,
+                    "recommended_fit": default_fit,
+                    "ai_image_prompt": prompt_hint,
+                })
+                pics_tpl[str(p_idx)] = {
+                    "src": f"<FILL_IMAGE_PATH_S{s_no:02d}_PIC{p_idx}>",
+                    "fit": default_fit,
+                }
 
         charts_tpl: dict[str, Any] = {}
         for ch in sl.get("charts") or []:
@@ -859,6 +917,8 @@ def build_spec_template(
             sl_entry["charts"] = charts_tpl
         if tables_tpl:
             sl_entry["tables"] = tables_tpl
+        if pics_tpl:
+            sl_entry["pics"] = pics_tpl
         if default_hide_pics:
             sl_entry["hide_pics"] = default_hide_pics
         slides_tpl[str(s_no)] = sl_entry
@@ -872,6 +932,7 @@ def build_spec_template(
         "font_profile": contract.get("font_profile") or {},
         "contract": str(Path(contract_path).resolve()) if contract_path else str(contract.get("source_pptx") or ""),
         "extra_forbidden": extra_forb,
+        "required_visuals": required_visuals,
         "sync_groups": sync_out,
         "slides": slides_tpl,
     }

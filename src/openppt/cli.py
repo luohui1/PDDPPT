@@ -34,7 +34,7 @@ from .scene_bank import (
     plan_scientific_deck,
 )
 from .scene_bank.scientific_bank import infer_scientific_palette
-from .visuals import compile_visual_constraints, verify_visual_assets
+from .visuals import compile_visual_constraints, extract_paper_figures, fetch_external_images, verify_visual_assets
 from .vault.fonts import (
     ensure_profile_fonts_ready,
     ensure_windows_user_fonts_registered,
@@ -348,6 +348,23 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
     return 0 if int(au.get("privacy_issues", 0)) == 0 else 2
 
 
+def _cmd_paper_figs(args: argparse.Namespace) -> int:
+    res = extract_paper_figures(args.source, args.output_dir, max_figs=args.max_figs)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_fetch_images(args: argparse.Namespace) -> int:
+    res = fetch_external_images(
+        args.query,
+        args.output_dir,
+        limit=args.limit,
+        dark_stage=args.dark_stage,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="openppt", description="OpenPPT dual-flagship native PPTX engine")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -432,6 +449,19 @@ def main(argv: list[str] | None = None) -> int:
     p_san.add_argument("--vault", action="store_true", help="Batch-scrub raw template vault (strips PII across slide text too)")
     p_san.add_argument("--scrub-slide-pii", action="store_true", help="Also redact PII strings in slide body text")
     p_san.set_defaults(func=_cmd_sanitize)
+
+    p_pfigs = sub.add_parser("paper-figs", help="Extract 300-DPI figures, captions, and digest from an arXiv ID, PDF URL, or local PDF")
+    p_pfigs.add_argument("source", help="arXiv ID (e.g. 2305.18290), PDF URL, or local .pdf path")
+    p_pfigs.add_argument("-o", "--output-dir", required=True, help="Directory to save extracted fig_*.png and paper_digest.json")
+    p_pfigs.add_argument("--max-figs", type=int, default=10, help="Maximum figures to extract")
+    p_pfigs.set_defaults(func=_cmd_paper_figs)
+
+    p_fimg = sub.add_parser("fetch-images", help="Fetch open-access high-res external images from Wikimedia Commons")
+    p_fimg.add_argument("--query", required=True, help="English or topic search keywords")
+    p_fimg.add_argument("-o", "--output-dir", required=True, help="Directory to save fetched images and images_manifest.json")
+    p_fimg.add_argument("--limit", type=int, default=4, help="Max images to download")
+    p_fimg.add_argument("--dark-stage", action="store_true", help="Vignette-adapt white-bordered images for flagship_3d dark stage")
+    p_fimg.set_defaults(func=_cmd_fetch_images)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())

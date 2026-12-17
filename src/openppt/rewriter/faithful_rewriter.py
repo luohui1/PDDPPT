@@ -685,7 +685,7 @@ def _convert_outlined_curve_banner_to_textbox(
     t_el.text = "副标题"
 
 
-_SPEC_BUDGET_PREFIX_RE = re.compile(r"^\[(?:单字|\d+行)<=[0-9.]+字\]\s*")
+_SPEC_BUDGET_PREFIX_RE = re.compile(r"^\[(?:单字|第?\d+[行段])<=[0-9.]+字\]\s*")
 
 
 def _clean_template_prefix(val: Any) -> Any:
@@ -794,22 +794,21 @@ def apply_slot_spec(
             and "\n" not in orig_full
             and isinstance(t_val, str)
             and "\n" not in t_val
-            and box_pt[3] <= orig_max_pt * 2.35
-            and box_pt[2] < 520.0
+            and box_pt[3] <= orig_max_pt * 2.25
         )
         if is_single_line_shape and box_pt is not None and new_u > 0.4:
             l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
             r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
-            avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 2.0)
-            need_w = new_u * orig_max_pt * 1.06
+            avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 3.0)
+            need_w = new_u * orig_max_pt * 1.08
             if need_w > avail_w and bodyPr is not None and "margin_lr" not in opts and (l_ins_pt + r_ins_pt) > 4.0:
                 tight_ins = 1.5
                 bodyPr.set("lIns", str(int(round(tight_ins * EMU_PER_PT))))
                 bodyPr.set("rIns", str(int(round(tight_ins * EMU_PER_PT))))
-                avail_w = max(12.0, box_pt[2] - tight_ins * 2.0 - 2.0)
+                avail_w = max(12.0, box_pt[2] - tight_ins * 2.0 - 3.0)
             if need_w > avail_w:
-                auto_scale = min(auto_scale, max(0.60, avail_w / need_w))
-            if bodyPr is not None and "wrap" not in opts and box_pt[2] <= 210.0 and new_u <= 10.5:
+                auto_scale = min(auto_scale, max(0.58, avail_w / need_w))
+            if bodyPr is not None and "wrap" not in opts and box_pt[3] <= orig_max_pt * 2.05:
                 bodyPr.set("wrap", "none")
 
     tmpl_rPr = None
@@ -2208,7 +2207,7 @@ def rewrite_deck_in_place(
                     raw_blend = (pv.get("blend") or pv.get("blend_mode") or "auto") if isinstance(pv, dict) else "auto"
                     blend_m = (
                         "ui_device_frame"
-                        if (raw_blend == "auto" and kind_m in ("ui_screenshot", "screenshot", "app_ui"))
+                        if (raw_blend == "auto" and kind_m in ("ui_screenshot", "screenshot", "app_ui", "paper_figure"))
                         else raw_blend
                     )
                     acc_raw = pv.get("accent_rgb") if isinstance(pv, dict) else None
@@ -2284,7 +2283,7 @@ def rewrite_deck_in_place(
                 )
             ]
             moved_sids: set[str] = set()
-            # Mode A: Directly horizontally-aligned vertical stack beneath each hidden photo (e.g. S05 3 cards)
+            # Mode A: Directly horizontally-aligned vertical stack beneath OR above each hidden photo
             for px0, py0, pw_p, ph_p in sorted(unfilled_pics, key=lambda b: b[0]):
                 py1 = py0 + ph_p
                 col_slots = [
@@ -2293,7 +2292,10 @@ def rewrite_deck_in_place(
                     if ksid not in moved_sids
                     and kbx[2] < 400.0
                     and (px0 - 18.0 <= (kbx[0] + kbx[2] * 0.5) <= px0 + pw_p + 18.0)
-                    and (py1 - 22.0 <= kbx[1] <= py1 + 175.0)
+                    and (
+                        (py1 - 22.0 <= kbx[1] <= py1 + 175.0)
+                        or (kbx[1] >= 105.0 and (py0 - 195.0 <= (kbx[1] + kbx[3]) <= py0 + 22.0))
+                    )
                     and (
                         kel.getparent() is None
                         or kel.getparent().tag.split("}")[-1] != "grpSp"
@@ -2304,10 +2306,12 @@ def rewrite_deck_in_place(
                     grp_y0 = min(b[1] for _, _, b in col_slots)
                     grp_y1 = max(b[1] + b[3] for _, _, b in col_slots)
                     grp_h = max(18.0, grp_y1 - grp_y0)
-                    total_span = max(grp_h, grp_y1 - py0)
-                    target_y0 = py0 + (total_span - grp_h) * 0.42
+                    span_y0 = min(py0, grp_y0)
+                    span_y1 = max(py1, grp_y1)
+                    total_span = max(grp_h, span_y1 - span_y0)
+                    target_y0 = span_y0 + (total_span - grp_h) * 0.44
                     dy_shift = round(target_y0 - grp_y0, 1)
-                    if dy_shift <= -18.0:
+                    if abs(dy_shift) >= 18.0:
                         for ksid, kel, kbx in col_slots:
                             _shift_shape_world_pt(kel, dy=dy_shift)
                             sp_boxes[ksid] = (kbx[0], kbx[1] + dy_shift, kbx[2], kbx[3])
@@ -2466,6 +2470,20 @@ def rewrite_deck_in_place(
                 suppress_internal_title=has_overlapping_header_slot,
             ):
                 stats["charts_updated"] += 1
+                # Auto-remove floating donor pie-callout text boxes colliding inside rewritten standalone chart plot box
+                if isinstance(c_spec_i, dict) and c_spec_i.get("chart_type") not in (None, "", "auto") and c_box_i is not None:
+                    cx0_o, cy0_o, cw_o, ch_o = c_box_i
+                    for sid_co, sp_co in sp_items:
+                        if sp_co.getparent() is None or sid_co in hide_slot_ids:
+                            continue
+                        raw_cv = by_key.get(sid_co)
+                        if isinstance(raw_cv, dict) and raw_cv.get("keep_over_chart"):
+                            continue
+                        bx_co = sp_boxes.get(sid_co)
+                        if bx_co and bx_co[2] < cw_o * 0.62 and bx_co[3] < ch_o * 0.48:
+                            ccx, ccy = bx_co[0] + bx_co[2] * 0.5, bx_co[1] + bx_co[3] * 0.5
+                            if (cx0_o + 6.0 <= ccx <= cx0_o + cw_o - 6.0) and (cy0_o + 22.0 <= ccy <= cy0_o + ch_o - 6.0):
+                                sp_co.getparent().remove(sp_co)
                 if isinstance(c_spec_i, dict) and c_box_i is not None:
                     cx_pt, cy_pt, cw_pt, ch_pt = c_box_i
                     cx_in, cy_in, cw_in, ch_in = cx_pt / 72.0, cy_pt / 72.0, cw_pt / 72.0, ch_pt / 72.0

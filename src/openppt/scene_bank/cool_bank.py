@@ -327,6 +327,8 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             vec_purity_delta += 11.0
         elif n_pic >= 9 and n_vec <= 12:
             vec_purity_delta -= 22.0
+        if target_scene in ("pain_points", "tech_architecture", "process_workflow") and float(slide.get("u_sum", 60.0)) < 48.0 and n_pic >= 3:
+            vec_purity_delta -= 18.0
         if target_scene == "process_workflow" and "政策" in hdr_txt:
             vec_purity_delta -= 20.0
     base = max(5.0, base + vec_purity_delta)

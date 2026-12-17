@@ -1193,8 +1193,8 @@ def verify_visual_assets(
 
                 stem_low = img_path.stem.lower()
                 is_ui_screenshot = (
-                    explicit_kind in ("ui_screenshot", "screenshot", "app_ui")
-                    or any(tok in stem_low for tok in ("screenshot", "ui_screen", "app_ui", "界面截图"))
+                    explicit_kind in ("ui_screenshot", "screenshot", "app_ui", "paper_figure")
+                    or any(tok in stem_low for tok in ("screenshot", "ui_screen", "app_ui", "界面截图", "fig_"))
                     or (is_app_domain and (h_px / max(1.0, float(w_px))) >= 1.48 and min(w_px, h_px) >= 240)
                 )
 
