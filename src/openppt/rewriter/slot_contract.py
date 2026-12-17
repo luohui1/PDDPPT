@@ -911,6 +911,8 @@ def build_spec_template(
 
         default_hide_pics: list[int] = []
         pics_tpl: dict[str, Any] = {}
+        is_cover_or_closing = (s_no == 1) or (s_no == len(contract.get("slides") or []) and s_no >= 4)
+        sc_name_cur = str(sc_meta.get("target_scene") or "")
         for p in sl.get("replaceable_pics") or []:
             if p.get("has_svg_blip"):
                 continue
@@ -929,21 +931,38 @@ def build_spec_template(
             else:
                 vp_meta = vp_lookup.get((s_no, p_idx)) or {}
                 pbx = p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
+                is_cutout_layer = (
+                    mode != "scientific"
+                    and (
+                        float(p.get("alpha_frac") or 0.0) >= 0.12
+                        or bool(p.get("is_floating_hero"))
+                        or is_cover_or_closing
+                        or sc_name_cur in ("cover", "toc", "section_divider", "closing")
+                    )
+                )
+                slot_fit = "contain" if (mode == "scientific" or is_cutout_layer) else default_fit
                 rec_px = vp_meta.get("recommended_size_px") or [max(640, int(pbx[2] * 4)), max(480, int(pbx[3] * 4))]
-                prompt_hint = str(vp_meta.get("prompt_zh") or vp_meta.get("prompt_en") or f"Slide {s_no} topic visual matching {pbx[2]:.0f}x{pbx[3]:.0f}pt frame")
-                required_visuals.append({
+                base_prompt = str(vp_meta.get("prompt_zh") or vp_meta.get("prompt_en") or f"Slide {s_no} topic visual matching {pbx[2]:.0f}x{pbx[3]:.0f}pt frame")
+                if is_cutout_layer and "自动抠图" not in base_prompt:
+                    base_prompt = f"【悬浮3D主体层 - 引擎自动抠图去背景】生成独立完整居中3D核心主体特写（主体饱满占画面80%、边缘完整不裁切、材质高光锐利；严禁死黑烟雾背景，使用干净均匀纯色高对比摄影棚底以便引擎彻底分离主体）：{base_prompt}"
+                req_item: dict[str, Any] = {
                     "slide": s_no,
                     "pic_idx": p_idx,
+                    "layer_role": "floating_cutout" if is_cutout_layer else ("paper_figure" if mode == "scientific" else "framed_card"),
                     "box_pt": pbx,
                     "aspect_ratio": round(asp_p, 2),
                     "recommended_size_px": rec_px,
-                    "recommended_fit": default_fit,
-                    "ai_image_prompt": prompt_hint,
-                })
-                pics_tpl[str(p_idx)] = {
-                    "src": f"<FILL_IMAGE_PATH_S{s_no:02d}_PIC{p_idx}>",
-                    "fit": default_fit,
+                    "recommended_fit": slot_fit,
+                    "ai_image_prompt": base_prompt,
                 }
+                required_visuals.append(req_item)
+                pic_stub: dict[str, Any] = {
+                    "src": f"<FILL_IMAGE_PATH_S{s_no:02d}_PIC{p_idx}>",
+                    "fit": slot_fit,
+                }
+                if is_cutout_layer:
+                    pic_stub["blend"] = "cutout"
+                pics_tpl[str(p_idx)] = pic_stub
 
         charts_tpl: dict[str, Any] = {}
         for ch in sl.get("charts") or []:
@@ -954,8 +973,8 @@ def build_spec_template(
             cx0, cy0, cw_c, ch_c = float(cbx[0]), float(cbx[1]), float(cbx[2]), float(cbx[3])
             has_hdr_slot = any(
                 (min(cx0 + cw_c, kx0 + kw_k) - max(cx0, kx0)) >= min(cw_c, kw_k) * 0.35
-                and (cy0 - 28.0 <= ky0 <= cy0 + 30.0)
-                and kh_k <= 56.0
+                and (cy0 - 58.0 <= ky0 <= cy0 + 32.0)
+                and kh_k <= 58.0
                 for (kx0, ky0, kw_k, kh_k) in kept_boxes
             )
             cats = [str(x) for x in (ch.get("categories") or ["类别1", "类别2", "类别3", "类别4"])[:6]] or ["2023", "2024", "2025", "2026"]

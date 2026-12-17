@@ -559,6 +559,29 @@ def harmonize_assembled_shell(
 
     ref_cSld = ref_slide._element.find(qn("p:cSld"))
     ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
+    ref_bg_part: Any = ref_slide.part
+    if ref_bg is None:
+        try:
+            lay_csld = ref_slide.slide_layout._element.find(qn("p:cSld"))
+            if lay_csld is not None and lay_csld.find(qn("p:bg")) is not None:
+                ref_bg = lay_csld.find(qn("p:bg"))
+                ref_bg_part = ref_slide.slide_layout.part
+            else:
+                mas_csld = ref_slide.slide_layout.slide_master._element.find(qn("p:cSld"))
+                if mas_csld is not None and mas_csld.find(qn("p:bg")) is not None:
+                    ref_bg = mas_csld.find(qn("p:bg"))
+                    ref_bg_part = ref_slide.slide_layout.slide_master.part
+        except Exception:
+            pass
+    backdrop_pairs: list[Tuple[ET._Element, Any]] = [(bd_el, ref_slide.part) for bd_el in backdrop_src]
+    if not backdrop_pairs:
+        try:
+            for anc_obj in (ref_slide.slide_layout, ref_slide.slide_layout.slide_master):
+                anc_bd, _ = auto_detect_anchor_shell(anc_obj, sw_pt, sh_pt)
+                for bd_el in anc_bd:
+                    backdrop_pairs.append((bd_el, anc_obj.part))
+        except Exception:
+            pass
 
     tabs = spec.get("tabs", [])
     title_sub = spec.get("title_subpath")
@@ -615,18 +638,17 @@ def harmonize_assembled_shell(
 
         next_id = _max_cnvpr_id(sp_tree) + 10
 
-        if s_cfg.get("replace_backdrop"):
+        if s_cfg.get("replace_backdrop") and (ref_bg is not None or backdrop_pairs):
             cSld = sl._element.find(qn("p:cSld"))
-            if cSld is not None:
+            if cSld is not None and ref_bg is not None:
                 old_bg = cSld.find(qn("p:bg"))
                 if old_bg is not None:
                     cSld.remove(old_bg)
-                if ref_bg is not None:
-                    cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_slide.part, sl.part, next_id)
-                    cSld.insert(0, cloned_bg)
+                cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_bg_part, sl.part, next_id)
+                cSld.insert(0, cloned_bg)
             ins_pos = 2
-            for bd_el in backdrop_src:
-                cloned_bd, next_id = _clone_element_across_slides(bd_el, ref_slide.part, sl.part, next_id)
+            for bd_el, bd_owner_part in backdrop_pairs:
+                cloned_bd, next_id = _clone_element_across_slides(bd_el, bd_owner_part, sl.part, next_id)
                 sp_tree.insert(ins_pos, cloned_bd)
                 ins_pos += 1
             stats["backdrops_unified"] += 1

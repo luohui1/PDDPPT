@@ -1818,14 +1818,24 @@ def _scrub_dangling_tags_in_package(zmap: dict[str, bytes]) -> int:
     return removed
 
 
-def _is_academic_corner_emblem(el: ET._Element, box: tuple[float, float, float, float], sw_pt: float) -> bool:
-    """Detect top-left / top-right donor university emblem badges (<p:pic> or text-free vector SVG <p:grpSp>)."""
+def _is_academic_corner_emblem(
+    el: ET._Element,
+    box: tuple[float, float, float, float],
+    sw_pt: float,
+    sh_pt: float = 540.0,
+    slide_idx: int = 2,
+) -> bool:
+    """Detect top-left/top-right/top-center-cover/bottom-left-sidebar donor university emblem badges."""
     x, y, w, h = box
-    if w <= 4.0 or h <= 4.0 or y > 32.0 or h > 72.0:
+    if w <= 4.0 or h <= 4.0 or h > 115.0 or w > 220.0:
         return False
-    in_tl = x <= 58.0 and w <= 80.0
-    in_tr = x >= sw_pt - 215.0 and w <= 210.0
-    if not (in_tl or in_tr):
+    asp = w / max(1.0, h)
+    is_square_crest = 0.78 <= asp <= 1.28 and 24.0 <= w <= 112.0
+    in_tl = y <= 40.0 and h <= 78.0 and x <= 68.0 and w <= 86.0
+    in_tr = y <= 40.0 and h <= 78.0 and x >= sw_pt - 215.0 and w <= 210.0
+    in_cover_top_center = (slide_idx == 1) and is_square_crest and y <= 115.0 and (sw_pt * 0.35 <= (x + w * 0.5) <= sw_pt * 0.65)
+    in_sidebar_bl = is_square_crest and x <= 145.0 and y >= sh_pt - 165.0
+    if not (in_tl or in_tr or in_cover_top_center or in_sidebar_bl):
         return False
     ln = el.tag.split("}")[-1]
     if ln == "pic":
@@ -1868,7 +1878,7 @@ def _scrub_master_watermarks(
                     changed = True
         if scrub_academic_corner_badges:
             for _ln_m, el_m, bx_m in list(_iter_tree_world(sp_tree)):
-                if _is_academic_corner_emblem(el_m, bx_m, sw_pt) and el_m.getparent() is not None:
+                if _is_academic_corner_emblem(el_m, bx_m, sw_pt, slide_size_pt[1], slide_idx=1) and el_m.getparent() is not None:
                     el_m.getparent().remove(el_m)
                     scrubbed += 1
                     changed = True
@@ -1883,7 +1893,7 @@ def _scrub_master_watermarks(
                             int(ext.get("cx", "0")) / EMU_PER_PT,
                             int(ext.get("cy", "0")) / EMU_PER_PT,
                         )
-                        if _is_academic_corner_emblem(ch_m, bx_g, sw_pt):
+                        if _is_academic_corner_emblem(ch_m, bx_g, sw_pt, slide_size_pt[1], slide_idx=1):
                             sp_tree.remove(ch_m)
                             scrubbed += 1
                             changed = True
@@ -2402,6 +2412,11 @@ def rewrite_deck_in_place(
             except Exception:
                 return False
 
+        def _remove_coextensive_backing_frames(pbx: tuple[float, float, float, float]) -> None:
+            for d_ln_f, d_el_f, d_bx_f in nontext_decor_nodes:
+                if d_ln_f == "sp" and abs(d_bx_f[0] - pbx[0]) <= 16.0 and abs(d_bx_f[1] - pbx[1]) <= 16.0 and abs(d_bx_f[2] - pbx[2]) <= 20.0 and abs(d_bx_f[3] - pbx[3]) <= 20.0:
+                    to_remove_els.append(d_el_f)
+
         for pi, (pic_el, p_box) in enumerate(pic_items):
             bl_cur = pic_el.find(f".//{{{A_NS}}}blip")
             mp_cur = r_map.get(bl_cur.get(f"{{{R_NS}}}embed", ""), "") if bl_cur is not None else ""
@@ -2423,6 +2438,7 @@ def rewrite_deck_in_place(
                 if not is_primary_bg_layer:
                     if _is_opaque_card_photo(pic_el, p_box):
                         hidden_opaque_card_pics.append(p_box)
+                    _remove_coextensive_backing_frames(p_box)
                     to_remove_els.append(pic_el)
                     stats["pics_hidden"] += 1
                 continue
@@ -2433,6 +2449,7 @@ def rewrite_deck_in_place(
                     if not is_primary_bg_layer:
                         if _is_opaque_card_photo(pic_el, p_box):
                             hidden_opaque_card_pics.append(p_box)
+                        _remove_coextensive_backing_frames(p_box)
                         to_remove_els.append(pic_el)
                         stats["pics_hidden"] += 1
                 else:
@@ -2455,7 +2472,15 @@ def rewrite_deck_in_place(
                         if isinstance(acc_raw, (list, tuple)) and len(acc_raw) == 3
                         else default_acc_rgb
                     )
-                    is_floating_slot = bool(a_frac_cur >= 0.22 or c_area_cur >= 0.22 * s_area_total)
+                    is_cover_or_closing_sl = (s_idx == 1) or (s_idx == len(slide_parts) and len(slide_parts) >= 4)
+                    is_floating_slot = bool(
+                        eff_visual_mode != "scientific"
+                        and kind_m not in ("ui_screenshot", "screenshot", "app_ui", "paper_figure")
+                        and (
+                            a_frac_cur >= 0.12
+                            or (is_cover_or_closing_sl and c_area_cur < 0.62 * s_area_total)
+                        )
+                    )
                     if replace_picture_in_place(
                         pic_el,
                         src_img,
@@ -2500,11 +2525,25 @@ def rewrite_deck_in_place(
             ):
                 to_remove_els.append(pic_el)
                 stats["pics_hidden"] += 1
+                continue
+
+            # (c) Strip unreplaced blank pure-white placeholder <p:pic> rectangles on dark flagship slides
+            if (
+                slide_is_dark
+                and not is_primary_bg_layer
+                and not has_svg_cur
+                and 1200.0 <= c_area_cur <= 0.35 * s_area_total
+                and a_frac_cur < 0.15
+                and grad_vis_cur < 1.8
+                and (sampled_bg_cur[0] + sampled_bg_cur[1] + sampled_bg_cur[2]) / 3.0 >= 205.0
+            ):
+                to_remove_els.append(pic_el)
+                stats["pics_hidden"] += 1
 
         # In scientific mode, scrub unreplaced donor university corner emblems (<p:pic> or vector SVG <p:grpSp>)
         if eff_visual_mode == "scientific":
             for pi_e, (pic_el_e, p_box_e) in enumerate(pic_items):
-                if pi_e not in pic_specs and pi_e not in hide_pic_ids and _is_academic_corner_emblem(pic_el_e, p_box_e, slide_size_pt[0]):
+                if pi_e not in pic_specs and pi_e not in hide_pic_ids and _is_academic_corner_emblem(pic_el_e, p_box_e, slide_size_pt[0], slide_size_pt[1], slide_idx=s_idx):
                     to_remove_els.append(pic_el_e)
             for ch_e in list(sp_tree):
                 if ch_e.tag.split("}")[-1] == "grpSp":
@@ -2517,7 +2556,7 @@ def rewrite_deck_in_place(
                             int(ext_e.get("cx", "0")) / EMU_PER_PT,
                             int(ext_e.get("cy", "0")) / EMU_PER_PT,
                         )
-                        if _is_academic_corner_emblem(ch_e, bx_e, slide_size_pt[0]):
+                        if _is_academic_corner_emblem(ch_e, bx_e, slide_size_pt[0], slide_size_pt[1], slide_idx=s_idx):
                             to_remove_els.append(ch_e)
 
         hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
@@ -2722,7 +2761,7 @@ def rewrite_deck_in_place(
                 cx0_b, cy0_b, cw_b, _ch_b = c_box_i
                 for _ks_h, _ke_h, (kx0_h, ky0_h, kw_h, kh_h) in kept_slot_items:
                     x_ov = min(cx0_b + cw_b, kx0_h + kw_h) - max(cx0_b, kx0_h)
-                    if x_ov >= min(cw_b, kw_h) * 0.35 and (cy0_b - 28.0 <= ky0_h <= cy0_b + 30.0) and kh_h <= 56.0:
+                    if x_ov >= min(cw_b, kw_h) * 0.35 and (cy0_b - 58.0 <= ky0_h <= cy0_b + 32.0) and kh_h <= 58.0:
                         has_overlapping_header_slot = True
                         break
             if update_chart_in_place(

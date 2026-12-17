@@ -491,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cat.add_argument("--topic", required=True, help="Presentation topic")
     p_cat.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
     p_cat.add_argument("--style", "--palette", dest="style", default="auto", help="Style/palette filter or auto")
-    p_cat.add_argument("--top-k", type=int, default=8, help="Number of diverse candidate templates to return")
+    p_cat.add_argument("--top-k", type=int, default=10, help="Number of diverse candidate templates to return")
     p_cat.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_cat.set_defaults(func=_cmd_catalog)
 

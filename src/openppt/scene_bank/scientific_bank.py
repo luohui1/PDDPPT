@@ -486,7 +486,9 @@ def plan_scientific_deck(
     """Select cohesive academic Anchor + compatible donor slides across cached HF scientific templates."""
     bank = bank or build_or_load_scientific_bank(cache_dir)
     req_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
-    target_fam = infer_scientific_palette(topic, style_hint=palette)
+    is_auto_pal = not palette or palette == "auto"
+    inferred_fam = infer_scientific_palette(topic, style_hint=palette)
+    target_fam = inferred_fam
     usage = load_recent_usage(cache_dir)
 
     candidates = []
@@ -494,13 +496,14 @@ def plan_scientific_deck(
         if anchor_query:
             if anchor_query.lower() not in (d.get("name", "") + " " + d.get("rel", "")).lower():
                 continue
-        else:
+        elif not is_auto_pal:
             if d.get("color_family") != target_fam:
                 continue
         # Prefer standard 960x540 clean academic decks and penalize photo-heavy clinical/bone-repair decks
         std_bonus = 10.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        nsfc_bonus = 8.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "通用模板", "毕业论文", "文献汇报", "开题", "学术")) else 0.0
-        tint_pen = 16.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
+        nsfc_bonus = 6.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "通用模板", "毕业论文", "文献汇报", "开题", "学术")) else 0.0
+        fam_bonus = (5.0 if is_auto_pal else 24.0) if d.get("color_family") == inferred_fam else 0.0
+        tint_pen = 16.0 if any(k in d["name"] for k in ("粉", "pink")) else 0.0
         total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
         avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
         heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
@@ -521,8 +524,9 @@ def plan_scientific_deck(
                 used.add(best_s["p"])
                 strong += 1
         score = (
-            min(float(d.get("deck_cool_score", 0.0)), 118.0) * 0.45
-            + min(strong, 5) * 3.5
+            min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.32
+            + min(strong, 5) * 2.5
+            + fam_bonus
             + std_bonus
             + nsfc_bonus
             - tint_pen
@@ -539,8 +543,10 @@ def plan_scientific_deck(
     if anchor_query:
         _, _, anchor = candidates[0]
     else:
-        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=15.0, max_pool=10)
-    if (not palette or palette == "auto") and anchor.get("color_family"):
+        win_s = 22.0 if is_auto_pal else 15.0
+        pool_s = 45 if is_auto_pal else 12
+        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=win_s, max_pool=pool_s)
+    if is_auto_pal and anchor.get("color_family"):
         target_fam = str(anchor["color_family"])
 
     def _sci_stem(nm: str) -> str:
@@ -700,59 +706,73 @@ def recommend_scientific_catalog(
     topic: str,
     *,
     palette: str = "auto",
-    top_k: int = 8,
+    top_k: int = 10,
     cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Return diverse, non-repeating candidate academic anchor decks across matching disciplines."""
+    """Return stratified, cross-palette, non-repeating academic anchor decks across all 6 palettes."""
     bank = build_or_load_scientific_bank(cache_dir)
     usage = load_recent_usage(cache_dir)
+    is_auto = not palette or palette == "auto"
     primary_fam = infer_scientific_palette(topic, style_hint=palette)
-    fams_to_show = [primary_fam]
-    if palette == "auto":
-        for alt in ("academic_purple", "teal_lab", "nsfc_navy", "warm_academic", "crimson_award", "slate_minimal"):
-            if alt not in fams_to_show:
-                fams_to_show.append(alt)
-            if len(fams_to_show) >= 3:
-                break
 
-    rows = []
+    buckets: dict[str, list[tuple[float, bool, dict[str, Any]]]] = {}
     for d in bank.get("decks", []):
-        if d.get("color_family") not in fams_to_show:
+        fam = str(d.get("color_family") or "nsfc_navy")
+        if not is_auto and fam != primary_fam:
             continue
-        if d.get("color_family") == "nsfc_navy" and any(k in d.get("name", "") for k in ("粉", "pink")):
+        if any(k in d.get("name", "") for k in ("粉", "pink")):
             continue
         rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
         total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
         avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
         heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
-        fam_b = 12.0 if d.get("color_family") == primary_fam else 0.0
+        fam_b = 4.5 if fam == primary_fam else 0.0
         std_b = 8.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 95) / 10.0
-        sc = round(float(d.get("deck_cool_score", 0.0)) * 0.72 + fam_b + std_b + jitter - heavy_pic_pen - rec_pen, 1)
-        rows.append((sc, rec_pen > 0, d))
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 130) / 10.0
+        sc = round(min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + std_b + jitter - heavy_pic_pen - rec_pen, 1)
+        buckets.setdefault(fam, []).append((sc, rec_pen > 0, d))
 
-    rows.sort(key=lambda x: -x[0])
+    for b_list in buckets.values():
+        b_list.sort(key=lambda x: -x[0])
+
+    bucket_keys = sorted(buckets.keys(), key=lambda k: (0 if k == primary_fam else 1, topic_hash_int(topic, f"scibkt:{k}")))
+    if is_auto and len(bucket_keys) > 1:
+        rot = topic_hash_int(topic, "sci_rot") % min(3, len(bucket_keys))
+        bucket_keys = bucket_keys[rot:] + bucket_keys[:rot]
+
     seen_stems: set[str] = set()
     picked: list[dict[str, Any]] = []
-    for sc, was_recent, d in rows:
-        st = normalize_deck_stem(d.get("name", ""))
-        if st in seen_stems:
-            continue
-        seen_stems.add(st)
-        sc_set = sorted({s.get("scene", "") for s in (d.get("slides") or []) if s.get("scene")})
-        picked.append({
-            "variant": len(picked),
-            "anchor_query": d["name"],
-            "color_family": d["color_family"],
-            "score": sc,
-            "recently_used": was_recent,
-            "slides_total": len(d.get("slides") or []),
-            "charts": d.get("total_charts", 0),
-            "tables": d.get("total_tables", 0),
-            "scenes_available": sc_set,
-        })
-        if len(picked) >= top_k:
+    round_idx = 0
+    while len(picked) < top_k:
+        added = False
+        for bk in bucket_keys:
+            b_list = buckets[bk]
+            while round_idx < len(b_list):
+                sc, was_recent, d = b_list[round_idx]
+                st = normalize_deck_stem(d.get("name", ""))
+                if st in seen_stems:
+                    b_list.pop(round_idx)
+                    continue
+                seen_stems.add(st)
+                sc_set = sorted({s.get("scene", "") for s in (d.get("slides") or []) if s.get("scene")})
+                picked.append({
+                    "variant": len(picked),
+                    "anchor_query": d["name"],
+                    "color_family": d["color_family"],
+                    "score": sc,
+                    "recently_used": was_recent,
+                    "slides_total": len(d.get("slides") or []),
+                    "charts": d.get("total_charts", 0),
+                    "tables": d.get("total_tables", 0),
+                    "scenes_available": sc_set,
+                })
+                added = True
+                break
+            if len(picked) >= top_k:
+                break
+        if not added:
             break
+        round_idx += 1
 
     return {
         "mode": "scientific",

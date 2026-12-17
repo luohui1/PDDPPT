@@ -2,12 +2,82 @@
 from __future__ import annotations
 
 import io
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
 _STAGE_NAVY_RGB = (6.0, 18.0, 34.0)
+_REMBG_SESSION: Any = None
+_REMBG_UNAVAILABLE = False
+
+
+def _get_rembg_session() -> Any:
+    global _REMBG_SESSION, _REMBG_UNAVAILABLE
+    if _REMBG_UNAVAILABLE:
+        return None
+    if _REMBG_SESSION is not None:
+        return _REMBG_SESSION
+    try:
+        from rembg import new_session
+        _REMBG_SESSION = new_session("u2net")
+        return _REMBG_SESSION
+    except Exception:
+        _REMBG_UNAVAILABLE = True
+        return None
+
+
+def _neural_cutout_subject_rgba(
+    work: Image.Image,
+    stage_bg_rgb: tuple[int, int, int],
+) -> tuple[Image.Image | None, bool]:
+    """Isolate 3D foreground subject via cached u2net neural segmentation + tight subject auto-zoom."""
+    sess = _get_rembg_session()
+    if sess is None:
+        return None, False
+    try:
+        from rembg import remove
+        src_rgb = work.convert("RGB")
+        if max(src_rgb.size) > 1280:
+            sc = 1280.0 / float(max(src_rgb.size))
+            src_rgb = src_rgb.resize(
+                (max(32, round(src_rgb.width * sc)), max(32, round(src_rgb.height * sc))),
+                Image.Resampling.LANCZOS,
+            )
+        cut = remove(src_rgb, session=sess).convert("RGBA")
+        arr = np.array(cut, dtype=np.float32)
+        alpha = arr[..., 3] / 255.0
+        fg_frac = float((alpha >= 0.14).mean())
+        # Reject degenerate masks (empty cutout or full-bleed landscape with no isolated subject)
+        if fg_frac < 0.035 or fg_frac > 0.89:
+            return None, False
+
+        # Decontaminate dark/white studio background spill along semi-transparent boundary fringe
+        stage_arr = np.array(stage_bg_rgb, dtype=np.float32)[None, None, :]
+        fringe = np.clip((0.92 - alpha) / 0.85, 0.0, 1.0)[..., None] * 0.42
+        arr[..., :3] = arr[..., :3] * (1.0 - fringe) + stage_arr * fringe
+        # Clean ultra-faint background dust (< 10/255 alpha)
+        arr[..., 3] = np.where(arr[..., 3] < 10.0, 0.0, arr[..., 3])
+        clean_im = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8), mode="RGBA")
+
+        # Tight bounding-box auto-zoom (+7% breathing margin, capped so top text headers are never grazed)
+        hard_mask = Image.fromarray(np.where(arr[..., 3] >= 24.0, 255, 0).astype(np.uint8), mode="L")
+        bbox = hard_mask.getbbox()
+        if bbox is not None:
+            x0, y0, x1, y1 = bbox
+            bw_c, bh_c = max(1, x1 - x0), max(1, y1 - y0)
+            pad_x = max(8, round(bw_c * 0.06))
+            pad_y_top = max(12, round(bh_c * 0.09))
+            pad_y_bot = max(6, round(bh_c * 0.05))
+            cx0 = max(0, x0 - pad_x)
+            cy0 = max(0, y0 - pad_y_top)
+            cx1 = min(clean_im.width, x1 + pad_x)
+            cy1 = min(clean_im.height, y1 + pad_y_bot)
+            clean_im = clean_im.crop((cx0, cy0, cx1, cy1))
+        return clean_im, True
+    except Exception:
+        return None, False
 
 
 def _smart_saliency_crop(work: Image.Image, target_ar: float) -> Image.Image:
@@ -261,6 +331,21 @@ def composite_replacement_image(
         )
         canvas.alpha_composite(ui_rounded, (ox, oy))
         return _save_clean(canvas, True)
+
+    # Priority 1: True Neural Subject Cutout ("把主体彻底分离、零黑底、紧致放大强视觉冲击")
+    want_neural_cutout = (
+        blend_mode == "cutout"
+        or (blend_mode == "auto" and is_floating_cutout and not has_alpha and min(work.size) >= 96)
+    )
+    if want_neural_cutout and bw > 4.0 and bh > 4.0:
+        cut_im, did_neural = _neural_cutout_subject_rgba(work, stage_bg_rgb)
+        if did_neural and cut_im is not None:
+            scale = min(max(cut_im.width / bw, cut_im.height / bh, 3.0), 1600.0 / max(bw, bh))
+            size = (max(32, round(bw * scale)), max(32, round(bh * scale)))
+            cut_im.thumbnail(size, Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+            canvas.paste(cut_im, ((size[0] - cut_im.width) // 2, (size[1] - cut_im.height) // 2))
+            return _save_clean(canvas, True)
 
     if fit_mode == "contain" and bw > 0 and bh > 0:
         # Preserve the entire UI or diagram, including edge controls.

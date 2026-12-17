@@ -36,7 +36,7 @@ PERSON_ROLE_RE = re.compile(
 )
 INSTITUTION_RE = re.compile(r"([\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院|医院|研究所|重点实验室))")
 CORNER_BRAND_RE = re.compile(
-    r"([\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|your\s*logo|半刻不晚|寻创设计|智慧树|熊猫办公|千库网|稻壳儿|优品PPT)",
+    r"([\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|your\s*logo|您的单位标志|单位标志|请输入\s*logo|添加\s*logo|^\s*logo\s*$|半刻不晚|寻创设计|智慧树|熊猫办公|千库网|稻壳儿|优品PPT)",
     re.IGNORECASE,
 )
 DATE_STAMP_RE = re.compile(r"^\s*20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s*$")
@@ -600,14 +600,14 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
             if bx is None:
                 continue
             px, py, pw, ph = bx
-            if ln_tmp == "pic" and px >= sw_pt * 0.86 and -8.0 <= py <= sh_pt * 0.16 and 8.0 <= pw <= sw_pt * 0.11 and 8.0 <= ph <= sh_pt * 0.14:
+            if ln_tmp == "pic" and px >= sw_pt * 0.80 and -8.0 <= py <= sh_pt * 0.16 and 8.0 <= pw <= sw_pt * 0.14 and 8.0 <= ph <= sh_pt * 0.14:
                 blip = el.find(f".//{{{A_NS}}}blip")
                 rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
                 m_target = rid_to_media.get(rid, "")
                 if m_target and "openppt_rw_" not in m_target and m_target not in seen_on_slide:
                     seen_on_slide.add(m_target)
                     corner_media_counts[m_target] = corner_media_counts.get(m_target, 0) + 1
-            elif ln_tmp == "grpSp" and px >= sw_pt * 0.86 and -8.0 <= py <= sh_pt * 0.16 and 12.0 <= pw <= sw_pt * 0.11 and 12.0 <= ph <= sh_pt * 0.14:
+            elif ln_tmp == "grpSp" and px >= sw_pt * 0.80 and -8.0 <= py <= sh_pt * 0.16 and 12.0 <= pw <= sw_pt * 0.14 and 12.0 <= ph <= sh_pt * 0.14:
                 g_txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
                 n_sub = len(el.findall(f".//{{{P_NS}}}sp"))
                 if not g_txt and n_sub >= 3:
@@ -615,8 +615,8 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                     if g_sig not in seen_grp_on_slide:
                         seen_grp_on_slide.add(g_sig)
                         corner_grp_counts[g_sig] = corner_grp_counts.get(g_sig, 0) + 1
-    repeated_corner_media = {m for m, cnt in corner_media_counts.items() if cnt >= 3}
-    repeated_corner_grps = {g for g, cnt in corner_grp_counts.items() if cnt >= 3}
+    repeated_corner_media = {m for m, cnt in corner_media_counts.items() if cnt >= 2}
+    repeated_corner_grps = {g for g, cnt in corner_grp_counts.items() if cnt >= 2}
 
     for part_name in slide_parts:
         root = _safe_parse_xml(zmap[part_name])
@@ -660,7 +660,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 for s in cnvpr_texts
             )
             is_repeated_corner_stamp = False
-            if ln == "pic" and x >= sw_pt * 0.86 and -8.0 <= y <= sh_pt * 0.16 and 8.0 <= w <= sw_pt * 0.11 and 8.0 <= h <= sh_pt * 0.14:
+            if ln == "pic" and x >= sw_pt * 0.80 and -8.0 <= y <= sh_pt * 0.16 and 8.0 <= w <= sw_pt * 0.14 and 8.0 <= h <= sh_pt * 0.14:
                 blip_el = el.find(f".//{{{A_NS}}}blip")
                 rid_val = blip_el.get(f"{{{R_NS}}}embed", "") if blip_el is not None else ""
                 if rid_to_media.get(rid_val, "") in repeated_corner_media:

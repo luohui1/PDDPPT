@@ -280,25 +280,28 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     t = str(topic or "")
     ident = f"{deck.get('name', '')} {deck.get('rel', '')}"
     if not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "柑橘", "荔枝", "芒果", "泡菜")):
-        if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保", "绿果", "柑橘", "南橘", "泡菜", "神草", "乡遇", "潮上农起")):
+        if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保", "绿果", "柑橘", "南橘", "泡菜", "神草", "乡遇", "潮上农起", "兴农", "银花")):
             delta -= 28.0
-    if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "养老", "康养", "颐康", "中医", "丹参", "本草")):
-        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参", "慈慧")):
+    if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "养老", "康养", "颐康", "中医", "丹参", "本草", "胃", "血", "手术", "肺", "病理", "创面")):
+        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参", "慈慧", "医疗", "止血", "胃", "医心", "创面")):
             delta -= 24.0
-    if not any(k in t for k in ("戏剧", "儿童", "教育", "美育", "校园", "戏曲", "舞台")):
-        if any(k in ident for k in ("戏剧", "爱达", "美育", "童")):
+    if not any(k in t for k in ("戏剧", "儿童", "教育", "美育", "校园", "戏曲", "舞台", "教学", "课程", "驾培")):
+        if any(k in ident for k in ("戏剧", "爱达", "美育", "童", "教育", "蒲公英")):
             delta -= 32.0
     if not any(k in t for k in ("海带", "藻", "海洋生物", "水产", "保鲜", "食品", "咖啡")):
         if any(k in ident for k in ("海带", "藻", "保鲜膜", "咖啡")):
             delta -= 26.0
-    if not any(k in t for k in ("非遗", "陶瓷", "瓷", "釉", "古籍", "古建", "文创", "漆器", "敦煌", "国潮")):
-        if any(k in ident for k in ("泼釉", "鎏金", "陶瓷", "古籍", "刺绣", "敦煌")):
+    if not any(k in t for k in ("非遗", "陶瓷", "瓷", "釉", "古籍", "古建", "文创", "漆器", "敦煌", "国潮", "传承", "薪火", "历史")):
+        if any(k in ident for k in ("泼釉", "鎏金", "陶瓷", "古籍", "刺绣", "敦煌", "传承", "传遗", "薪火")):
             delta -= 24.0
-    if not any(k in t for k in ("服装", "纺织", "衣", "时尚", "回收", "再生纤维")):
-        if any(k in ident for k in ("衣创", "服装", "纺织")):
+    if not any(k in t for k in ("服装", "纺织", "衣", "时尚", "回收", "再生纤维", "针织")):
+        if any(k in ident for k in ("衣创", "服装", "纺织", "针织")):
             delta -= 22.0
     if not any(k in t for k in ("生物", "基因", "蛋白", "细胞", "菌", "酶", "合成生物", "海洋", "海底", "深海", "药", "医")):
-        if any(k in ident for k in ("生物", "菌", "海底", "潜行者", "药店")):
+        if any(k in ident for k in ("生物", "菌", "海底", "潜行者", "药店", "基因")):
+            delta -= 24.0
+    if not any(k in t for k in ("红旅", "党建", "红色", "公益", "志愿", "扶贫", "助残", "尊严", "急救", "救援")):
+        if any(k in ident for k in ("红旅", "党建", "筑梦", "扶贫", "助残", "尊严")):
             delta -= 24.0
 
     corpus = f"{deck.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in deck.get('slides', []))}"
@@ -516,7 +519,9 @@ def plan_flagship_deck(
     except Exception:
         manifest = {"decks": [], "capsules": []}
 
-    resolved_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
+    is_auto_style = not style or style == "auto"
+    inferred_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
+    resolved_style = inferred_style
     raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
     req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
     compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
@@ -525,16 +530,23 @@ def plan_flagship_deck(
     cap_lookup = {(c.get("orig_rel"), int(c.get("p", 0))): c for c in (manifest.get("capsules") or [])}
     deck_slim_lookup = {d.get("orig_rel"): d for d in (manifest.get("decks") or [])}
 
-    # Zero cache-bias lock-in + recency cooldown so all 170 templates get fair rotation
+    # Wide-open 170-template pool in auto mode: allow all color families & both dark/clean-light decks,
+    # filtering ONLY vertical-domain clashes; lock intra-deck color/polarity cohesion AFTER anchor selection!
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for d in bank.get("decks", []):
+        eff_pol = _effective_deck_polarity(d)
+        dom_delta = _domain_affinity_delta(topic, d)
         if anchor_query:
             if anchor_query.lower() not in (d.get("rel", "") + " " + d.get("name", "")).lower():
+                continue
+        elif is_auto_style:
+            if dom_delta <= -18.0:
+                continue
+            if eff_pol == "mixed_light":
                 continue
         else:
             if d.get("color_family") not in compat_fams:
                 continue
-            eff_pol = _effective_deck_polarity(d)
             if prefer_dark and resolved_style not in ("cobalt_light", "emerald_fresh") and eff_pol != "dark":
                 continue
             if (not prefer_dark or resolved_style in ("cobalt_light", "emerald_fresh")) and eff_pol == "dark":
@@ -542,15 +554,15 @@ def plan_flagship_deck(
 
         # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
         low_rel = (d.get("rel", "") + d.get("name", "")).lower()
-        if not anchor_query and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber"):
-            if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")):
+        if not anchor_query and dom_delta <= 0.0 and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber", "black_gold"):
+            if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都")):
                 continue
 
-        fam_bonus = 36.0 if d.get("color_family") == resolved_style else 0.0
-        cov_bonus = 12.0 if (prefer_editable_cover and d.get("cover_editable")) else 0.0
+        fam_bonus = (5.5 if is_auto_style else 36.0) if d.get("color_family") == inferred_style else 0.0
+        cov_bonus = 6.0 if (prefer_editable_cover and d.get("cover_editable")) else 0.0
         m_info = deck_slim_lookup.get(d.get("rel")) or {}
         slim_mb = float(m_info.get("slim_mb", d.get("mb", 60.0)))
-        size_pen = 10.0 if slim_mb > 110.0 else (3.0 if slim_mb > 75.0 else 0.0)
+        size_pen = 8.0 if slim_mb > 110.0 else (2.0 if slim_mb > 75.0 else 0.0)
         rec_pen = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
 
         deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
@@ -558,7 +570,7 @@ def plan_flagship_deck(
         if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")):
             aq_low = (anchor_query or "").lower()
             if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007", "45-智星鸿运", "智星鸿运", "藻类")):
-                poison_pen = 26.0
+                poison_pen = 30.0
 
         used: set[int] = set()
         strong_cov = 0
@@ -576,10 +588,9 @@ def plan_flagship_deck(
                 used.add(best_s["p"])
                 strong_cov += 1
 
-        dom_delta = _domain_affinity_delta(topic, d)
         rank_score = (
-            min(float(d.get("deck_cool_score", 0.0)), 118.0) * 0.55
-            + min(strong_cov, 6) * 4.5
+            min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.30
+            + min(strong_cov, 5) * 2.4
             + fam_bonus
             + cov_bonus
             + dom_delta
@@ -595,10 +606,14 @@ def plan_flagship_deck(
     if anchor_query:
         _, _, anchor = candidates[0]
     else:
-        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=14.0, max_pool=10)
-    if (not style or style == "auto") and anchor.get("color_family") in STYLE_LABELS_ZH:
+        win_w = 24.0 if is_auto_style else 14.0
+        pool_n = 75 if is_auto_style else 14
+        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=win_w, max_pool=pool_n)
+    if is_auto_style and anchor.get("color_family") in STYLE_LABELS_ZH:
         resolved_style = str(anchor["color_family"])
         compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
+    if _effective_deck_polarity(anchor) == "mixed_light":
+        mode = "anchor_only"
     anchor_size = tuple(round(x) for x in anchor["size_pt"])
 
     def _title_stem(nm: str) -> str:
@@ -811,68 +826,83 @@ def recommend_flagship_catalog(
     topic: str,
     *,
     style: str = "auto",
-    top_k: int = 8,
+    top_k: int = 10,
     prefer_dark: bool = True,
     cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Return diverse, non-repeating candidate anchor decks & all 18 scenes for creative AI selection."""
+    """Return stratified, cross-style, non-repeating candidate anchor decks across all 170 templates."""
     bank = load_cool_bank(cache_dir)
     usage = load_recent_usage(cache_dir)
+    is_auto = not style or style == "auto"
     primary_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
-    styles_to_show = [primary_style]
-    if style == "auto" and prefer_dark:
-        for alt in ("neon_blue", "cyan_biotech", "black_gold", "emerald_cyber", "violet_cyber", "crimson_red"):
-            if alt not in styles_to_show:
-                styles_to_show.append(alt)
-            if len(styles_to_show) >= 3:
-                break
 
-    seen_stems: set[str] = set()
-    rows: list[dict[str, Any]] = []
+    buckets: dict[str, list[tuple[float, bool, dict[str, Any]]]] = {}
     for d in bank.get("decks", []):
         eff_pol = _effective_deck_polarity(d)
-        if prefer_dark and primary_style not in ("cobalt_light", "emerald_fresh") and eff_pol != "dark":
+        if eff_pol == "mixed_light":
             continue
-        if d.get("color_family") not in styles_to_show:
-            continue
-        low_rel = (d.get("rel", "") + d.get("name", "")).lower()
-        if primary_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber") and any(
-            b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")
-        ):
+        fam = str(d.get("color_family") or "neon_blue")
+        if not is_auto and fam != primary_style:
             continue
         dom = _domain_affinity_delta(topic, d)
-        if dom <= -20.0:
+        if dom <= -18.0:
+            continue
+        low_rel = (d.get("rel", "") + d.get("name", "")).lower()
+        if dom <= 0.0 and any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都")):
             continue
         deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
-        poison_pen = 26.0 if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")) else 0.0
-        cov_b = 10.0 if d.get("cover_editable") else 0.0
+        poison_pen = 30.0 if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")) else 0.0
+        cov_b = 6.0 if d.get("cover_editable") else 0.0
         rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
-        fam_b = 14.0 if d.get("color_family") == primary_style else 0.0
-        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 95) / 10.0
-        sc = round(float(d.get("deck_cool_score", 0.0)) * 0.72 + fam_b + cov_b + dom + jitter - poison_pen - rec_pen, 1)
-        rows.append((sc, rec_pen > 0, d))
+        fam_b = 4.5 if fam == primary_style else 0.0
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 140) / 10.0
+        sc = round(min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + cov_b + dom + jitter - poison_pen - rec_pen, 1)
+        b_key = f"{fam}:{eff_pol}"
+        buckets.setdefault(b_key, []).append((sc, rec_pen > 0, d))
 
-    rows.sort(key=lambda x: -x[0])
+    for b_list in buckets.values():
+        b_list.sort(key=lambda x: -x[0])
+
+    # Rotate bucket order by topic hash so variant=0 naturally spans all styles across runs
+    bucket_keys = sorted(buckets.keys(), key=lambda k: (0 if k.startswith(primary_style) else 1, topic_hash_int(topic, f"bkt:{k}")))
+    if is_auto and len(bucket_keys) > 1:
+        rot = topic_hash_int(topic, "bkt_rot") % min(4, len(bucket_keys))
+        bucket_keys = bucket_keys[rot:] + bucket_keys[:rot]
+
+    seen_stems: set[str] = set()
     picked: list[dict[str, Any]] = []
-    for sc, was_recent, d in rows:
-        st = normalize_deck_stem(d.get("name", ""))
-        if st in seen_stems:
-            continue
-        seen_stems.add(st)
-        picked.append({
-            "variant": len(picked),
-            "anchor_query": d["name"],
-            "color_family": d["color_family"],
-            "style_zh": STYLE_LABELS_ZH.get(d["color_family"], d["color_family"]),
-            "score": sc,
-            "recently_used": was_recent,
-            "slides_total": d.get("n_slides", 0),
-            "charts": d.get("total_charts", 0),
-            "tables": d.get("total_tables", 0),
-            "scenes_available": sorted((d.get("scene_counts") or {}).keys()),
-        })
-        if len(picked) >= top_k:
+    round_idx = 0
+    while len(picked) < top_k:
+        added_in_round = False
+        for bk in bucket_keys:
+            b_list = buckets[bk]
+            while round_idx < len(b_list):
+                sc, was_recent, d = b_list[round_idx]
+                st = normalize_deck_stem(d.get("name", ""))
+                if st in seen_stems:
+                    b_list.pop(round_idx)
+                    continue
+                seen_stems.add(st)
+                picked.append({
+                    "variant": len(picked),
+                    "anchor_query": d["name"],
+                    "color_family": d["color_family"],
+                    "polarity": _effective_deck_polarity(d),
+                    "style_zh": STYLE_LABELS_ZH.get(d["color_family"], d["color_family"]),
+                    "score": sc,
+                    "recently_used": was_recent,
+                    "slides_total": d.get("n_slides", 0),
+                    "charts": d.get("total_charts", 0),
+                    "tables": d.get("total_tables", 0),
+                    "scenes_available": sorted((d.get("scene_counts") or {}).keys()),
+                })
+                added_in_round = True
+                break
+            if len(picked) >= top_k:
+                break
+        if not added_in_round:
             break
+        round_idx += 1
 
     return {
         "mode": "flagship_3d",

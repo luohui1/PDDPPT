@@ -256,11 +256,42 @@ def _gc_and_pack_pptx(
     }
 
 
-def _pick_cleanest_existing_anchor_layout(anchor_map: dict[str, bytes]) -> str:
+def _pick_cleanest_existing_anchor_layout(
+    anchor_map: dict[str, bytes],
+    anchor_slides: Optional[list[str]] = None,
+) -> str:
+    # Identify which slideMaster(s) are actually used by the anchor deck's content slides
+    # so donor slides NEVER attach to an unused orphan white default Office slideMaster!
+    active_masters: Set[str] = set()
+    active_layouts: Set[str] = set()
+    slides_to_check = list(anchor_slides or [])
+    if len(slides_to_check) > 2:
+        slides_to_check = slides_to_check[1:-1] or slides_to_check
+    for sp in slides_to_check:
+        rp = _rels_path_for(sp)
+        if rp not in anchor_map:
+            continue
+        for r in ET.fromstring(anchor_map[rp]):
+            if r.get("Type") == REL_TYPE_LAYOUT:
+                lp = _resolve_rel_target(sp, r.get("Target", ""))
+                active_layouts.add(lp)
+                lrp = _rels_path_for(lp)
+                if lrp in anchor_map:
+                    for lr in ET.fromstring(anchor_map[lrp]):
+                        if lr.get("Type") == REL_TYPE_MASTER:
+                            active_masters.add(_resolve_rel_target(lp, lr.get("Target", "")))
+
     best_path: Optional[str] = None
     best_score = 10**9
     for k, blob in anchor_map.items():
         if k.startswith("ppt/slideLayouts/slideLayout") and k.endswith(".xml"):
+            lrp = _rels_path_for(k)
+            lay_master = ""
+            if lrp in anchor_map:
+                for lr in ET.fromstring(anchor_map[lrp]):
+                    if lr.get("Type") == REL_TYPE_MASTER:
+                        lay_master = _resolve_rel_target(k, lr.get("Target", ""))
+                        break
             root = ET.fromstring(blob)
             ltype = (root.get("type") or "").lower()
             sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
@@ -270,7 +301,9 @@ def _pick_cleanest_existing_anchor_layout(anchor_map: dict[str, bytes]) -> str:
                     ln = ch.tag.split("}")[-1]
                     if ln in ("sp", "pic", "grpSp", "graphicFrame") and ch.find(f".//{{{P_NS}}}ph") is None:
                         non_ph += 1
-            score = non_ph * 10 + (0 if ltype == "blank" else 3)
+            master_pen = 0 if (not active_masters or lay_master in active_masters) else 5000
+            active_lay_bonus = -2 if k in active_layouts else 0
+            score = master_pen + non_ph * 10 + (0 if ltype == "blank" else 3) + active_lay_bonus
             if score < best_score:
                 best_score = score
                 best_path = k
@@ -607,7 +640,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             elif old_sl.startswith("ppt/slides/_rels/slide") and old_sl.endswith(".xml.rels"):
                 del dest_map[old_sl]
 
-        clean_layout_path = _pick_cleanest_existing_anchor_layout(dest_map)
+        clean_layout_path = _pick_cleanest_existing_anchor_layout(dest_map, anchor_slides=anchor_slides)
         donor_cache: dict[str, Tuple[dict[str, bytes], list[str], dict[str, str], dict[str, str], Tuple[int, int]]] = {
             anchor_abs: (anchor_orig_map, anchor_slides, *_get_ct_lookup(anchor_orig_map), anchor_sz)
         }

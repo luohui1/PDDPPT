@@ -532,14 +532,13 @@ def _resolve_palette_lock(
         style_name = "warm_heritage"
     elif mapped_style in PALETTES:
         pal = PALETTES[mapped_style]
-        if eff_mode == "flagship_3d" and not pal.is_dark_stage:
-            pal = PALETTES["neon_blue"]
         style_name = pal.name
     else:
         pal = PALETTES["nsfc_navy"] if eff_mode == "scientific" else PALETTES["neon_blue"]
         style_name = pal.name
 
-    backdrop_hex = "FFFFFF" if eff_mode == "scientific" else clamp_hex(pal.stage_bg)
+    is_light_stage = (eff_mode == "scientific") or (not pal.is_dark_stage)
+    backdrop_hex = "FFFFFF" if is_light_stage else clamp_hex(pal.stage_bg)
     primary_hex = clamp_hex(pal.primary)
     accent_hex = clamp_hex(pal.accent)
     highlight_hex = clamp_hex(pal.highlight)
@@ -551,7 +550,7 @@ def _resolve_palette_lock(
         "accent_hex": f"#{accent_hex}",
         "highlight_hex": f"#{highlight_hex}",
         "rim_light_hex": f"#{accent_hex}",
-        "polarity": "light" if eff_mode == "scientific" else "dark",
+        "polarity": "light" if is_light_stage else "dark",
     }
 
 
@@ -815,6 +814,7 @@ def _build_prompt_en(
     palette_lock: dict[str, str],
     safe_focal_zone: str,
     aspect_ratio: float,
+    is_cutout: bool = False,
 ) -> str:
     arch = SHOT_ARCHETYPES[shot_archetype]
     is_sci = palette_lock["mode"] == "scientific"
@@ -859,12 +859,20 @@ def _build_prompt_en(
             f"Low-key atmospheric lighting calibrated to match {palette_lock['backdrop_hex']} stage depth, with natural skin tones "
             f"and subtle environmental glow in {palette_lock['accent_hex']}."
         )
+    elif is_cutout:
+        medium_desc = "isolated hero 3D flagship product cutout render"
+        lighting = (
+            f"Isolated complete 3D hero subject centered with 80% frame fill and zero cropped edges on a clean, "
+            f"uniform solid neutral studio backdrop (#1E293B or #E2E8F0 — NO pitch-black smoky void so neural "
+            f"foreground segmentation isolates the subject cleanly), illuminated with crisp volumetric rim light "
+            f"in {palette_lock['rim_light_hex']} and vibrant specular highlights in {palette_lock['highlight_hex']}."
+        )
     else:
         medium_desc = "cinematic industrial 3D flagship render"
         lighting = (
-            f"Seamless deep obsidian stage backdrop ({palette_lock['backdrop_hex']}) with sculpted volumetric "
-            f"rim light in {palette_lock['rim_light_hex']}, specular highlights in {palette_lock['highlight_hex']}, "
-            f"and recessed structural shadow tone in {palette_lock['primary_hex']}."
+            f"Luminous atmospheric 3D stage depth ({palette_lock['primary_hex']} to {palette_lock['backdrop_hex']} — "
+            f"NEVER a dead pitch-black void) with bright sculpted volumetric rim light in {palette_lock['rim_light_hex']} "
+            f"and high-contrast specular highlights in {palette_lock['highlight_hex']}."
         )
 
     prompt = (
@@ -886,22 +894,28 @@ def _build_prompt_zh(
     shot_archetype: str,
     palette_lock: dict[str, str],
     safe_focal_zone: str,
+    is_cutout: bool = False,
 ) -> str:
     arch = SHOT_ARCHETYPES[shot_archetype]
     clean_subj = _strip_middle_dots((feature_subject or topic).strip()) or "核心功能视觉呈现"
     zone_zh = {
         "center-right": "主体构图偏中右，左侧保留干净负空间用于排版文字",
         "center-left": "主体构图偏中左，右侧保留干净负空间用于排版文字",
-        "center": "核心主体居中呈现，四周保留适当呼吸余量",
+        "center": "核心主体完整居中占画面80%，四周留白绝不裁切边缘",
     }.get(safe_focal_zone, "核心主体居中呈现")
-    if palette_lock["mode"] == "scientific":
-        bg_zh = f"纯净学术白底 ({palette_lock['backdrop_hex']})，配 {palette_lock['primary_hex']} 与 {palette_lock['accent_hex']} 学术配色"
+    if palette_lock["mode"] == "scientific" or palette_lock.get("polarity") == "light":
+        bg_zh = f"纯净明亮白底 ({palette_lock['backdrop_hex']})，配 {palette_lock['primary_hex']} 与 {palette_lock['accent_hex']} 配色"
     elif arch.get("recommended_medium") == "ui_screenshot":
         bg_zh = (
-            f"深邃舞台配色 ({palette_lock['backdrop_hex']}) 承载高清 UI 界面（真实白底/深色 App 截图可标注 kind=ui_screenshot 自动加圆角设备框融合）"
+            f"通透舞台配色 ({palette_lock['backdrop_hex']}) 承载高清 UI 界面（真实白底/深色 App 截图可标注 kind=ui_screenshot 自动加圆角设备框融合）"
+        )
+    elif is_cutout:
+        bg_zh = (
+            f"【悬浮3D主体层 - 引擎自动神经元抠图】干净均匀纯色高对比摄影棚背景（#1E293B 或 #E2E8F0，严禁黑黢黢死黑烟雾背景），"
+            f"配 {palette_lock['rim_light_hex']} 亮轮廓光与 {palette_lock['highlight_hex']} 锐利高光以便引擎100%分离主体"
         )
     else:
-        bg_zh = f"深邃暗场背景 ({palette_lock['backdrop_hex']})，配 {palette_lock['rim_light_hex']} 轮廓光与 {palette_lock['highlight_hex']} 锐利高光"
+        bg_zh = f"通透立体光影层次背景（{palette_lock['primary_hex']} 渐变体积光，严禁大面积死黑暗沉背景），配 {palette_lock['rim_light_hex']} 轮廓光与 {palette_lock['highlight_hex']} 锐利高光"
     return _strip_middle_dots(
         f"功能内容「{clean_subj}」：{arch['summary_zh']}；{bg_zh}；{zone_zh}；无水痕、无拼图分格、无乱码字符。"
     )
@@ -1037,32 +1051,35 @@ def compile_visual_constraints(
             rec_medium = str(arch_meta.get("recommended_medium") or "hardware_render")
             safe_focal_zone = _resolve_safe_focal_zone(box_pt, slots, slide_size_pt, target_scene)
 
+            is_orig_cutout = float(pic.get("alpha_frac") or 0.0) >= 0.12 or bool(pic.get("is_floating_hero"))
             if eff_mode == "scientific":
                 blend_mode = "raw"
             elif rec_medium == "ui_screenshot":
                 blend_mode = "ui_device_frame"
-            elif (
-                box_area >= slide_area * 0.22
-                or (target_scene in ("cover", "closing") and (box_area >= largest_area * 0.98 or box_area >= slide_area * 0.14))
-            ):
+            elif is_orig_cutout or target_scene in ("cover", "toc", "section_divider", "closing"):
+                blend_mode = "cutout"
+            elif box_area >= slide_area * 0.22:
                 blend_mode = "stage_vignette"
             else:
                 blend_mode = "hud_chamfer_card"
 
+            is_cutout_slot = blend_mode == "cutout"
             prompt_en = _build_prompt_en(
                 topic=eff_topic,
                 feature_subject=feature_subject,
                 shot_archetype=shot_archetype,
                 palette_lock=palette_lock,
-                safe_focal_zone=safe_focal_zone,
+                safe_focal_zone="center" if is_cutout_slot else safe_focal_zone,
                 aspect_ratio=aspect_ratio,
+                is_cutout=is_cutout_slot,
             )
             prompt_zh = _build_prompt_zh(
                 topic=eff_topic,
                 feature_subject=feature_subject,
                 shot_archetype=shot_archetype,
                 palette_lock=palette_lock,
-                safe_focal_zone=safe_focal_zone,
+                safe_focal_zone="center" if is_cutout_slot else safe_focal_zone,
+                is_cutout=is_cutout_slot,
             )
 
             neg_rules = (
@@ -1249,7 +1266,18 @@ def verify_visual_assets(
                         break
                 seen_hashes.append((s_no, pic_idx, dhash))
 
-                if not is_ui_screenshot:
+                is_cutout_blend = (
+                    isinstance(pv, dict) and str(pv.get("blend") or pv.get("blend_mode") or "").lower() == "cutout"
+                ) or (
+                    (s_no, pic_idx) in required_map
+                    and (
+                        float(required_map[(s_no, pic_idx)].get("alpha_frac") or 0.0) >= 0.12
+                        or s_no == 1
+                    )
+                )
+                c_resolved_style = str((c_data or {}).get("resolved_style") or "").lower() if isinstance(c_data, dict) else ""
+                is_light_flagship = c_resolved_style in ("cobalt_light", "emerald_fresh")
+                if not is_ui_screenshot and not is_cutout_blend and not is_light_flagship:
                     rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
                     if eff_mode == "flagship_3d":
                         bh_px = max(1, int(round(h_px * 0.10)))
