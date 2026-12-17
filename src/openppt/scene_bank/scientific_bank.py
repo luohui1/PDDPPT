@@ -24,6 +24,7 @@ from .diversity import (
     select_diverse_donor,
     topic_hash_int,
 )
+from .scene_validator import slide_meta_satisfies_scene
 
 DEFAULT_SCIENTIFIC_SCENES = [
     "cover",
@@ -191,7 +192,7 @@ def _classify_scientific_slide(
         scene = "toc"
     elif len(texts) <= 6 and re.search(r"(^|[\s/])0?[1-6]([\s/]|$)", joined) and u_sum <= 80:
         scene = "section_divider"
-    elif n_tables >= 1 or any(k in joined for k in ("考核指标", "指标对比", "对比分析", "预期目标", "经费预算")):
+    elif n_tables >= 1 or (len(texts) >= 8 and any(k in joined for k in ("考核指标", "指标对比", "对比分析", "预期目标", "经费预算"))):
         scene = "comparison_table"
     elif n_charts >= 1:
         scene = "market_charts"
@@ -398,6 +399,8 @@ def build_or_load_scientific_bank(
 
 
 def _sci_slide_affinity(s: dict[str, Any], target_scene: str) -> float:
+    if not slide_meta_satisfies_scene(s, target_scene, mode="scientific"):
+        return 0.0
     sc = s["scene"]
     tags = set(s.get("tags", []))
     base = float(s.get("cool_score", 50.0))
@@ -412,7 +415,7 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str) -> float:
         is_gantt_sched = sc == "timeline_roadmap" or any(k in hdr_s for k in ("进度", "年度计划", "实施计划", "时间安排", "日程"))
         if s.get("tables", 0) >= 1:
             return (base * 0.45) if is_gantt_sched else (base + 28.0)
-        return (base + 12.0) if (sc == "comparison_table" and not is_gantt_sched) else 0.0
+        return max(5.0, base - 8.0) if (sc == "comparison_table" and not is_gantt_sched and int(s.get("n_t", 0)) >= 8) else 0.0
     if target_scene in ("market_charts", "experimental_results"):
         fig_bonus = 9.0 if 1 <= int(s.get("pics", 0)) <= 3 else 0.0
         if s.get("charts", 0) >= 1:
@@ -572,12 +575,21 @@ def plan_scientific_deck(
                 best_a = a
                 best_s = s
 
-        need_donor = sc not in ("cover", "toc", "closing") and (
+        need_donor = (sc == "toc" and best_s is None) or (
+            sc not in ("cover", "toc", "closing")
+            and (
+                best_s is None
+                or best_a < 76.0
+                or (sc in ("market_charts", "experimental_results") and best_s.get("charts", 0) == 0)
+                or (sc == "comparison_table" and best_s.get("tables", 0) == 0)
+            )
+        )
+        hard_sci_gap = (
             best_s is None
-            or best_a < 76.0
             or (sc in ("market_charts", "experimental_results") and best_s.get("charts", 0) == 0)
             or (sc == "comparison_table" and best_s.get("tables", 0) == 0)
         )
+        eff_max_donors = max_donors + 2 if hard_sci_gap else max_donors
         chosen_donor = None
         if need_donor:
             cands: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
@@ -590,7 +602,7 @@ def plan_scientific_deck(
                     continue
                 if target_fam == "nsfc_navy" and any(k in dd["name"] for k in ("粉", "pink")):
                     continue
-                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
+                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= eff_max_donors:
                     continue
                 reuse_b = 10.0 if dd["rel"] in donor_decks_used else 0.0
                 same_sz_b = 8.0 if tuple(round(x) for x in dd["size_pt"]) == tuple(round(x) for x in anchor["size_pt"]) else 0.0
@@ -652,7 +664,20 @@ def plan_scientific_deck(
                 "tables": best_s.get("tables", 0),
             })
         else:
-            rem = [s for s in anchor.get("slides", []) if s["p"] not in used_anchor_p and s["p"] != 1]
+            rem = [
+                s for s in anchor.get("slides", [])
+                if s["p"] not in used_anchor_p and slide_meta_satisfies_scene(s, sc, mode="scientific")
+            ]
+            if not rem and sc not in ("cover", "closing"):
+                rem = [
+                    s for s in anchor.get("slides", [])
+                    if s["p"] not in used_anchor_p
+                    and int(s.get("p", 0)) != 1
+                    and s.get("scene") not in ("cover", "closing", "section_divider")
+                    and int(s.get("n_t", 0)) >= 4
+                ]
+            if not rem:
+                rem = [s for s in anchor.get("slides", []) if s["p"] not in used_anchor_p and int(s.get("p", 0)) != 1]
             rem.sort(key=lambda z: -float(z.get("cool_score", 0.0)))
             if rem:
                 fb = rem[0]

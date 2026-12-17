@@ -21,9 +21,90 @@ from ..privacy.sanitizer import (
     MASTER_WATERMARK_RE,
     PERSON_ROLE_RE,
 )
+from .char_clusters import detect_char_clusters
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+
+ROLE_LABELS_ZH: dict[str, str] = {
+    "cover_title": "封面主标题",
+    "cover_subtitle": "封面副标题",
+    "cover_meta": "封面团队/元信息",
+    "toc_fixed": "目录固定标识",
+    "toc_item": "目录章节项",
+    "section_num": "序号标识",
+    "slide_title": "页眉主标题",
+    "slide_kicker": "页眉副标/导语",
+    "nav_tab": "顶部章节导航",
+    "card_title": "模块小标题",
+    "card_body": "正文内容",
+    "kpi_value": "核心数据指标",
+    "closing_title": "封底致谢主标语-勿填长正文",
+    "closing_subtitle": "封底愿景/署名",
+    "footer": "页脚信息",
+    "single_char": "单字标识",
+}
+
+_TOC_SLIDE_TRIGGER_TOKENS: set[str] = {
+    "目录",
+    "汇报目录",
+    "目录导航",
+    "CONTENTS",
+    "CONTENT",
+    "CATALOG",
+    "TABLEOFCONTENTS",
+}
+
+_TOC_FIXED_TOKENS: set[str] = {
+    "目",
+    "录",
+    "目录",
+    "汇报目录",
+    "提纲",
+    "导航",
+    "CONTENTS",
+    "CONTENT",
+    "INDEX",
+    "CATALOG",
+    "TABLEOFCONTENTS",
+}
+
+_DIGIT_SECTION_NUM_RE = re.compile(r"^(?:0[1-9]|1[0-9]|20|[1-9])$")
+_MULTI_CHAR_SECTION_NUM_RE = re.compile(
+    r"^(?:PART\s*0?[1-9]|PART\s*1[0-2]|(?:CH|CHAPTER)\s*0?[1-9]|(?:CH|CHAPTER)\s*1[0-2]"
+    r"|(?:SEC|SECTION)\s*0?[1-9]|NO\.?\s*0?[1-9]|STEP\s*0?[1-9])$",
+    re.IGNORECASE,
+)
+_CLEAN_LITERAL_SECTION_NUM_RE = re.compile(
+    r"^(?:0?\d{1,2}|PART\s*0?\d{1,2}|(?:CH|CHAPTER)\s*0?\d{1,2}"
+    r"|(?:SEC|SECTION)\s*0?\d{1,2}|NO\.?\s*0?\d{1,2}|STEP\s*0?\d{1,2})$",
+    re.IGNORECASE,
+)
+_CLOSING_PHRASE_RE = re.compile(
+    r"(感谢聆听|感谢观看|感谢各位|感谢审阅|敬请批评指正|敬请指正|恳请各位|欢迎提问|THANK\s*YOU|THANKS\s*FOR|Q\s*&\s*A)",
+    re.IGNORECASE,
+)
+_NEVER_DONOR_BRAND_NORMS: set[str] = {
+    "目录",
+    "汇报目录",
+    "提纲",
+    "汇报提纲",
+    "导航",
+    "目录导航",
+    "致谢",
+    "感谢",
+    "感谢聆听",
+    "感谢观看",
+    "敬请指正",
+    "contents",
+    "content",
+    "index",
+    "catalog",
+    "table of contents",
+    "thanks",
+    "thank you",
+    "q&a",
+}
 
 
 def cjk_units(text: str) -> float:
@@ -41,9 +122,12 @@ def cjk_units(text: str) -> float:
     return round(u, 2)
 
 
+_NORM_KEY_SEP_RE = re.compile("[" + r"\s\r\n\t" + chr(0xB7) + chr(0x30FB) + chr(0x2022) + "]+")
+
+
 def norm_key(text: str) -> str:
     """Normalize text for cross-slide repeated label clustering."""
-    s = re.sub(r"[\s\r\n\t\u00b7\u30fb•]+", " ", str(text or "")).strip()
+    s = _NORM_KEY_SEP_RE.sub(" ", str(text or "")).strip()
     return s.lower()
 
 
@@ -268,9 +352,26 @@ def _infer_role_hint(
     max_pt: Optional[float],
     orig_u: float,
     slide_h: float,
+    *,
+    target_scene: str = "",
+    slide_is_toc: bool = False,
+    slide_is_closing: bool = False,
 ) -> tuple[str, bool]:
     x, y, w, h = box
     stripped = re.sub(r"\s+", "", text)
+    compact_spaced = re.sub(r"\s+", " ", text).strip()
+
+    is_toc = (target_scene == "toc") or slide_is_toc
+    if is_toc and stripped.upper() in _TOC_FIXED_TOKENS:
+        return ("toc_fixed", False)
+    if stripped in ("目录", "汇报目录"):
+        return ("toc_fixed", False)
+
+    if _DIGIT_SECTION_NUM_RE.fullmatch(stripped) and orig_u <= 1.2:
+        return ("section_num", True)
+    if _MULTI_CHAR_SECTION_NUM_RE.fullmatch(compact_spaced):
+        return ("section_num", False)
+
     is_single_char = (
         len(stripped) == 1
         or (bool(re.fullmatch(r"\d{1,2}", stripped)) and orig_u <= 1.2)
@@ -281,15 +382,23 @@ def _infer_role_hint(
     pt = max_pt or 12.0
     if y >= slide_h - 48 and pt <= 12.5:
         return ("footer", False)
-    if 1 < slide_idx < total_slides and y <= 68 and w <= 220 and orig_u <= 16.0 and pt <= 15.5:
+    if 1 < slide_idx < total_slides and not is_toc and y <= 68 and w <= 220 and orig_u <= 16.0 and pt <= 15.5:
         return ("nav_tab", False)
-    if slide_idx == 1:
-        if pt >= 26.0 or orig_u >= 4 and y < slide_h * 0.52 and pt >= 20.0:
+
+    is_closing = (target_scene == "closing") or (
+        not target_scene and not is_toc and slide_is_closing
+    )
+    is_cover = (target_scene == "cover") or (
+        not target_scene and not is_toc and not is_closing and slide_idx == 1
+    )
+
+    if is_cover:
+        if pt >= 25.0 or (orig_u >= 4 and y < slide_h * 0.52 and pt >= 20.0):
             return ("cover_title", False)
         if pt >= 14.0 and y < slide_h * 0.68:
             return ("cover_subtitle", False)
         return ("cover_meta", False)
-    if slide_idx == total_slides and total_slides >= 5:
+    if is_closing:
         if pt >= 24.0:
             return ("closing_title", False)
         return ("closing_subtitle", False)
@@ -300,6 +409,8 @@ def _infer_role_hint(
     if bool(re.fullmatch(r"[+-<>≤≥≈]?\s*\d+(?:[.,]\d+)?\s*(?:[%xX倍项篇件个年天小时分秒万亿kKmMgGtTpP/+]*)", stripped)):
         return ("kpi_value", False)
     if orig_u <= 18.0 and (pt >= 12.5 or h <= 36.0):
+        if target_scene == "toc":
+            return ("toc_item", False)
         return ("card_title", False)
     return ("card_body", False)
 
@@ -374,6 +485,7 @@ def extract_slot_contract(
     out_json: str | Path | None = None,
     *,
     include_empty: bool = False,
+    slide_scenes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Extract an actionable slot-by-slot contract for lossless rewriting.
 
@@ -398,6 +510,11 @@ def extract_slot_contract(
     media_cache: dict[str, tuple[int, int, float, float, float, float]] = {}
     detected_donor_brands: set[str] = set()
     explicit_brand_re = re.compile(r"(慧灵办公|LOGO\s*HERE|某某科技|某某大学|某某学院)", re.IGNORECASE)
+    scene_by_slide: dict[int, str] = {
+        int(item["slide"]): str(item.get("target_scene") or "")
+        for item in (slide_scenes or [])
+        if isinstance(item, dict) and "slide" in item
+    }
 
     def _inspect_media(part_name: str) -> tuple[int, int, float, float, float, float]:
         if part_name in media_cache:
@@ -450,7 +567,7 @@ def extract_slot_contract(
         sl_root = ET.fromstring(zmap[sp_part])
         sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is None:
-            slides_out.append({"slide": s_idx, "part": sp_part, "slots": [], "charts": [], "tables": [], "table_overlay_hints": [], "replaceable_pics": []})
+            slides_out.append({"slide": s_idx, "part": sp_part, "slots": [], "char_clusters": [], "charts": [], "tables": [], "table_overlay_hints": [], "replaceable_pics": []})
             continue
 
         rels_p = _rels_path(sp_part)
@@ -479,7 +596,9 @@ def extract_slot_contract(
                 if CORNER_BRAND_RE.search(ch_txt) or INSTITUTION_RE.search(ch_txt) or MASTER_WATERMARK_RE.search(ch_txt):
                     for rx in (CORNER_BRAND_RE, INSTITUTION_RE, MASTER_WATERMARK_RE):
                         for m in rx.finditer(ch_txt):
-                            detected_donor_brands.add(m.group(0).strip())
+                            hit_c = m.group(0).strip()
+                            if hit_c and norm_key(hit_c) not in _NEVER_DONOR_BRAND_NORMS:
+                                detected_donor_brands.add(hit_c)
             if cx >= sw - 210.0 and cy <= 46.0 and cw <= 195.0 and ch_h <= 54.0:
                 for nv in ch.findall(f".//{{{P_NS}}}cNvPr"):
                     nv_name = (nv.get("name") or "").strip()
@@ -583,9 +702,15 @@ def extract_slot_contract(
                     )
                 )
 
+                is_engine_owned_asset = (
+                    shape_name.lower().startswith(("openppt_", "useremblem", "hud_", "pedestal_", "chart_"))
+                    or any(tok in media_part.lower() for tok in ("openppt_", "user_emblem_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
+                )
                 if is_primary_base_backdrop:
                     p_role = "backdrop_photo"
                     has_base_backdrop = True
+                elif is_engine_owned_asset:
+                    p_role = "lighting_overlay"
                 elif is_stacked_donor_scene_overlay:
                     p_role = "donor_backdrop_overlay"
                 elif canvas_area >= 0.65 * slide_area and grad_vis < 7.8:
@@ -657,13 +782,48 @@ def extract_slot_contract(
             box_getter=lambda item: item[2],
             dom_idx_getter=lambda item: item[0],
         )
+        sc_target = scene_by_slide.get(s_idx, "")
+        slide_stripped_upper = {
+            re.sub(r"\s+", "", item[3]["text"]).upper()
+            for item in raw_sp_candidates
+            if item[3].get("text")
+        }
+        slide_joined_text = " ".join(
+            str(item[3]["text"]) for item in raw_sp_candidates if item[3].get("text")
+        )
+        slide_is_toc = (
+            sc_target == "toc"
+            or bool(slide_stripped_upper & _TOC_SLIDE_TRIGGER_TOKENS)
+            or ("目" in slide_stripped_upper and "录" in slide_stripped_upper)
+        )
+        slide_is_closing = (
+            sc_target == "closing"
+            or (
+                not sc_target
+                and not slide_is_toc
+                and (
+                    (s_idx == total_slides and total_slides >= 3)
+                    or (s_idx == total_slides and bool(_CLOSING_PHRASE_RE.search(slide_joined_text)))
+                )
+            )
+        )
+
         for slot_i, (_dom_idx, shape_name, box, info) in enumerate(raw_sp_candidates):
             text = info["text"]
             orig_u = cjk_units(text)
             b_lo = round(max(1.0, orig_u * 0.72), 1)
             b_hi = round(max(1.5, orig_u * 1.06), 1)
             role_hint, single_char = _infer_role_hint(
-                text, box, s_idx, total_slides, info["max_pt"], orig_u, sh
+                text,
+                box,
+                s_idx,
+                total_slides,
+                info["max_pt"],
+                orig_u,
+                sh,
+                target_scene=sc_target,
+                slide_is_toc=slide_is_toc,
+                slide_is_closing=slide_is_closing,
             )
             if single_char:
                 b_lo = 1.0
@@ -689,19 +849,75 @@ def extract_slot_contract(
                 slot_rec["paragraphs"] = info["paragraphs"]
             slots.append(slot_rec)
 
-            for rx in (CORNER_BRAND_RE, INSTITUTION_RE, PERSON_ROLE_RE, MASTER_WATERMARK_RE, explicit_brand_re):
-                for m in rx.finditer(text):
-                    hit = m.group(0).strip()
-                    if hit:
-                        detected_donor_brands.add(hit)
+        clusters = detect_char_clusters(
+            slots,
+            slide_idx=s_idx,
+            total_slides=total_slides,
+            target_scene="toc" if slide_is_toc else ("closing" if slide_is_closing else sc_target),
+            slide_size_pt=(sw, sh),
+        )
+        slot_by_id = {sl_r["slot_id"]: sl_r for sl_r in slots}
+        for cl in clusters:
+            cid = cl["cluster_id"]
+            ckind = cl["cluster_kind"]
+            lead_sid = cl["lead_slot_id"]
+            ubox = tuple(float(v) for v in cl["union_box_pt"])
+            comb_txt = str(cl["combined_text"] or "")
+            if ckind == "fixed_structural":
+                cl_role = "toc_fixed" if comb_txt in _TOC_FIXED_TOKENS else "card_title"
+            else:
+                cl_role, _ = _infer_role_hint(
+                    comb_txt,
+                    ubox,
+                    s_idx,
+                    total_slides,
+                    float(cl["max_pt"]),
+                    cjk_units(comb_txt),
+                    sh,
+                    target_scene=sc_target,
+                    slide_is_toc=slide_is_toc,
+                    slide_is_closing=slide_is_closing,
+                )
+            cl["role_hint"] = cl_role
+            for mid in cl["member_slot_ids"]:
+                m_slot = slot_by_id.get(mid)
+                if m_slot is None:
+                    continue
+                m_slot["cluster_id"] = cid
+                m_slot["cluster_kind"] = ckind
+                m_slot["is_cluster_lead"] = (mid == lead_sid)
+                m_slot["is_cluster_follower"] = (mid != lead_sid)
+                if ckind == "fixed_structural" and comb_txt in _TOC_FIXED_TOKENS:
+                    m_slot["role_hint"] = "toc_fixed"
+                    m_slot["single_char"] = False
+                elif ckind == "merged_title":
+                    m_slot["role_hint"] = cl_role
+
+        for slot_rec in slots:
+            text = slot_rec["text"]
+            role_hint = slot_rec["role_hint"]
+            single_char = slot_rec["single_char"]
+            orig_u = slot_rec["orig_u"]
+            b_lo, b_hi = slot_rec["budget_u"]
+            box_s = slot_rec["box_pt"]
+            slot_id = slot_rec["slot_id"]
+
+            if role_hint != "toc_fixed" and norm_key(text) not in _NEVER_DONOR_BRAND_NORMS:
+                for rx in (CORNER_BRAND_RE, INSTITUTION_RE, PERSON_ROLE_RE, MASTER_WATERMARK_RE, explicit_brand_re):
+                    for m in rx.finditer(text):
+                        hit = m.group(0).strip()
+                        if hit and norm_key(hit) not in _NEVER_DONOR_BRAND_NORMS:
+                            detected_donor_brands.add(hit)
 
             nk = norm_key(text)
             if (
                 nk
                 and nk not in _GENERIC_SYNC_PLACEHOLDERS
+                and nk not in _NEVER_DONOR_BRAND_NORMS
                 and not single_char
-                and role_hint != "section_num"
-                and box[2] >= 58.0
+                and role_hint not in ("section_num", "toc_fixed")
+                and not slot_rec.get("cluster_id")
+                and box_s[2] >= 58.0
                 and 1.6 <= orig_u <= 24.0
                 and not nk.isdigit()
             ):
@@ -731,6 +947,7 @@ def extract_slot_contract(
             "slide": s_idx,
             "part": sp_part,
             "slots": slots,
+            "char_clusters": clusters,
             "charts": charts,
             "tables": tables,
             "table_overlay_hints": overlay_hints,
@@ -764,7 +981,7 @@ def extract_slot_contract(
             if slot["slot_id"] in slot_to_group:
                 slot["sync_group"] = slot_to_group[slot["slot_id"]]
 
-    contract = {
+    contract: dict[str, Any] = {
         "source_pptx": str(src),
         "slide_size_pt": [sw, sh],
         "slide_count": total_slides,
@@ -772,6 +989,8 @@ def extract_slot_contract(
         "sync_groups": sync_groups,
         "slides": slides_out,
     }
+    if slide_scenes is not None:
+        contract["slide_scenes"] = slide_scenes
     if out_json is not None:
         out_p = Path(out_json)
         out_p.parent.mkdir(parents=True, exist_ok=True)
@@ -795,24 +1014,107 @@ def build_spec_template(
     default_chart_type = "column_3d" if mode == "scientific" else "cylinder_3d"
 
     slot_lookup: dict[tuple[int, str], dict[str, Any]] = {}
-    for sl in contract.get("slides") or []:
+    slides_list = contract.get("slides") or []
+    total_slides = len(slides_list)
+    for sl in slides_list:
         s_no = int(sl["slide"])
         for slot in sl.get("slots") or []:
             slot_lookup[(s_no, slot["slot_id"])] = slot
 
-    def _line_budget_tag(w_pt: float, h_pt: float, max_pt: float, line_orig_u: float, idx_label: str = "1行") -> str:
-        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
-        cap = max(1, min(int(round(line_orig_u * 1.06 + 0.4)), phys_1line))
-        return f"[{idx_label}<={cap}字]"
+    scene_lookup = {
+        int(item["slide"]): item
+        for item in (contract.get("slide_scenes") or [])
+        if isinstance(item, dict) and "slide" in item
+    }
 
-    def _slot_template_value(slot: dict[str, Any]) -> str | list[str]:
+    def _role_tag_with_pt(eff_role: str, max_pt: float) -> str:
+        pt_int = int(round(max_pt))
+        if eff_role == "closing_title":
+            return f"封底致谢主标语 {pt_int}pt-勿填长正文"
+        role_zh = ROLE_LABELS_ZH.get(eff_role, "正文内容")
+        return f"{role_zh} {pt_int}pt"
+
+    def _resolve_effective_role(
+        slot: dict[str, Any],
+        *,
+        target_scene: str,
+        is_toc_slide: bool,
+        is_closing_slide: bool,
+        is_cover_slide: bool,
+    ) -> str:
+        raw_role = str(slot.get("role_hint") or "card_body")
+        txt = str(slot.get("text") or "")
+        stripped = re.sub(r"\s+", "", txt)
+        compact_spaced = re.sub(r"\s+", " ", txt).strip()
+        max_pt = float(slot.get("max_pt") or 14.0)
+
+        if (is_toc_slide or target_scene == "toc") and stripped.upper() in _TOC_FIXED_TOKENS:
+            return "toc_fixed"
+        if stripped in ("目录", "汇报目录"):
+            return "toc_fixed"
+        if raw_role in ("toc_fixed", "section_num"):
+            return raw_role
+        if _DIGIT_SECTION_NUM_RE.fullmatch(stripped) or _MULTI_CHAR_SECTION_NUM_RE.fullmatch(compact_spaced):
+            return "section_num"
+
+        if is_closing_slide or target_scene == "closing":
+            if raw_role in ("cover_title", "slide_title", "closing_title") or max_pt >= 24.0:
+                return "closing_title"
+            if raw_role != "footer":
+                return "closing_subtitle"
+        if is_cover_slide or target_scene == "cover":
+            if raw_role in ("closing_title", "slide_title", "cover_title") or max_pt >= 25.0:
+                return "cover_title"
+            if raw_role in ("closing_subtitle", "slide_kicker", "cover_subtitle") and max_pt >= 14.0:
+                return "cover_subtitle"
+            if raw_role not in ("cover_title", "cover_subtitle", "cover_meta"):
+                return "cover_meta"
+        if (is_toc_slide or target_scene == "toc") and raw_role == "card_title":
+            return "toc_item"
+        return raw_role
+
+    def _display_single_line_cap(eff_role: str, w_pt: float, max_pt: float, b_hi: float) -> int:
+        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+        raw_b = max(1, int(round(b_hi + 0.3)))
+        if eff_role == "closing_title":
+            base = max(raw_b, min(phys_1line, 8)) if phys_1line >= 6 else min(raw_b, phys_1line)
+            return max(1, min(base, phys_1line, 10))
+        if eff_role == "cover_title":
+            base = max(raw_b, min(phys_1line, 8)) if phys_1line >= 6 else min(raw_b, phys_1line)
+            return max(1, min(base, phys_1line, 12))
+        if eff_role == "slide_title":
+            base = max(raw_b, min(phys_1line, 10)) if phys_1line >= 8 else min(raw_b, phys_1line)
+            return max(1, min(base, phys_1line, 18))
+        if eff_role == "kpi_value":
+            return max(1, min(max(1, int(round(b_hi + 0.5))), phys_1line, 8))
+        return max(1, min(raw_b, phys_1line, 12))
+
+    def _slot_template_value(slot: dict[str, Any], eff_role: str) -> str | list[str]:
+        orig_txt = re.sub(r"\s+", " ", str(slot.get("text") or "")).strip()
+        if eff_role == "toc_fixed":
+            return orig_txt
+        if eff_role == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(orig_txt):
+            return orig_txt
+
         bx = slot.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
         w_pt, h_pt = max(12.0, float(bx[2])), max(10.0, float(bx[3]))
         max_pt = max(9.0, float(slot.get("max_pt") or 14.0))
         b_hi = float((slot.get("budget_u") or [1.0, 8.0])[1])
-        if slot.get("single_char"):
-            p0 = str(slot.get("text") or "").strip()[:4]
-            return f"[单字<=1字] {p0}".strip()
+        role_pt_tag = _role_tag_with_pt(eff_role, max_pt)
+
+        if slot.get("single_char") and eff_role == "single_char":
+            p0 = orig_txt[:4]
+            return f"[{role_pt_tag} | 单字<=1字] {p0}".strip()
+
+        # Giant-font / hero display roles MUST ALWAYS be concise 1-line display copy, never multi-line body text
+        is_display_single_line = (
+            max_pt >= 25.0
+            or eff_role in ("cover_title", "closing_title", "slide_title", "kpi_value")
+        )
+        if is_display_single_line:
+            cap = _display_single_line_cap(eff_role, w_pt, max_pt, b_hi)
+            return f"[{role_pt_tag} | 1行<={cap}字] {orig_txt[:28]}".strip()
+
         paras = [str(p).strip() for p in (slot.get("paragraphs") or []) if str(p).strip()]
         if len(paras) >= 2:
             out_lines: list[str] = []
@@ -821,20 +1123,27 @@ def build_spec_template(
                 phys_1 = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
                 if h_pt <= max_pt * (len(paras) + 0.9) * 1.35:
                     l_cap = max(1, min(int(round(lu * 1.06 + 0.4)), phys_1))
-                    out_lines.append(f"[第{li}行<={l_cap}字] {p_txt[:26]}")
+                    out_lines.append(f"[{role_pt_tag} | 第{li}行<={l_cap}字] {p_txt[:26]}")
                 else:
                     l_cap = max(2, int(round(lu * 1.06 + 0.5)))
-                    out_lines.append(f"[第{li}段<={l_cap}字] {p_txt[:28]}")
+                    out_lines.append(f"[{role_pt_tag} | 第{li}段<={l_cap}字] {p_txt[:28]}")
             return out_lines
+
         phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
-        orig_txt = str(slot.get("text") or "").replace("\n", " ").strip()
-        is_one_line = h_pt <= max_pt * 2.25
+        is_one_line = (
+            h_pt <= max_pt * 2.25
+            or eff_role in ("toc_item", "nav_tab", "footer")
+            or (
+                eff_role in ("card_title", "slide_kicker", "cover_subtitle", "closing_subtitle")
+                and cjk_units(orig_txt) <= phys_1line * 1.1
+            )
+        )
         if is_one_line:
             cap = max(1, min(int(round(b_hi + 0.3)), phys_1line))
-            return f"[1行<={cap}字] {orig_txt[:28]}"
+            return f"[{role_pt_tag} | 1行<={cap}字] {orig_txt[:28]}".strip()
         est_lines = max(2, min(6, int(round(h_pt / max(12.0, max_pt * 1.32)))))
         cap_multi = max(4, min(int(round(b_hi + 0.6)), phys_1line * est_lines))
-        return f"[{est_lines}行<={cap_multi}字] {orig_txt[:32]}"
+        return f"[{role_pt_tag} | {est_lines}行<={cap_multi}字] {orig_txt[:32]}".strip()
 
     sync_out: dict[str, str] = {}
     synced_slot_ids: set[str] = set()
@@ -842,23 +1151,23 @@ def build_spec_template(
         gid = grp["group_id"]
         occs = grp.get("occurrences") or []
         caps: list[int] = []
-        for oc in occs:
+        sync_role = "nav_tab"
+        sync_pt = 14.0
+        for idx_oc, oc in enumerate(occs):
             synced_slot_ids.add(str(oc["slot_id"]))
             sl_meta = slot_lookup.get((int(oc["slide"]), str(oc["slot_id"])))
             if sl_meta:
                 bx = sl_meta.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
                 mp = max(9.0, float(sl_meta.get("max_pt") or 14.0))
                 caps.append(max(1, int((float(bx[2]) - 4.0) / (mp * 1.04))))
+                if idx_oc == 0:
+                    sync_role = str(sl_meta.get("role_hint") or "nav_tab")
+                    sync_pt = mp
         b_hi_g = int(round(float((grp.get("budget_u") or [2.0, 8.0])[1])))
         eff_cap = min([b_hi_g] + caps) if caps else b_hi_g
         sample = str(grp.get("sample_text") or "").replace("\n", " ").strip()[:24]
-        sync_out[gid] = f"[1行<={max(2, eff_cap)}字] {sample}"
+        sync_out[gid] = f"[{_role_tag_with_pt(sync_role, sync_pt)} | 1行<={max(2, eff_cap)}字] {sample}".strip()
 
-    scene_lookup = {
-        int(item["slide"]): item
-        for item in (contract.get("slide_scenes") or [])
-        if isinstance(item, dict) and "slide" in item
-    }
     vp_lookup = {
         (int(vp["slide"]), int(vp["pic_idx"])): vp
         for vp in (contract.get("visual_prompts") or [])
@@ -868,9 +1177,67 @@ def build_spec_template(
     required_visuals: list[dict[str, Any]] = []
 
     slides_tpl: dict[str, Any] = {}
-    for sl in contract.get("slides") or []:
+    for sl in slides_list:
         s_no = int(sl["slide"])
         sc_meta = scene_lookup.get(s_no) or {}
+        sc_name_cur = str(sc_meta.get("target_scene") or "")
+        sl_slots = sl.get("slots") or []
+
+        sl_stripped_upper = {
+            re.sub(r"\s+", "", str(s_item.get("text") or "")).upper()
+            for s_item in sl_slots
+            if s_item.get("text")
+        }
+        sl_joined_txt = " ".join(str(s_item.get("text") or "") for s_item in sl_slots if s_item.get("text"))
+        is_toc_sl = (
+            sc_name_cur == "toc"
+            or any(s_item.get("role_hint") == "toc_fixed" for s_item in sl_slots)
+            or bool(sl_stripped_upper & _TOC_SLIDE_TRIGGER_TOKENS)
+            or ("目" in sl_stripped_upper and "录" in sl_stripped_upper)
+        )
+        is_closing_sl = (
+            sc_name_cur == "closing"
+            or (
+                not sc_name_cur
+                and not is_toc_sl
+                and (
+                    any(s_item.get("role_hint") == "closing_title" for s_item in sl_slots)
+                    or (s_no == total_slides and total_slides >= 3)
+                    or (s_no == total_slides and bool(_CLOSING_PHRASE_RE.search(sl_joined_txt)))
+                )
+            )
+        )
+        is_cover_sl = (
+            sc_name_cur == "cover"
+            or (not sc_name_cur and not is_toc_sl and not is_closing_sl and s_no == 1)
+        )
+        eff_scene = "toc" if is_toc_sl else ("closing" if is_closing_sl else ("cover" if is_cover_sl else sc_name_cur))
+
+        # Obtain or detect split-char clusters for this slide with scene awareness
+        slide_clusters: list[dict[str, Any]] = list(sl.get("char_clusters") or [])
+        if "char_clusters" not in sl or (sc_name_cur and slide_clusters):
+            slide_clusters = detect_char_clusters(
+                sl_slots,
+                slide_idx=s_no,
+                total_slides=max(1, total_slides),
+                target_scene=eff_scene,
+                slide_size_pt=(sw_pt, sh_pt),
+            )
+            sl["char_clusters"] = slide_clusters
+
+        merged_cluster_by_lead: dict[str, dict[str, Any]] = {}
+        merged_follower_ids: set[str] = set()
+        fixed_cluster_member_ids: set[str] = set()
+        for cl in slide_clusters:
+            if cl.get("cluster_kind") == "fixed_structural":
+                for mid in cl.get("member_slot_ids") or []:
+                    fixed_cluster_member_ids.add(str(mid))
+            elif cl.get("cluster_kind") == "merged_title":
+                lead_sid = str(cl["lead_slot_id"])
+                merged_cluster_by_lead[lead_sid] = cl
+                for fid in cl.get("follower_slot_ids") or []:
+                    merged_follower_ids.add(str(fid))
+
         tbl_boxes = [tuple(float(v) for v in (tb.get("box_pt") or [0, 0, 0, 0])) for tb in (sl.get("tables") or [])]
         main_chart_boxes = [
             tuple(float(v) for v in (ch.get("box_pt") or [0, 0, 0, 0]))
@@ -882,7 +1249,7 @@ def build_spec_template(
         slots_map: dict[str, Any] = {}
         kept_boxes: list[tuple[float, float, float, float]] = []
 
-        for slot in sl.get("slots") or []:
+        for slot in sl_slots:
             sid = str(slot["slot_id"])
             bx = tuple(float(v) for v in (slot.get("box_pt") or [0.0, 0.0, 0.0, 0.0]))
             # Auto-hide off-canvas speaker/margin scratch boxes
@@ -905,14 +1272,65 @@ def build_spec_template(
                 auto_hide_slots.append(sid)
                 continue
             kept_boxes.append(bx)
+
+            # Omit follower slots of merged_title clusters (do NOT add to hide_slots)
+            if sid in merged_follower_ids:
+                continue
+
+            if sid in fixed_cluster_member_ids:
+                slots_map[sid] = re.sub(r"\s+", " ", str(slot.get("text") or "")).strip()
+                continue
+
+            if sid in merged_cluster_by_lead:
+                cl = merged_cluster_by_lead[sid]
+                k_cnt = len(cl.get("member_slot_ids") or [])
+                comb_txt = str(cl.get("combined_text") or "").strip()
+                eff_cl_role = _resolve_effective_role(
+                    {
+                        **slot,
+                        "role_hint": cl.get("role_hint") or slot.get("role_hint") or "card_title",
+                        "text": comb_txt,
+                        "max_pt": cl.get("max_pt") or slot.get("max_pt"),
+                    },
+                    target_scene=sc_name_cur,
+                    is_toc_slide=is_toc_sl,
+                    is_closing_slide=is_closing_sl,
+                    is_cover_slide=is_cover_sl,
+                )
+                rec_max = int(cl.get("recommended_max_chars") or max(4, k_cnt * 2))
+                if eff_cl_role == "closing_title":
+                    rec_max = min(rec_max, 10)
+                    cl_label = f"封底致谢主标语-自动合并{k_cnt}字框-勿填长正文"
+                else:
+                    if eff_cl_role == "cover_title":
+                        rec_max = min(rec_max, 12)
+                    role_zh = ROLE_LABELS_ZH.get(eff_cl_role, "模块小标题")
+                    cl_label = f"{role_zh}-自动合并{k_cnt}字框"
+                slots_map[sid] = f"[{cl_label} | 1行<={rec_max}字] {comb_txt}".strip()
+                continue
+
+            eff_role = _resolve_effective_role(
+                slot,
+                target_scene=sc_name_cur,
+                is_toc_slide=is_toc_sl,
+                is_closing_slide=is_closing_sl,
+                is_cover_slide=is_cover_sl,
+            )
+            orig_clean = re.sub(r"\s+", " ", str(slot.get("text") or "")).strip()
+            if eff_role == "toc_fixed" or (
+                eff_role == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(orig_clean)
+            ):
+                slots_map[sid] = orig_clean
+                continue
+
             if sid in synced_slot_ids:
                 continue
-            slots_map[sid] = _slot_template_value(slot)
+
+            slots_map[sid] = _slot_template_value(slot, eff_role)
 
         default_hide_pics: list[int] = []
         pics_tpl: dict[str, Any] = {}
-        is_cover_or_closing = (s_no == 1) or (s_no == len(contract.get("slides") or []) and s_no >= 4)
-        sc_name_cur = str(sc_meta.get("target_scene") or "")
+        is_cover_or_closing = (s_no == 1) or (s_no == total_slides and s_no >= 4)
         for p in sl.get("replaceable_pics") or []:
             if p.get("has_svg_blip"):
                 continue
@@ -1019,7 +1437,10 @@ def build_spec_template(
     extra_forb = [
         str(b).strip()
         for b in (contract.get("detected_donor_brands") or [])
-        if str(b).strip() and not str(b).startswith("logo:") and len(str(b).strip()) >= 2
+        if str(b).strip()
+        and not str(b).startswith("logo:")
+        and len(str(b).strip()) >= 2
+        and norm_key(str(b)) not in _NEVER_DONOR_BRAND_NORMS
     ]
     return {
         "font_profile": contract.get("font_profile") or {},

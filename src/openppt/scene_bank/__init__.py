@@ -11,6 +11,15 @@ from .cool_bank import (
     search_flagship_decks,
     search_flagship_slides,
 )
+from .custom_template import (
+    inspect_custom_template,
+    plan_and_materialize_custom_template,
+)
+from .scene_validator import (
+    slide_meta_satisfies_scene,
+    swap_single_slide_in_assembled,
+    verify_contract_scene_structures,
+)
 from .scientific_bank import (
     DEFAULT_SCIENTIFIC_SCENES,
     build_or_load_scientific_bank,
@@ -40,5 +49,10 @@ __all__ = [
     "recommend_scientific_catalog",
     "search_scientific_decks",
     "search_scientific_slides",
+    "inspect_custom_template",
     "materialize_scientific_plan",
+    "plan_and_materialize_custom_template",
+    "slide_meta_satisfies_scene",
+    "swap_single_slide_in_assembled",
+    "verify_contract_scene_structures",
 ]

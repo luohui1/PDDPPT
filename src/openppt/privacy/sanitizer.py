@@ -659,8 +659,16 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 CNVPR_VENDOR_RE.search(s) or CORNER_BRAND_RE.search(s) or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
                 for s in cnvpr_texts
             )
+            is_user_injected_pic = False
+            if ln == "pic":
+                blip_chk = el.find(f".//{{{A_NS}}}blip")
+                rid_chk = blip_chk.get(f"{{{R_NS}}}embed", "") if blip_chk is not None else ""
+                m_chk = rid_to_media.get(rid_chk, "")
+                if "openppt_rw_" in m_chk or "user_emblem_" in m_chk:
+                    is_user_injected_pic = True
+
             is_repeated_corner_stamp = False
-            if ln == "pic" and x >= sw_pt * 0.80 and -8.0 <= y <= sh_pt * 0.16 and 8.0 <= w <= sw_pt * 0.14 and 8.0 <= h <= sh_pt * 0.14:
+            if ln == "pic" and not is_user_injected_pic and x >= sw_pt * 0.80 and -8.0 <= y <= sh_pt * 0.16 and 8.0 <= w <= sw_pt * 0.14 and 8.0 <= h <= sh_pt * 0.14:
                 blip_el = el.find(f".//{{{A_NS}}}blip")
                 rid_val = blip_el.get(f"{{{R_NS}}}embed", "") if blip_el is not None else ""
                 if rid_to_media.get(rid_val, "") in repeated_corner_media:
@@ -682,9 +690,9 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 drop_el = True
             elif in_corner_hdr and txt and not is_left_cover_contest and CORNER_BRAND_RE.search(txt):
                 drop_el = True
-            elif in_top_right_pic_badge and has_pic_badge_attr:
+            elif in_top_right_pic_badge and not is_user_injected_pic and has_pic_badge_attr:
                 drop_el = True
-            elif in_top_right_logo and (
+            elif in_top_right_logo and not is_user_injected_pic and (
                 has_logo_name or (txt and (CORNER_BRAND_RE.search(txt) or INSTITUTION_RE.search(txt)))
             ):
                 drop_el = True

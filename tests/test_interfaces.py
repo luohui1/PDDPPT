@@ -50,8 +50,12 @@ def test_mcp_rpc_roundtrip(tmp_path: Path) -> None:
         "openppt_build",
         "openppt_audit",
         "openppt_assemble",
+        "openppt_inspect_template",
         "openppt_rewrite",
         "openppt_recolor",
+        "openppt_swap_slide",
+        "openppt_fetch_emblem",
+        "openppt_render",
     }
 
     out_pptx = tmp_path / "mcp.pptx"

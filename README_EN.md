@@ -202,21 +202,25 @@ openppt assemble \
   --contract work/contract.json \
   --spec-template work/spec_template.json
 
-# 3. Populate spec_template.json -> rewrite_spec.json and compile in 1 pass (hard_issues == 0)
+# 3. Populate role-annotated spec_template.json -> rewrite_spec.json, compile, and run rendered visual QA
 openppt rewrite work/assembled.pptx \
   --spec work/rewrite_spec.json \
   --contract work/contract.json \
+  --render-dir work/renders/ \
   -o work/final_roadshow.pptx
 
-# 4. (Optional) Render 1920x1080 PNG slides & overview_grid.png
-openppt render work/final_roadshow.pptx -o work/renders/
+# 4. Closed-loop Visual QA: inspect work/renders/overview_grid.png; hot-swap any flawed slide in 1 second:
+openppt swap-slide work/assembled.pptx --contract work/contract.json --slide 5 --scene comparison_table --spec-template work/spec_template.json
 ```
 
-### Workflow B: Real arXiv / Local PDF Academic Paper Seminar (`scientific`)
+### Workflow B: Real arXiv / Local PDF Academic Paper Seminar & University Emblem (`scientific`)
 
 ```bash
 # 1. Extract 300-DPI cropped figures, captions & paper_digest.json from arXiv ID or local PDF
 openppt paper-figs 2501.12948 -o work/paper_figs/
+
+# (Optional) Auto-fetch an official transparent RGBA university/institute emblem when requested by user
+openppt fetch-emblem "Tsinghua University" -o work/emblem.png
 
 # 2. Browse diverse scientific templates across 6 academic color palettes
 openppt catalog \
@@ -224,7 +228,7 @@ openppt catalog \
   --mode scientific \
   --top-k 8
 
-# 3. Assemble scientific scaffold & pre-wired spec_template.json
+# 3. Assemble scientific scaffold & role-annotated spec_template.json
 openppt assemble \
   --topic "DeepSeek-R1 Paper Seminar" \
   --mode scientific \
@@ -235,11 +239,38 @@ openppt assemble \
   --contract work/paper_contract.json \
   --spec-template work/paper_spec_template.json
 
-# 4. Bind extracted paper_figs/fig_*.png & real paper metrics and rewrite in place
+# 4. Bind extracted paper_figs/fig_*.png & real paper metrics, stamp school emblem (or omit --emblem for crest-free deck)
 openppt rewrite work/paper_assembled.pptx \
   --spec work/paper_rewrite_spec.json \
   --contract work/paper_contract.json \
+  --emblem work/emblem.png \
+  --render-dir work/paper_renders/ \
   -o work/DeepSeek_R1_Seminar.pptx
+```
+
+### Workflow C: User-Provided Custom `.pptx` Template Deconstruction & Assembly (Non-Destructive)
+
+Deconstruct any enterprise or personal `.pptx` template without manual scripting — automatically quarantines vendor/copyright/icon-dump slides, merges split single-character cover calligraphy boxes, and preserves your template's native logos and master styles:
+
+```bash
+# 1. Deconstruct user's .pptx template into intro.md, template_profile.json & rendered overview_grid.png
+openppt inspect-template my_company_template.pptx -o work/tpl_profile/ --render
+
+# 2. Assemble non-destructively by slide numbers (reusing favorite layouts like 4,4 is supported!) or by --scenes
+openppt assemble \
+  --template my_company_template.pptx \
+  --topic "2026 Annual Product Strategy" \
+  --slides 1,2,4,4,7,9,12 \
+  -o work/custom_assembled.pptx \
+  --contract work/custom_contract.json \
+  --spec-template work/custom_spec_template.json
+
+# 3. Rewrite in place and render 1080p visual QA grid
+openppt rewrite work/custom_assembled.pptx \
+  --spec work/custom_rewrite_spec.json \
+  --contract work/custom_contract.json \
+  --render-dir work/custom_renders/ \
+  -o work/2026_Strategy_Final.pptx
 ```
 
 ---
