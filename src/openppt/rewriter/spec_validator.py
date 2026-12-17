@@ -378,6 +378,8 @@ def validate_and_autofix_rewrite_spec(
         "extreme_sz_clamped": 0,
         "decorative_chart_skipped": 0,
         "paired_unit_cleared": 0,
+        "char_cluster_stutter_fixed": 0,
+        "colliding_visual_card_stripped": 0,
     }
     autofix_log: list[dict[str, Any]] = []
 
@@ -729,8 +731,11 @@ def validate_and_autofix_rewrite_spec(
                             orig_sz = 0.0
                             manual_sz = 0.0
                         if orig_sz > 0.0 and manual_sz > 0.0:
-                            lo_sz = max(8.0, orig_sz * 0.68)
-                            hi_sz = min(max(96.0, orig_sz), orig_sz * 1.25)
+                            has_box_reflow = isinstance(cur_entry.get("box_pt"), (list, tuple)) or any(
+                                abs(float(cur_entry.get(k) or 0.0)) > 1.0 for k in ("dw", "dh", "dx", "dy")
+                            )
+                            lo_sz = max(8.0, orig_sz * (0.48 if has_box_reflow else 0.68))
+                            hi_sz = min(max(96.0, orig_sz), orig_sz * (1.45 if has_box_reflow else 1.25))
                             clamped_sz = round(max(lo_sz, min(hi_sz, manual_sz)), 1)
                             if abs(clamped_sz - manual_sz) > 1e-6:
                                 if autofix:
@@ -754,9 +759,21 @@ def validate_and_autofix_rewrite_spec(
                                         "message": f"Slot {sid} font size {manual_sz}pt is outside [{lo_sz:.1f}, {hi_sz:.1f}].",
                                     })
 
+            # Compute effective width expansion ratio when box_pt or dw reflows the slot
+            orig_box = slot.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+            orig_w_pt = float(orig_box[2]) if len(orig_box) >= 3 else 0.0
+            new_w_pt = orig_w_pt
+            if isinstance(raw_val, dict):
+                if isinstance(raw_val.get("box_pt"), (list, tuple)) and len(raw_val["box_pt"]) >= 3:
+                    new_w_pt = float(raw_val["box_pt"][2])
+                elif raw_val.get("dw") is not None:
+                    new_w_pt = orig_w_pt + float(raw_val["dw"])
+            w_expand_ratio = max(1.0, new_w_pt / max(24.0, orig_w_pt)) if orig_w_pt > 0.0 else 1.0
+            is_merged_hero_box = bool(slot.get("single_char")) and new_w_pt >= max(160.0, orig_w_pt * 1.6)
+
             # single_char check
             stripped = re.sub(r"\s+", "", text_val)
-            is_single_char = bool(slot.get("single_char"))
+            is_single_char = bool(slot.get("single_char")) and not is_merged_hero_box
             valid_single_char = False
             if is_single_char:
                 if stripped == "":
@@ -776,8 +793,8 @@ def validate_and_autofix_rewrite_spec(
 
             # budget_u check
             b_range = slot.get("budget_u")
-            if isinstance(b_range, (list, tuple)) and len(b_range) >= 2 and not (is_single_char and valid_single_char):
-                lo_u, hi_u = float(b_range[0]), float(b_range[1])
+            if isinstance(b_range, (list, tuple)) and len(b_range) >= 2 and not (is_single_char and valid_single_char) and not is_merged_hero_box:
+                lo_u, hi_u = float(b_range[0]), round(float(b_range[1]) * w_expand_ratio, 1)
                 val_u = cjk_units(text_val)
                 if val_u > hi_u * 1.35:
                     over_budget_135_sids.append(sid)
@@ -880,6 +897,54 @@ def validate_and_autofix_rewrite_spec(
                         "either fill all active boxes or include unused slots in hide_slots."
                     ),
                 })
+            elif len(active_ids) >= 2 and all(len(ch) == 1 for ch in chars) and len(set(chars)) == 1 and not chars[0].isdigit():
+                stutter_char = chars[0]
+                if autofix:
+                    seed_src = f"{cleaned.get('title') or ''} {c_data.get('topic') or ''}".strip()
+                    cjk_seq: list[str] = []
+                    for ch_s in seed_src:
+                        if "\u4e00" <= ch_s <= "\u9fff" and (not cjk_seq or cjk_seq[-1] != ch_s):
+                            cjk_seq.append(ch_s)
+                    if stutter_char in cjk_seq:
+                        st_pos = cjk_seq.index(stutter_char)
+                        rep_chars = cjk_seq[st_pos : st_pos + len(active_ids)]
+                    else:
+                        rep_chars = cjk_seq[: len(active_ids)]
+                    if len(rep_chars) < len(active_ids):
+                        fallback_tail = ["敬", "请", "指", "正"] if slide_scene == "closing" else ["创", "新", "领", "航", "智", "汇"]
+                        for fc in fallback_tail:
+                            if len(rep_chars) >= len(active_ids):
+                                break
+                            if fc not in rep_chars:
+                                rep_chars.append(fc)
+                    if len(rep_chars) >= len(active_ids) and len(set(rep_chars[: len(active_ids)])) >= 2:
+                        dst_slots = _ensure_slide_slots_dict()
+                        for cid_k, new_ch in zip(active_ids, rep_chars[: len(active_ids)]):
+                            if cid_k in dst_slots and isinstance(dst_slots[cid_k], dict):
+                                dst_slots[cid_k]["t"] = new_ch
+                            else:
+                                dst_slots[cid_k] = new_ch
+                            slot_resolved_texts[cid_k] = new_ch
+                        chars = list(rep_chars[: len(active_ids)])
+                        autofixes["char_cluster_stutter_fixed"] += 1
+                        autofix_log.append({
+                            "action": "char_cluster_stutter_fixed",
+                            "slide": slide_no,
+                            "cluster_id": cluster.get("cluster_id"),
+                            "before": stutter_char * len(active_ids),
+                            "after": "".join(chars),
+                        })
+                else:
+                    errors.append({
+                        "type": "char_cluster_stutter",
+                        "slide": slide_no,
+                        "cluster_id": cluster.get("cluster_id"),
+                        "value": "".join(chars),
+                        "message": (
+                            f"Slide {slide_no} char_cluster {cluster.get('cluster_id')} repeats identical character "
+                            f"{stutter_char!r} across {len(active_ids)} boxes; use a distinct multi-character phrase or hide surplus boxes."
+                        ),
+                    })
             combined = "".join(chars)
             if len(combined) >= 2:
                 other_tokens: set[str] = set()
@@ -1228,6 +1293,53 @@ def validate_and_autofix_rewrite_spec(
                 pv_chk = sl_pics[p_idx]
                 if isinstance(pv_chk, dict) and not pv_chk.get("hide"):
                     comp_chk = str(pv_chk.get("component") or "").strip()
+                    active_ov_sids = [
+                        str(ov_s)
+                        for ov_s in (pic.get("overlaps_text_slots") or [])
+                        if str(ov_s) not in hide_slots
+                    ]
+                    is_bad_card_target = bool(comp_chk) and (
+                        slide_scene in ("toc", "section_divider")
+                        or p_role in ("lighting_overlay", "decor_or_icon", "backdrop_photo")
+                        or bool(active_ov_sids)
+                    )
+                    if is_bad_card_target:
+                        if autofix:
+                            sl_pics_raw.pop(str(p_idx), None)
+                            sl_pics_raw.pop(p_idx, None)
+                            sl_pics.pop(p_idx, None)
+                            autofixes["colliding_visual_card_stripped"] += 1
+                            autofix_log.append({
+                                "action": "colliding_visual_card_stripped",
+                                "slide": slide_no,
+                                "pic_idx": p_idx,
+                                "role": p_role,
+                                "component": comp_chk,
+                                "overlaps_text_slots": active_ov_sids,
+                            })
+                            agent_guidance.append({
+                                "type": "colliding_visual_card_stripped",
+                                "slide": slide_no,
+                                "pic_idx": p_idx,
+                                "component": comp_chk,
+                                "message": (
+                                    f"第 {slide_no} 页图槽 pics.{p_idx}（角色 {p_role}）位于文字或目录装饰层后方，"
+                                    f"已自动移除冲突组件 {comp_chk} 以避免压盖标题或目录主视觉。"
+                                ),
+                            })
+                            continue
+                        errors.append({
+                            "type": "visual_card_overlaps_active_text_or_decor",
+                            "slide": slide_no,
+                            "pic_idx": p_idx,
+                            "role": p_role,
+                            "component": comp_chk,
+                            "overlaps_text_slots": active_ov_sids,
+                            "message": (
+                                f"Slide {slide_no} pic {p_idx} (role={p_role}, scene={slide_scene}) backs active text or "
+                                f"TOC/lighting chrome; cannot overwrite with visual_card {comp_chk!r}."
+                            ),
+                        })
                     bpt_chk = pic.get("box_pt")
                     if comp_chk and isinstance(bpt_chk, (list, tuple)) and len(bpt_chk) == 4:
                         pw_c, ph_c = float(bpt_chk[2]), float(bpt_chk[3])

@@ -1001,6 +1001,44 @@ def _layer7_reachability_gc(zmap: dict[str, bytes], prior_deleted: set[str]) -> 
 
 
 _FONT_PART_EXTS = (".fntdata", ".odttf", ".ttf", ".otf")
+_INCOMPRESSIBLE_EXTS = (
+    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".fntdata", ".odttf", ".ttf", ".otf",
+    ".xlsx", ".xlsm", ".mp4", ".mp3", ".wav", ".m4a",
+)
+
+# Standard Microsoft Windows / Office built-in fonts safe to strip from ppt/fonts/ while keeping custom/calligraphy fonts
+_STANDARD_STRIPPABLE_OS_EMBEDDED_FONTS: frozenset[str] = frozenset({
+    "等线",
+    "等线 light",
+    "dengxian",
+    "dengxian light",
+    "微软雅黑",
+    "微软雅黑 light",
+    "microsoft yahei",
+    "microsoft yahei light",
+    "microsoft yahei ui",
+    "宋体",
+    "新宋体",
+    "simsun",
+    "nsimsun",
+    "黑体",
+    "simhei",
+    "华文细黑",
+    "stxihei",
+    "楷体",
+    "kaiti",
+    "仿宋",
+    "fangsong",
+    "calibri",
+    "calibri light",
+    "arial",
+    "times new roman",
+    "consolas",
+    "bahnschrift",
+    "bahnschrift semibold",
+    "georgia",
+})
 
 
 def _normalize_strip_fonts_mode(strip_embedded_fonts: str | bool) -> str:
@@ -1015,27 +1053,43 @@ def _normalize_strip_fonts_mode(strip_embedded_fonts: str | bool) -> str:
 
 
 def _collect_referenced_typefaces(zmap: dict[str, bytes]) -> set[str]:
-    """Collect typeface names referenced across all remaining slide/layout/master/theme XML parts."""
+    """Collect typeface names referenced across active slides, their active layouts, charts, and diagrams."""
     used: set[str] = set()
+    active_layouts: set[str] = set()
+    for p, blob in zmap.items():
+        if p.startswith("ppt/slides/_rels/slide") and p.endswith(".xml.rels"):
+            owner = _owner_of_rels(p)
+            if owner not in zmap:
+                continue
+            try:
+                r_root = _safe_parse_xml(blob)
+                for rel in r_root:
+                    if rel.get("TargetMode") != "External" and (rel.get("Type") or "").endswith("/slideLayout"):
+                        active_layouts.add(_resolve_rel(owner, rel.get("Target", "")))
+            except Exception:
+                continue
+
     font_tags = {
         f"{{{A_NS}}}latin",
         f"{{{A_NS}}}ea",
         f"{{{A_NS}}}cs",
         f"{{{A_NS}}}sym",
         f"{{{A_NS}}}buFont",
-        f"{{{A_NS}}}font",
     }
+    has_slides = any(p.startswith("ppt/slides/slide") and p.endswith(".xml") for p in zmap)
     for part_name, blob in zmap.items():
         if not part_name.endswith(".xml"):
             continue
-        if not part_name.startswith((
-            "ppt/slides/",
-            "ppt/slideLayouts/",
-            "ppt/slideMasters/",
-            "ppt/theme/",
-            "ppt/charts/",
-            "ppt/diagrams/",
-        )):
+        if part_name.startswith("ppt/slides/"):
+            pass
+        elif part_name.startswith("ppt/slideLayouts/"):
+            if has_slides and active_layouts and part_name not in active_layouts:
+                continue
+        elif part_name.startswith(("ppt/charts/", "ppt/diagrams/", "ppt/theme/")):
+            pass
+        elif not has_slides and part_name.startswith("ppt/slideMasters/"):
+            pass
+        else:
             continue
         try:
             root = _safe_parse_xml(blob)
@@ -1150,7 +1204,12 @@ def _strip_unused_embedded_fonts(zmap: dict[str, bytes]) -> tuple[int, int]:
                     for ak, av in child.attrib.items():
                         if ak.startswith(r_prefix) and av:
                             ef_rids.add(av)
-                is_used = bool(tf) and (tf in used_typefaces or tf.lower() in used_lower)
+                tf_low = tf.lower()
+                is_used = (
+                    bool(tf)
+                    and tf_low not in _STANDARD_STRIPPABLE_OS_EMBEDDED_FONTS
+                    and (tf in used_typefaces or tf_low in used_lower)
+                )
                 if is_used:
                     kept_rids |= ef_rids
                     for rid in ef_rids:
@@ -1319,7 +1378,8 @@ def sanitize_pptx_file(
     dst.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dst), "w", compression=zipfile.ZIP_DEFLATED) as zout:
         for name in sorted(zmap):
-            zout.writestr(name, zmap[name])
+            ctype = zipfile.ZIP_STORED if name.lower().endswith(_INCOMPRESSIBLE_EXTS) else zipfile.ZIP_DEFLATED
+            zout.writestr(name, zmap[name], compress_type=ctype)
 
     return {
         "src_pptx": str(src),

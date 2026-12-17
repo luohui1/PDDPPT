@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from ..ooxml.package import A_NS, P_NS, R_NS
 
 _ROLE = re.compile(r"头像|证件照|个人照|肖像|人物照|人员照片|个人照片|成员照片|导师照片|大头照|半身照|portrait|avatar|head[ _-]?shot|profile[ _-]?(?:photo|pic)", re.I)
-_TEAM = re.compile(r"团队介绍|团队成员|成员介绍|核心团队|指导教师|指导老师|个人简介|个人介绍|导师介绍|项目成员|团队风采|团队简介|创始团队|师资团队|个人简历|个人信息|我们的团队|our team|team members", re.I)
+_TEAM = re.compile(r"团队介绍|团队成员|成员介绍|核心团队|导师介绍|团队风采|团队简介|创始团队|师资团队|我们的团队|our team|team members", re.I)
+_NON_TEAM_SLIDE_CUES = re.compile(r"参赛组别|所属高校|目录|contents|谢谢观看|感谢聆听|感谢观看|敬请指正|thank\s*you", re.I)
 _IMAGE = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tiff", ".tif", ".webp")
 _MIN_PORTRAIT_SIDE_EMU = int(58 * 12700)
 _LOCK = Lock()
@@ -70,6 +71,38 @@ def _has_face(blob: bytes, image: Image.Image) -> bool:
         return result
 
 
+def _is_plausible_portrait_raster(image: Image.Image) -> bool:
+    """Reject transparent lighting tiles, flat UI icons, and monochrome sci-fi blue orbs on team slides."""
+    import numpy as np
+
+    if min(image.size) < 48:
+        return False
+    rgba = ImageOps.exif_transpose(image).convert("RGBA")
+    rgba.thumbnail((96, 96))
+    arr = np.asarray(rgba, dtype=np.uint8)
+    alpha = arr[..., 3]
+    if float((alpha < 40).mean()) >= 0.48:
+        return False
+    vis = alpha >= 64
+    if int(vis.sum()) < 64:
+        return False
+    rgb_vis = arr[..., :3][vis]
+    q = rgb_vis.astype(np.uint16) >> 3
+    packed = (q[:, 0] << 10) | (q[:, 1] << 5) | q[:, 2]
+    if int(np.unique(packed).size) < 180:
+        return False
+    r_c = rgb_vis[:, 0].astype(np.int16)
+    g_c = rgb_vis[:, 1].astype(np.int16)
+    b_c = rgb_vis[:, 2].astype(np.int16)
+    lit = np.maximum(np.maximum(r_c, g_c), b_c) >= 36
+    if int(lit.sum()) >= 32:
+        cool_ratio = float((b_c[lit] > r_c[lit] + 18).mean())
+        warm_skin_ratio = float(((r_c[lit] > g_c[lit]) & (g_c[lit] >= b_c[lit]) & ((r_c[lit] - b_c[lit]) >= 16)).mean())
+        if cool_ratio >= 0.72 and warm_skin_ratio < 0.03:
+            return False
+    return True
+
+
 @lru_cache(maxsize=48)
 def _silhouette(fmt: str, aspect: int) -> bytes:
     # Generate a fresh, neutral avatar without source pixels or EXIF.
@@ -118,7 +151,8 @@ def replace_portraits(
     }
     engine_media -= user_media
 
-    marked: set[str] = set()
+    role_marked: set[str] = set()
+    team_slot_marked: set[str] = set()
     small_only_targets: set[str] = set()
     non_small_targets: set[str] = set()
     uses = []
@@ -136,7 +170,9 @@ def replace_portraits(
         if not targets:
             continue
         root = ET.fromstring(raw)
-        team = bool(_TEAM.search("".join(n.text or "" for n in root.iter(f"{{{A_NS}}}t"))))
+        slide_txt = "".join(n.text or "" for n in root.iter(f"{{{A_NS}}}t"))
+        is_cover_or_toc = (name == "ppt/slides/slide1.xml") or bool(_NON_TEAM_SLIDE_CUES.search(slide_txt))
+        team = (not is_cover_or_toc) and name.startswith("ppt/slides/") and bool(_TEAM.search(slide_txt))
         for shape in root.iter(f"{{{P_NS}}}pic", f"{{{P_NS}}}sp"):
             nv = shape.find(f".//{{{P_NS}}}cNvPr")
             if nv is None:
@@ -184,23 +220,28 @@ def replace_portraits(
                     small_only_targets.add(target)
                     continue
                 non_small_targets.add(target)
-                if _ROLE.search(labels) or _ROLE.search(target) or portrait_slot:
-                    marked.add(target)
+                if _ROLE.search(labels) or _ROLE.search(target):
+                    role_marked.add(target)
+                elif portrait_slot:
+                    team_slot_marked.add(target)
                 uses.append((name, root, shape, nv, target))
 
     exempt_all = engine_media | user_media
-    marked -= exempt_all
+    role_marked -= exempt_all
+    team_slot_marked -= (exempt_all | role_marked)
     engine_fingerprints = {hashlib.sha256(parts[n]).digest() for n in engine_media if n in parts}
     user_fingerprints = {hashlib.sha256(parts[n]).digest() for n in user_media if n in parts}
     exempt_fingerprints = engine_fingerprints | user_fingerprints
     if exempt_fingerprints:
-        marked = {n for n in marked if n in parts and hashlib.sha256(parts[n]).digest() not in exempt_fingerprints}
+        role_marked = {n for n in role_marked if n in parts and hashlib.sha256(parts[n]).digest() not in exempt_fingerprints}
+        team_slot_marked = {n for n in team_slot_marked if n in parts and hashlib.sha256(parts[n]).digest() not in exempt_fingerprints}
+    marked = role_marked | team_slot_marked
 
     replaced: set[str] = set()
     exempted_engine_seen: set[str] = set()
     exempted_user_seen: set[str] = set()
     missed = 0
-    fingerprints = {hashlib.sha256(parts[n]).digest() for n in marked if n in parts}
+    role_fingerprints = {hashlib.sha256(parts[n]).digest() for n in role_marked if n in parts}
     for name, blob in list(parts.items()):
         if not name.startswith("ppt/media/") or not name.lower().endswith(_IMAGE):
             continue
@@ -215,8 +256,9 @@ def replace_portraits(
             continue
         try:
             with Image.open(BytesIO(blob)) as img:
-                explicit = name in marked or (fingerprints and digest in fingerprints)
-                if not explicit and not _has_face(blob, img):
+                is_role_explicit = name in role_marked or (role_fingerprints and digest in role_fingerprints)
+                is_team_candidate = (name in team_slot_marked) and _is_plausible_portrait_raster(img)
+                if not is_role_explicit and not is_team_candidate and not _has_face(blob, img):
                     continue
                 parts[name] = _silhouette(img.format or "PNG", round(img.width * 100 / max(1, img.height)))
                 replaced.add(name)

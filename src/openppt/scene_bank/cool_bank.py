@@ -67,8 +67,8 @@ COMPATIBLE_FAMILIES: dict[str, list[str]] = {
     "black_gold": ["black_gold"],
     "crimson_red": ["crimson_red"],
     "warm_heritage": ["warm_heritage", "black_gold"],
-    "cobalt_light": ["cobalt_light"],
-    "emerald_fresh": ["emerald_fresh"],
+    "cobalt_light": ["cobalt_light", "emerald_fresh"],
+    "emerald_fresh": ["emerald_fresh", "cobalt_light"],
     "warm_consumer": ["warm_consumer", "emerald_fresh", "cobalt_light"],
 }
 
@@ -362,6 +362,18 @@ def _effective_slide_scene(slide: dict[str, Any]) -> str:
     """Resolve false-positive `team_org` classifications caused by nav-bar labels like `团队介绍`."""
     raw_sc = str(slide.get("scene") or "")
     hdr = str(slide.get("hdr") or "").strip()
+    if raw_sc == "closing":
+        if int(slide.get("n_t", 0) or 0) >= 9 and not any(
+            k in hdr.lower() for k in ("谢", "感", "指正", "聆听", "观看", "敬请", "thank", "q&a")
+        ):
+            return "general_layout"
+        return raw_sc
+    if raw_sc == "patents_awards":
+        if any(k in hdr for k in ("关于我们", "公司简介", "企业简介", "项目简介")) and not any(
+            k in hdr for k in ("专利", "软著", "论文", "奖项", "获奖", "荣誉", "著作", "知识产权", "成果", "资质", "认证")
+        ):
+            return "general_layout"
+        return raw_sc
     if raw_sc != "team_org":
         return raw_sc
     if any(k in hdr for k in _PORTRAIT_OR_TEAM_CUES):
@@ -569,24 +581,84 @@ def _normalize_scene_requirements(
     default_scenes: Sequence[str] = DEFAULT_FLAGSHIP_SCENES,
     aliases: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Normalize `scenes` and optional `scene_requirements` into per-page requirement dicts."""
+    """Normalize `scenes` and optional `scene_requirements` into per-page requirement dicts.
+
+    Partial `scene_requirements` (e.g. a single constraint on `process_workflow`) are matched by
+    scene name onto `scenes` (or `default_scenes` when `scenes` is omitted) so Cover and TOC are
+    never overwritten or swallowed.
+    """
     alias_map = aliases if aliases is not None else SCENE_ALIASES
     inferred_n, inferred_rel = _infer_topic_step_hints(topic, brief_text)
     req_list = [dict(r) for r in scene_requirements] if scene_requirements else []
 
+    def _req_scene_names(item: dict[str, Any]) -> tuple[str, str]:
+        raw = str(item.get("scene") or item.get("target_scene") or item.get("archetype") or "").strip()
+        if not raw:
+            return "", ""
+        return raw, alias_map.get(raw, raw)
+
+    named_reqs: list[tuple[str, str, dict[str, Any], list[bool]]] = []
+    unnamed_reqs: list[tuple[int, dict[str, Any]]] = []
+    for r_idx, r_item in enumerate(req_list):
+        r_orig, r_canon = _req_scene_names(r_item)
+        if r_orig:
+            named_reqs.append((r_orig, r_canon, r_item, [False]))
+        else:
+            unnamed_reqs.append((r_idx, r_item))
+
+    def _pop_matching_req(base_orig: str, base_canon: str) -> dict[str, Any] | None:
+        for r_orig, _, r_item, used_ref in named_reqs:
+            if not used_ref[0] and r_orig == base_orig:
+                used_ref[0] = True
+                return r_item
+        for _, r_canon, r_item, used_ref in named_reqs:
+            if not used_ref[0] and r_canon == base_canon:
+                used_ref[0] = True
+                return r_item
+        return None
+
     raw_items: list[dict[str, Any]] = []
     if scenes:
+        unnamed_by_idx = dict(unnamed_reqs)
         for idx, entry in enumerate(scenes):
             base: dict[str, Any] = dict(entry) if isinstance(entry, dict) else {"scene": str(entry)}
-            if idx < len(req_list):
-                merged = {**base, **req_list[idx]}
-                if not merged.get("scene"):
-                    merged["scene"] = base.get("scene") or base.get("target_scene") or "general_layout"
+            b_orig = str(base.get("scene") or base.get("target_scene") or base.get("archetype") or "general_layout").strip()
+            b_canon = alias_map.get(b_orig, b_orig)
+            matched = _pop_matching_req(b_orig, b_canon)
+            if matched is None and not named_reqs and idx in unnamed_by_idx:
+                matched = unnamed_by_idx[idx]
+            if matched is not None:
+                merged = {**base, **matched}
+                merged["scene"] = b_orig
                 raw_items.append(merged)
             else:
                 raw_items.append(base)
     elif req_list:
-        raw_items = [dict(r) for r in req_list]
+        first_orig, first_canon = _req_scene_names(req_list[0])
+        is_full_deck_reqs = bool(first_orig) and len(req_list) >= 3 and first_canon == "cover"
+        if is_full_deck_reqs:
+            raw_items = [dict(r) for r in req_list]
+        else:
+            base_list = [{"scene": sc} for sc in default_scenes]
+            for b_item in base_list:
+                b_orig = str(b_item["scene"]).strip()
+                b_canon = alias_map.get(b_orig, b_orig)
+                matched = _pop_matching_req(b_orig, b_canon)
+                if matched is not None:
+                    merged = {**b_item, **matched}
+                    merged["scene"] = b_orig
+                    raw_items.append(merged)
+                else:
+                    raw_items.append(b_item)
+            for r_orig, _, r_item, used_ref in named_reqs:
+                if not used_ref[0]:
+                    used_ref[0] = True
+                    extra = dict(r_item)
+                    extra["scene"] = r_orig
+                    if raw_items and alias_map.get(str(raw_items[-1].get("scene") or ""), str(raw_items[-1].get("scene") or "")) == "closing":
+                        raw_items.insert(len(raw_items) - 1, extra)
+                    else:
+                        raw_items.append(extra)
     else:
         raw_items = [{"scene": sc} for sc in default_scenes]
 
@@ -883,7 +955,9 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         return 0.0
     if target_scene == "market_charts":
         if sc == "market_charts" and slide.get("charts"):
-            return base + 26.0 + min(12.0, len(slide["charts"]) * 4.0)
+            n_ch = len(slide["charts"])
+            ch_bonus = 10.0 if n_ch in (1, 2) else (8.0 if n_ch == 3 else 3.0)
+            return base + 26.0 + ch_bonus
         if slide.get("charts") and sc not in ("finance_equity",):
             return base + 14.0
         if sc == "market_overview":
@@ -1240,6 +1314,10 @@ def _score_flagship_deck_candidate(
     )
     missing_charts_pen = 10.0 if (requested_charts and int(d.get("total_charts", 0)) == 0) else 0.0
 
+    requested_closing = any(str(req.get("scene") or "") == "closing" for req in specs_iter)
+    has_closing_slide = any(_effective_slide_scene(s) == "closing" for s in slides)
+    missing_closing_pen = 3.5 if (requested_closing and not has_closing_slide) else 0.0
+
     cov_pts = min(strong_cov, 7) * 6.5 + max(0, strong_cov - 7) * 2.5
     rank_score = (
         d.get("deck_cool_score", 0.0) * 0.65
@@ -1255,6 +1333,7 @@ def _score_flagship_deck_candidate(
         - cover_quality_pen
         - photo_risk_pen
         - missing_charts_pen
+        - missing_closing_pen
     )
     return round(rank_score, 1), strong_cov, dna
 
@@ -1381,14 +1460,41 @@ def plan_flagship_deck(
                     continue
                 if req_polarity is not None and d.get("polarity") != req_polarity:
                     continue
-                if not allow_heritage_in_tech and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber"):
+                if not allow_heritage_in_tech and resolved_style in (
+                    "neon_blue",
+                    "cyan_biotech",
+                    "violet_cyber",
+                    "emerald_cyber",
+                    "cobalt_light",
+                    "emerald_fresh",
+                    "warm_consumer",
+                ):
                     low_rel = (d.get("rel", "") + d.get("name", "")).lower()
-                    if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")):
+                    if any(
+                        b in low_rel
+                        for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "山水", "水墨", "红旅", "党建", "古建")
+                    ):
                         continue
             pool.append(d)
         return pool
 
     deck_pool = _collect_pool(compat_fams, target_polarity)
+    if target_polarity == "light" and len(deck_pool) < 12 and not anchor_query:
+        seen_ids = {d.get("id") for d in deck_pool}
+        light_widen_fams = (
+            ("cobalt_light", "emerald_fresh", "warm_consumer")
+            if resolved_style in ("cobalt_light", "emerald_fresh")
+            else ("warm_consumer", "emerald_fresh", "cobalt_light", "crimson_red")
+        )
+        extra_light = _collect_pool(
+            light_widen_fams,
+            "light",
+            allow_heritage_in_tech=(resolved_style == "warm_heritage"),
+        )
+        for ed in extra_light:
+            if ed.get("id") not in seen_ids:
+                deck_pool.append(ed)
+                seen_ids.add(ed.get("id"))
     if not deck_pool and not anchor_query:
         widen_fams = (
             ("warm_consumer", "emerald_fresh", "cobalt_light", "warm_heritage", "crimson_red")
@@ -1451,6 +1557,7 @@ def plan_flagship_deck(
             return 7.0
         return 0.0
 
+    eff_max_donors = max(max_donors, min(6, (len(req_specs) + 1) // 3)) if max_donors > 0 else 0
     for idx, req in enumerate(req_specs, start=1):
         orig_sc = str(req["orig_scene"])
         sc = str(req["scene"])
@@ -1496,7 +1603,11 @@ def plan_flagship_deck(
             and not (wants_chart and not best_s.get("charts"))
             and not (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
         )
-        need_donor = mode == "hybrid" and sc not in ("cover", "closing") and (not anchor_has_scene)
+        need_donor = (
+            mode == "hybrid"
+            and sc != "cover"
+            and ((sc != "closing" and not anchor_has_scene) or (sc == "closing" and best_s is None))
+        )
 
         chosen_donor = None
         if need_donor:
@@ -1510,10 +1621,14 @@ def plan_flagship_deck(
                     continue
                 if dd.get("color_family") not in compat_fams and dd.get("color_family") != anchor.get("color_family"):
                     continue
+                if resolved_style in ("cobalt_light", "emerald_fresh", "warm_consumer"):
+                    low_dd = (dd.get("rel", "") + " " + dd.get("name", "")).lower()
+                    if any(b in low_dd for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "山水", "水墨", "红旅", "党建", "古建")):
+                        continue
                 d_sz = dd.get("size_pt", [0.0, 0.0])
                 if abs(float(d_sz[0]) - anchor_size[0]) > 4.0 or abs(float(d_sz[1]) - anchor_size[1]) > 4.0:
                     continue
-                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
+                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= eff_max_donors:
                     continue
                 dd_ident = f"{dd.get('name', '')} {dd.get('rel', '')}"
                 if any(p in dd_ident for p in ("04-低碳时代", "D007")) and not any(q in topic.lower() for q in ("低碳", "碳")):
@@ -1660,10 +1775,16 @@ def plan_flagship_deck(
     anchor_domain = str(anchor_dna.get("vertical_domain") or (anchor_doms[0] if anchor_doms else "general_commercial"))
     anchor_vert_mm = compute_vertical_domain_mismatch(topic, anchor_dna)
     anchor_cov_cnt = sum(1 for item in plan_slides if item.get("source_role") == "anchor")
+    matched_donor_cnt = sum(
+        1
+        for item in plan_slides
+        if item.get("source_role") == "donor" and float(item.get("affinity") or 0.0) >= 75.0
+    )
+    eff_cov_units = anchor_cov_cnt + 0.85 * matched_donor_cnt
     fit_val = (
-        min(1.0, anchor_cov_cnt / max(1, min(len(req_specs), 7))) * 60.0
+        min(1.0, eff_cov_units / max(1, min(len(req_specs), 7))) * 60.0
         + (1.0 - anchor_vert_mm) * 20.0
-        + (10.0 if int(anchor.get("total_charts", 0)) >= 1 else 0.0)
+        + (10.0 if (int(anchor.get("total_charts", 0)) >= 1 or any(int(it.get("charts") or 0) >= 1 for it in plan_slides)) else 0.0)
         + max(0.0, 10.0 - float(anchor_dna.get("domain_photo_risk", 0.0)) * 10.0)
     )
     anchor_fit_score = round(max(0.0, min(100.0, fit_val)), 1)

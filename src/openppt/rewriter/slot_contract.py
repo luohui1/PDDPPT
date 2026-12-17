@@ -1,6 +1,8 @@
 """Extract faithful per-slide slot contracts, budgets, charts, tables, overlays, and replaceable pics."""
 from __future__ import annotations
 
+from collections import OrderedDict
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -82,8 +84,8 @@ _HERO_SHORT_NUM_TOKEN_RE = re.compile(
 _CAPTION_EXPLICIT_RE = re.compile(r"(?:数据来源|来源\s*[:：]|注\s*[:：]|source\s*[:：]|\bsource\b)", re.IGNORECASE)
 _CAPTION_SOFT_RE = re.compile(r"(?:数据|来源|注:|Source)", re.IGNORECASE)
 _PRESERVE_STYLE_HINT = (
-    "Preserve donor styling (gradient, display, or badge contrast); "
-    'pass a plain string and do NOT override "col" or "sz" unless readability fails.'
+    "Keep donor gradient/badge fill (avoid overriding 'col' unless contrast fails); "
+    "freely adjust 'dw'/'dy'/'box_pt' (within free_right_pt/free_bottom_pt) and 'sz'/'font_ea' to fit content hierarchy."
 )
 _KV_PAIR_HINT = (
     "Write concise authentic project/presenter/date metadata or hide_slots together; "
@@ -281,6 +283,7 @@ def _infer_role_hint(
     max_pt: Optional[float],
     orig_u: float,
     slide_h: float,
+    slide_w: float = 960.0,
 ) -> tuple[str, bool]:
     x, y, w, h = box
     stripped = re.sub(r"\s+", "", text)
@@ -302,11 +305,12 @@ def _infer_role_hint(
         if pt >= 14.0 and y < slide_h * 0.68:
             return ("cover_subtitle", False)
         return ("cover_meta", False)
-    if slide_idx == total_slides and total_slides >= 5:
+    if slide_idx == total_slides and total_slides >= 3:
         if pt >= 24.0:
             return ("closing_title", False)
         return ("closing_subtitle", False)
-    if y <= 105 and pt >= 17.5:
+    is_centered_or_left_hdr = (x <= slide_w * 0.46) or (abs((x + w * 0.5) - slide_w * 0.5) <= 135.0)
+    if y <= 78 and pt >= 17.5 and w >= 120 and is_centered_or_left_hdr:
         return ("slide_title", False)
     if y <= 105 and pt <= 14.0 and orig_u <= 18.0:
         return ("slide_kicker", False)
@@ -443,6 +447,43 @@ def _classify_picture_role(
     is_photographic = bool(sem["is_photographic"])
     is_high_edge_var = bool(sem["is_high_edge_variance"])
     hue_bins = int(sem["hue_bins"])
+    alpha_sharp_ratio = float(sem.get("alpha_sharp_ratio", 0.0))
+    solid_vis_ratio = float(sem.get("solid_vis_ratio", 1.0))
+    aspect_wh = w / max(1.0, h)
+    is_flat_monochrome_glow_tile = (
+        not has_svg
+        and not is_tiled
+        and not is_photographic
+        and hue_bins <= 1
+        and float(sem.get("edge_density", 0.0)) < 0.042
+        and max(w, h) <= 115.0
+    )
+    is_off_canvas_bleed_orb = (
+        not has_svg
+        and not is_tiled
+        and area < 0.45 * slide_area
+        and (x0 < -20.0 or y0 < -20.0 or x1 > sw + 20.0 or y1 > sh + 20.0)
+        and (not is_photographic or hue_bins <= 2)
+    )
+    is_monochrome_radial_orb = (
+        not has_svg
+        and not is_tiled
+        and alpha_frac >= 0.25
+        and hue_bins <= 2
+        and alpha_sharp_ratio < 0.008
+        and 0.78 <= aspect_wh <= 1.28
+    )
+    is_sharp_silhouette_cutout = (
+        not has_svg
+        and not is_tiled
+        and 0.15 <= alpha_frac <= 0.94
+        and solid_vis_ratio >= 0.38
+        and alpha_sharp_ratio >= 0.035
+        and hue_bins >= 2
+        and min(w, h) >= 60.0
+        and area >= 5400.0
+        and w < 0.85 * sw
+    )
 
     is_full_width_edge_band = (
         not has_svg
@@ -478,21 +519,10 @@ def _classify_picture_role(
             is_photographic and (is_high_edge_var or float(sem["edge_density"]) >= 0.10)
         )
         bg_kind = "domain_edge_band_bg" if is_domain_scene_bg else "decorative_edge_band"
-    elif (
-        not has_svg
-        and not is_tiled
-        and not is_monochrome_wave_band
-        and alpha_frac >= 0.15
-        and is_photographic
-        and core_opacity >= 0.16
-        and min(w, h) >= 28.0
-        and area >= 900.0
-    ):
-        p_role = "cutout_subject_photo"
-        is_donor_subject_risk = True
     elif is_monochrome_wave_band or (
         not has_svg
         and not is_tiled
+        and not is_sharp_silhouette_cutout
         and alpha_frac >= 0.45
         and (not is_photographic or core_opacity < 0.14)
         and (
@@ -502,6 +532,25 @@ def _classify_picture_role(
         )
     ):
         p_role = "lighting_overlay"
+    elif is_monochrome_radial_orb or is_flat_monochrome_glow_tile or is_off_canvas_bleed_orb:
+        p_role = "decor_or_icon"
+    elif (
+        not has_svg
+        and not is_tiled
+        and not is_monochrome_wave_band
+        and (
+            (
+                alpha_frac >= 0.15
+                and is_photographic
+                and core_opacity >= 0.16
+                and min(w, h) >= 28.0
+                and area >= 900.0
+            )
+            or is_sharp_silhouette_cutout
+        )
+    ):
+        p_role = "cutout_subject_photo"
+        is_donor_subject_risk = True
     elif not has_svg and not is_tiled and (
         (min(w, h) >= 36.0 and area >= 2200.0 and alpha_frac < 0.65)
         or (min(w, h) >= 18.0 and max(w, h) >= 52.0 and alpha_frac < 0.25)
@@ -956,8 +1005,12 @@ def _scan_layout_and_master_parts(
     return layout_nav_tabs, donor_brands
 
 
+_MEDIA_SEMANTICS_CACHE: OrderedDict[tuple[int, bytes], dict[str, Any]] = OrderedDict()
+_MEDIA_SEMANTICS_CACHE_MAX = 512
+
+
 def _analyze_media_semantics(blob: bytes) -> dict[str, Any]:
-    """Analyze raster image semantics on a fast 64x64 thumbnail using NumPy."""
+    """Analyze raster image semantics on a fast 64x64 thumbnail using NumPy (memoized by SHA-1)."""
     default: dict[str, Any] = {
         "width": 0,
         "height": 0,
@@ -967,11 +1020,18 @@ def _analyze_media_semantics(blob: bytes) -> dict[str, Any]:
         "edge_variance": 0.0,
         "block_edge_std": 0.0,
         "hue_bins": 0,
+        "solid_vis_ratio": 0.0,
+        "alpha_sharp_ratio": 0.0,
         "is_photographic": False,
         "is_high_edge_variance": False,
     }
     if not blob:
         return default
+    cache_key = (len(blob), hashlib.sha1(blob).digest())
+    cached = _MEDIA_SEMANTICS_CACHE.get(cache_key)
+    if cached is not None:
+        _MEDIA_SEMANTICS_CACHE.move_to_end(cache_key)
+        return dict(cached)
     try:
         with Image.open(io.BytesIO(blob)) as im:
             iw, ih = im.size
@@ -991,6 +1051,14 @@ def _analyze_media_semantics(blob: bytes) -> dict[str, Any]:
     core_opacity = float((alpha_u8[y0:y1, x0:x1] >= 230).mean()) if has_alpha else 1.0
 
     a01 = alpha_u8.astype(np.float32) / 255.0
+    if has_alpha:
+        vis_alpha_cnt = max(1, int((alpha_u8 >= 24).sum()))
+        solid_vis_ratio = float((alpha_u8 >= 225).sum()) / float(vis_alpha_cnt)
+        da_max = np.maximum(np.abs(a01[:-1, 1:] - a01[:-1, :-1]), np.abs(a01[1:, :-1] - a01[:-1, :-1]))
+        alpha_sharp_ratio = float((da_max >= 0.30).mean())
+    else:
+        solid_vis_ratio = 1.0
+        alpha_sharp_ratio = 0.0
     rgb_raw = arr[..., :3].astype(np.float32) / 255.0
     rgb_eff = rgb_raw * a01[..., None]
     lum = 0.2126 * rgb_eff[..., 0] + 0.7152 * rgb_eff[..., 1] + 0.0722 * rgb_eff[..., 2]
@@ -1036,7 +1104,7 @@ def _analyze_media_semantics(blob: bytes) -> dict[str, Any]:
     is_high_edge_variance = bool(
         edge_variance >= 0.002 and (hue_bins >= 2 or edge_density >= 0.065 or block_edge_std >= 0.012)
     )
-    return {
+    res = {
         "width": int(iw),
         "height": int(ih),
         "alpha_frac": round(alpha_frac, 3),
@@ -1045,9 +1113,15 @@ def _analyze_media_semantics(blob: bytes) -> dict[str, Any]:
         "edge_variance": round(edge_variance, 5),
         "block_edge_std": round(block_edge_std, 4),
         "hue_bins": hue_bins,
+        "solid_vis_ratio": round(solid_vis_ratio, 3),
+        "alpha_sharp_ratio": round(alpha_sharp_ratio, 4),
         "is_photographic": is_photographic,
         "is_high_edge_variance": is_high_edge_variance,
     }
+    _MEDIA_SEMANTICS_CACHE[cache_key] = res
+    if len(_MEDIA_SEMANTICS_CACHE) > _MEDIA_SEMANTICS_CACHE_MAX:
+        _MEDIA_SEMANTICS_CACHE.popitem(last=False)
+    return dict(res)
 
 
 def _infer_slide_communicative_role(
@@ -1309,7 +1383,7 @@ def extract_slot_contract(
                 b_lo = round(max(1.0, orig_u * 0.72), 1)
                 b_hi = round(max(1.5, orig_u * 1.06), 1)
                 role_hint, single_char = _infer_role_hint(
-                    text, box, s_idx, total_slides, info["max_pt"], orig_u, sh
+                    text, box, s_idx, total_slides, info["max_pt"], orig_u, sh, sw
                 )
                 if single_char:
                     b_lo = 1.0
@@ -1540,7 +1614,16 @@ def extract_slot_contract(
             tables,
             explicit_scene=scene_override.get(s_idx),
         )
+        mp_counts: dict[str, int] = {}
+        for pr_c in pics:
+            mp_k = str(pr_c.get("media_part") or "")
+            if mp_k and float(pr_c["box_pt"][2]) <= 125.0 and float(pr_c["box_pt"][3]) <= 125.0:
+                mp_counts[mp_k] = mp_counts.get(mp_k, 0) + 1
+
         for pic_rec in pics:
+            if mp_counts.get(str(pic_rec.get("media_part") or ""), 0) >= 3 and pic_rec.get("role") == "content_photo":
+                pic_rec["role"] = "decor_or_icon"
+                pic_rec["is_donor_subject_risk"] = False
             p_box_tuple = (
                 float(pic_rec["box_pt"][0]),
                 float(pic_rec["box_pt"][1]),
@@ -1551,20 +1634,50 @@ def extract_slot_contract(
             pic_rec["slide_communicative_role"] = slide_comm_role
             px0, py0, pw, ph = p_box_tuple
             px1, py1 = px0 + pw, py0 + ph
-            enclosed_slots = [
-                sl["slot_id"]
-                for sl in slots
-                if (
-                    px0 + 4.0 <= sl["box_pt"][0] + sl["box_pt"][2] * 0.5 <= px1 - 4.0
-                    and py0 + 4.0 <= sl["box_pt"][1] + sl["box_pt"][3] * 0.5 <= py1 - 4.0
-                )
-            ]
+            p_area_cur = max(1.0, pw * ph)
+            is_bg_role = pic_rec.get("role") == "backdrop_photo"
+            enclosed_slots: list[str] = []
+            for sl in slots:
+                sx0, sy0, sw_s, sh_s = (float(v) for v in sl["box_pt"])
+                scx, scy = sx0 + sw_s * 0.5, sy0 + sh_s * 0.5
+                center_in = (px0 + 4.0 <= scx <= px1 - 4.0) and (py0 + 4.0 <= scy <= py1 - 4.0)
+                ratio_hit = False
+                if not is_bg_role and p_area_cur < 0.55 * slide_area:
+                    ix0, iy0 = max(px0, sx0), max(py0, sy0)
+                    ix1, iy1 = min(px1, sx0 + sw_s), min(py1, sy0 + sh_s)
+                    if ix1 > ix0 and iy1 > iy0:
+                        inter = (ix1 - ix0) * (iy1 - iy0)
+                        min_a = max(1.0, min(p_area_cur, sw_s * sh_s))
+                        ratio_hit = (inter / min_a) >= 0.30
+                if center_in or ratio_hit:
+                    enclosed_slots.append(sl["slot_id"])
             if enclosed_slots:
                 pic_rec["overlaps_text_slots"] = enclosed_slots
                 pic_rec["overlap_hint"] = (
                     f"Active text slots ({', '.join(enclosed_slots)}) sit inside this picture; "
                     "prefer hide_pics or text-free artwork instead of a text-heavy diagram."
                 )
+            p_hbins = int((pic_rec.get("media_semantics") or {}).get("hue_bins", 0))
+            if slide_scene_guess in ("toc", "section_divider") and pic_rec.get("role") in ("content_photo", "cutout_subject_photo"):
+                if enclosed_slots or p_hbins <= 2:
+                    pic_rec["role"] = "decor_or_icon"
+                    pic_rec["is_donor_subject_risk"] = False
+            elif (
+                pic_rec.get("role") == "content_photo"
+                and enclosed_slots
+                and p_area_cur < 0.25 * slide_area
+                and (slide_scene_guess in ("cover", "closing") or p_hbins <= 2)
+            ):
+                pic_rec["role"] = "decor_or_icon"
+                pic_rec["is_donor_subject_risk"] = False
+            elif (
+                slide_comm_role == "patents_awards"
+                and pic_rec.get("role") == "cutout_subject_photo"
+                and abs((px0 + pw * 0.5) - sw * 0.5) <= 90.0
+                and p_area_cur >= 12000.0
+            ):
+                pic_rec["role"] = "decor_or_icon"
+                pic_rec["is_donor_subject_risk"] = False
         for ch_entry in charts:
             c_box = tuple(ch_entry["box_pt"])
             is_dec = _is_decorative_chart(ch_entry, c_box, slide_scene_guess=slide_scene_guess)
@@ -1573,6 +1686,79 @@ def extract_slot_contract(
                 ch_entry["recommended_action"] = "omit_or_hide"
 
         char_clusters = _cluster_single_char_slots(slots, s_idx)
+
+        # Separate compact top 4-char chapter pills from main slide_title, and compute spatial clearance + companion icons
+        if 1 < s_idx < total_slides and slide_comm_role != "toc":
+            top_pills = [
+                sl for sl in slots
+                if sl.get("role_hint") == "slide_title"
+                and float(sl["box_pt"][1]) <= 46.0
+                and float(sl.get("orig_u") or 0.0) <= 6.2
+                and float(sl["box_pt"][2]) <= 255.0
+                and abs((float(sl["box_pt"][0]) + float(sl["box_pt"][2]) * 0.5) - sw * 0.5) <= 135.0
+            ]
+            lower_hdrs = [
+                sl for sl in slots
+                if sl not in top_pills
+                and not sl.get("single_char")
+                and 42.0 <= float(sl["box_pt"][1]) <= 135.0
+                and float(sl["box_pt"][0]) <= sw * 0.36
+                and float(sl.get("max_pt") or 12.0) >= 18.0
+                and float(sl["box_pt"][2]) >= 140.0
+            ]
+            for tp in top_pills:
+                tp["role_hint"] = "chapter_pill"
+            if top_pills and lower_hdrs and not any(sl.get("role_hint") == "slide_title" for sl in slots):
+                best_hdr = min(lower_hdrs, key=lambda sl: (float(sl["box_pt"][1]), float(sl["box_pt"][0])))
+                best_hdr["role_hint"] = "slide_title"
+
+        obstacle_boxes: list[tuple[str, tuple[float, float, float, float]]] = [
+            (sl["slot_id"], tuple(sl["box_pt"])) for sl in slots
+        ]
+        for ci_obs, ch_obs in enumerate(charts):
+            obstacle_boxes.append((f"chart_{ci_obs}", tuple(ch_obs["box_pt"])))
+        for ti_obs, tb_obs in enumerate(tables):
+            obstacle_boxes.append((f"table_{ti_obs}", tuple(tb_obs["box_pt"])))
+        for p_obs in pics:
+            if p_obs.get("role") in ("content_photo", "cutout_subject_photo"):
+                obstacle_boxes.append((f"pic_{p_obs['pic_idx']}", tuple(p_obs["box_pt"])))
+
+        small_icons = [
+            p for p in pics
+            if p.get("role") in ("decor_or_icon", "lighting_overlay")
+            and not p.get("is_domain_scene_bg")
+            and 8.0 <= float(p["box_pt"][2]) <= 72.0
+            and 8.0 <= float(p["box_pt"][3]) <= 72.0
+            and float(p["box_pt"][2]) * float(p["box_pt"][3]) <= 3800.0
+        ]
+        for sl in slots:
+            sx, sy, sw_s, sh_s = (float(v) for v in sl["box_pt"])
+            free_r = max(0.0, (sw - 34.0) - (sx + sw_s))
+            free_b = max(0.0, (sh - 24.0) - (sy + sh_s))
+            for oid, (ox, oy, ow, oh) in obstacle_boxes:
+                if oid == sl["slot_id"]:
+                    continue
+                if ox <= sx <= ox + ow and oy <= sy and sx + sw_s <= ox + ow and sy + sh_s <= oy + oh:
+                    continue
+                v_ov = min(sy + sh_s, oy + oh) - max(sy, oy)
+                if v_ov > min(sh_s, oh) * 0.25 and ox >= sx + sw_s - 4.0:
+                    free_r = min(free_r, max(0.0, ox - (sx + sw_s) - 8.0))
+                h_ov = min(sx + sw_s, ox + ow) - max(sx, ox)
+                if h_ov > min(sw_s, ow) * 0.25 and oy >= sy + sh_s - 4.0:
+                    free_b = min(free_b, max(0.0, oy - (sy + sh_s) - 6.0))
+            sl["free_right_pt"] = round(free_r, 1)
+            sl["free_bottom_pt"] = round(free_b, 1)
+
+            comp_icons: list[int] = []
+            for ic in small_icons:
+                ix, iy, iw, ih = (float(v) for v in ic["box_pt"])
+                icx, icy = ix + iw * 0.5, iy + ih * 0.5
+                left_adj = (-12.0 <= (sx - (ix + iw)) <= 42.0) and (sy - 14.0 <= icy <= sy + sh_s + 22.0)
+                top_adj = (-10.0 <= (sy - (iy + ih)) <= 32.0) and (sx - 18.0 <= icx <= sx + sw_s + 18.0)
+                if left_adj or top_adj:
+                    comp_icons.append(int(ic["pic_idx"]))
+            if comp_icons:
+                sl["companion_pics"] = comp_icons
         kv_pairs = _detect_kv_pairs(
             slots,
             is_cover_or_closing=(
@@ -1631,7 +1817,7 @@ def extract_slot_contract(
                 and float(bx[3]) <= 48.0
                 and float(bx[2]) <= max(260.0, sw * 0.30)
                 and 1.2 <= float(slot.get("orig_u", 0.0)) <= 16.0
-                and font_pt <= 15.5
+                and font_pt <= 17.5
                 and slot.get("semantic_role") not in ("page_header", "unit_or_symbol", "caption_or_source")
             ):
                 top_bar_slides_by_nk.setdefault(nk, set()).add(s_idx)
@@ -1646,7 +1832,7 @@ def extract_slot_contract(
                 if (
                     nk in repeated_top_bar_nks
                     and -10.0 <= float(bx[1]) <= 46.0
-                    and font_pt <= 15.5
+                    and font_pt <= 17.5
                     and slot.get("semantic_role") not in ("page_header", "unit_or_symbol", "caption_or_source")
                 ):
                     slot["semantic_role"] = "nav_tab"
@@ -1664,12 +1850,17 @@ def extract_slot_contract(
                 continue
             sem_role = str(slot.get("semantic_role") or "")
             font_pt = float(slot["max_pt"]) if slot.get("max_pt") is not None else 12.0
-            if sem_role == "page_header" or (is_interior and font_pt >= 16.0):
+            if sem_role == "page_header" or (is_interior and font_pt >= 16.0 and sem_role != "nav_tab"):
                 continue
             bx = slot.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
             sx, sy, sw_s = float(bx[0]), float(bx[1]), float(bx[2])
+            is_cover_closing_meta = (
+                not is_interior
+                and font_pt <= 18.0
+                and slot.get("role_hint") not in ("cover_title", "closing_title")
+            )
             is_small_chrome = (
-                font_pt <= 13.5
+                font_pt <= 14.5
                 and (
                     sem_role in ("section_kicker", "caption_or_source")
                     or slot.get("role_hint") in ("nav_tab", "footer", "slide_kicker")
@@ -1679,7 +1870,7 @@ def extract_slot_contract(
                     or (sx + sw_s) >= sw - 40.0
                 )
             )
-            if sem_role == "nav_tab" or sid in harmonized_nav_slot_ids or is_small_chrome:
+            if sem_role == "nav_tab" or sid in harmonized_nav_slot_ids or is_small_chrome or is_cover_closing_meta:
                 label_occurrences.setdefault(nk, []).append({
                     "slide": s_idx,
                     "slot_id": sid,

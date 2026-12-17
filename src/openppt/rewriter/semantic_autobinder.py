@@ -127,30 +127,34 @@ def _bind_data_frames(contract, slide, entry):
                 entry["unplaced"].append({"field": "chart", "reason": "capacity", "detail": "当前模板页不包含图表容器"})
             else:
                 target_ci = 0
+                t_box = charts[0].get("box_pt") or [0, 0, 320, 220]
+                is_mini_chart = len(charts) >= 4 and float(t_box[2]) < 215.0 and float(t_box[3]) < 118.0
                 eff_ct = chart_obj.chart_type
                 if eff_ct == "auto":
                     for ci, target in enumerate(charts):
                         if len(target.get("series", series)) >= len(series):
                             target_ci = ci
+                            t_box = target.get("box_pt") or [0, 0, 320, 220]
+                            is_mini_chart = len(charts) >= 4 and float(t_box[2]) < 215.0 and float(t_box[3]) < 118.0
                             break
-                    else:
-                        target_ci = 0
-                    eff_ct = "cylinder_3d"
+                    eff_ct = "column_2d" if is_mini_chart else "cylinder_3d"
                 bound_chart: dict[str, Any] = {
                     "title": chart_obj.title or _strip_md(slide.get("title") or ""),
                     "categories": cats,
                     "series": series,
-                    "chart_type": eff_ct,
+                    "chart_type": "column_2d" if (is_mini_chart and eff_ct.endswith("_3d") and "chart_type" not in chart) else eff_ct,
                 }
+                if is_mini_chart:
+                    bound_chart["compact_labels"] = True
                 if chart_obj.unit:
                     bound_chart["unit"] = chart_obj.unit
                 if "peak_callout" in chart:
                     bound_chart["peak_callout"] = chart_obj.peak_callout
-                elif chart_obj.peak_callout:
+                elif chart_obj.peak_callout and not is_mini_chart:
                     bound_chart["peak_callout"] = chart_obj.peak_callout
                 if "show_pedestal" in chart:
                     bound_chart["show_pedestal"] = bool(chart["show_pedestal"])
-                elif not chart_obj.show_pedestal:
+                elif is_mini_chart or not chart_obj.show_pedestal:
                     bound_chart["show_pedestal"] = False
                 if "show_trend_arrow" in chart:
                     bound_chart["show_trend_arrow"] = chart_obj.show_trend_arrow
@@ -185,26 +189,106 @@ def _bind_data_frames(contract, slide, entry):
 
 def _reading_order(item):
     x, y = item.get("box_pt", (0, 0))[:2]
-    return round(y / 24), x
+    return round(y / 28), x
 
 
-def _unit_rows(contract):
-    """Group dedicated slots by feature, in the same order for planning and writing."""
+_DECOR_TOC_WORDS = {"contents", "content", "agenda", "outline", "catalogue", "directory"}
+
+
+def _is_decor_toc_label(slot: dict[str, Any], is_toc: bool = False) -> bool:
+    txt = (slot.get("text") or "").strip().lower()
+    if not txt:
+        return False
+    if txt in _DECOR_TOC_WORDS:
+        return is_toc or float((slot.get("box_pt") or [0])[0]) < 360.0
+    return False
+
+
+def _unit_rows(contract, *, exclude_sids: set[str] | None = None, has_metrics: bool = False):
+    """Pair `(title, body, metric)` by 2D spatial proximity, ordering columns left-to-right on horizontal spreads."""
+    excl = exclude_sids or set()
     fields = {"card_title": "title", "card_body": "body", "kpi_value": "metric"}
-    columns = {field: [] for field in fields.values()}
-    for slot in sorted(contract.get("slots", []), key=_reading_order):
+    by_field: dict[str, list[dict[str, Any]]] = {"title": [], "body": [], "metric": []}
+    is_toc = str(contract.get("slide_communicative_role") or "") == "toc"
+    for slot in contract.get("slots", []):
+        sid = slot.get("slot_id")
+        if not sid or sid in excl or slot.get("single_char") or _is_decor_toc_label(slot, is_toc):
+            continue
         field = fields.get(slot.get("role_hint", "card_body"))
-        if field and not slot.get("single_char"):
-            columns[field].append(slot["slot_id"])
-    return [{field: ids[i] for field, ids in columns.items() if i < len(ids)}
-            for i in range(max(map(len, columns.values())))]
+        if field:
+            by_field[field].append(slot)
+
+    if not any(by_field.values()):
+        return []
+
+    def _center(sl: dict[str, Any]) -> tuple[float, float]:
+        bx = sl.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+        return (float(bx[0]) + float(bx[2]) * 0.5, float(bx[1]) + float(bx[3]) * 0.5)
+
+    def _sort_spatial(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len(items) >= 3:
+            xs = sorted(float((s.get("box_pt") or [0.0])[0]) for s in items)
+            min_dx = min(xs[k + 1] - xs[k] for k in range(len(xs) - 1))
+            if min_dx >= 72.0 and (xs[-1] - xs[0]) >= 260.0:
+                return sorted(items, key=lambda s: (float((s.get("box_pt") or [0.0])[0]), float((s.get("box_pt") or [0, 0])[1])))
+        return sorted(items, key=_reading_order)
+
+    anchor_key = "title" if by_field["title"] else ("body" if by_field["body"] else "metric")
+    anchors = _sort_spatial(by_field[anchor_key])
+    rows: list[dict[str, Any]] = [{anchor_key: a["slot_id"], "_anchor": a} for a in anchors]
+
+    for other_key in ("body", "metric", "title"):
+        if other_key == anchor_key or not by_field[other_key]:
+            continue
+        pool = _sort_spatial(by_field[other_key])
+        pairs: list[tuple[float, int, int]] = []
+        for ri, r_obj in enumerate(rows):
+            ax, ay, aw, ah = (float(v) for v in (r_obj["_anchor"].get("box_pt") or [0, 0, 100, 30]))
+            acx, acy = ax + aw * 0.5, ay + ah * 0.5
+            for pi, cand in enumerate(pool):
+                bx, by, bw, bh = (float(v) for v in (cand.get("box_pt") or [0, 0, 100, 30]))
+                bcx, bcy = bx + bw * 0.5, by + bh * 0.5
+                dx = abs(bcx - acx)
+                dy = abs(bcy - acy)
+                if dx <= max(aw, bw, 165.0) * 1.15 and dy <= 230.0:
+                    order_pen = 36.0 if (other_key == "body" and bcy < acy - 14.0) else 0.0
+                    dist = (dx * dx + (dy * 0.85) ** 2) ** 0.5 + order_pen
+                    pairs.append((dist, ri, pi))
+        pairs.sort(key=lambda t: t[0])
+        used_r: set[int] = set()
+        used_p: set[int] = set()
+        for _, ri, pi in pairs:
+            if ri not in used_r and pi not in used_p:
+                rows[ri][other_key] = pool[pi]["slot_id"]
+                used_r.add(ri)
+                used_p.add(pi)
+        for pi, cand in enumerate(pool):
+            if pi not in used_p:
+                rows.append({other_key: cand["slot_id"], "_anchor": cand})
+
+    # When caller supplies KPI metrics and template has dedicated metric pedestals + separate summary headers, prioritize metric rows
+    if has_metrics and any("metric" in r for r in rows) and any("metric" not in r for r in rows):
+        rows.sort(key=lambda r: (0 if "metric" in r else 1))
+
+    return [{k: v for k, v in r.items() if k != "_anchor"} for r in rows]
 
 
-def _unit_destinations(row):
-    # A number can share the feature's text, but a KPI badge cannot hold a paragraph.
-    return {"title": row.get("title", row.get("body")),
-            "body": row.get("body", row.get("title")),
-            "metric": row.get("metric", row.get("body", row.get("title")))}
+def _unit_destinations(row, slot_by_id: dict[str, dict[str, Any]] | None = None, *, strict_badge_guard: bool = False):
+    # A number can share a roomy text box; only guard narrow pedestal badges (<7.5u, <140pt) on multi-unit pages from 30+ char paragraphs.
+    t_id = row.get("title", row.get("body"))
+    b_id = row.get("body")
+    if b_id is None and t_id is not None and strict_badge_guard and slot_by_id is not None and t_id in slot_by_id:
+        tsl = slot_by_id[t_id]
+        b_hi = float((tsl.get("budget_u") or [2.0, 10.0])[1])
+        max_w = float((tsl.get("box_pt") or [0, 0, 100, 30])[2]) + float(tsl.get("free_right_pt") or 0.0)
+        if b_hi >= 7.5 or max_w >= 210.0:
+            b_id = t_id
+    elif b_id is None:
+        b_id = t_id
+    m_id = row.get("metric")
+    if m_id is None:
+        m_id = row.get("body", row.get("title"))
+    return {"title": t_id, "body": b_id, "metric": m_id}
 
 
 def _content_photos(contract):
@@ -212,28 +296,142 @@ def _content_photos(contract):
                    if p.get("role") == "content_photo" and not p.get("has_svg_blip")), key=_reading_order)
 
 
+def _apply_elastic_slot_reflow(
+    contract: dict[str, Any],
+    slots: dict[str, Any],
+    hidden: list[str],
+    entry: dict[str, Any],
+) -> None:
+    """Widen cramped text boxes into open right whitespace, rebalance sparse cards, and prune orphan icons."""
+    slot_by_id = {s["slot_id"]: s for s in contract.get("slots", []) if s.get("slot_id")}
+    has_spatial = any("free_right_pt" in s for s in slot_by_id.values())
+    if not has_spatial:
+        return
+
+    hidden_set = set(hidden)
+    active_icons: set[int] = set()
+    for sid in slots:
+        sl = slot_by_id.get(sid)
+        if sl:
+            active_icons.update(int(x) for x in (sl.get("companion_pics") or []))
+    for sid in hidden_set:
+        sl = slot_by_id.get(sid)
+        if sl:
+            for p_idx in sl.get("companion_pics") or []:
+                if int(p_idx) not in active_icons:
+                    hp = entry.setdefault("hide_pics", [])
+                    if int(p_idx) not in hp:
+                        hp.append(int(p_idx))
+
+    n_hidden_cards = sum(
+        1 for sid in hidden_set
+        if slot_by_id.get(sid, {}).get("role_hint") in ("card_title", "card_body", "kpi_value")
+    )
+    sparse_card_mode = n_hidden_cards >= 4
+
+    for sid, cur_val in list(slots.items()):
+        sl = slot_by_id.get(sid)
+        if not sl or sl.get("single_char") or isinstance(cur_val, dict):
+            continue
+        txt = str(cur_val or "")
+        if not txt.strip():
+            continue
+        b_lo, b_hi = (float(x) for x in (sl.get("budget_u") or [2.0, 12.0]))
+        bx = sl.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
+        cur_w, cur_h = float(bx[2]), float(bx[3])
+        free_r = float(sl.get("free_right_pt") or 0.0)
+        free_b = float(sl.get("free_bottom_pt") or 0.0)
+        pt = float(sl.get("max_pt") or 14.0)
+        val_u = cjk_units(txt)
+
+        dw = 0.0
+        role_cur = sl.get("role_hint")
+        is_ctr_hdr_role = role_cur in ("slide_title", "chapter_pill", "cover_title", "cover_subtitle", "closing_title", "closing_subtitle")
+        is_kpi_pedestal = role_cur == "kpi_value" and cur_w <= 92.0
+        is_sym_center = (is_ctr_hdr_role and abs((float(bx[0]) + cur_w * 0.5) - 480.0) <= 95.0) or is_kpi_pedestal
+        min_free = min(free_r, max(0.0, float(bx[0]) - 24.0)) if is_sym_center else free_r
+        eff_room = (min_free * 2.0) if is_sym_center else free_r
+        kpi_tight = is_kpi_pedestal and cur_w < (val_u * pt * 1.25 + 28.0)
+        if (val_u > b_hi * 1.04 or kpi_tight) and eff_room >= 16.0:
+            needed_w = val_u * max(13.0, min(32.0, pt * (1.25 if kpi_tight else 0.96))) + (28.0 if kpi_tight else 20.0)
+            if needed_w > cur_w + 6.0:
+                dw = round(min(eff_room, needed_w - cur_w), 1)
+
+        opts: dict[str, Any] = {}
+        if dw >= 6.0:
+            opts["dw"] = dw
+            if is_sym_center:
+                opts["dx"] = round(-dw * 0.5, 1)
+                opts["algn"] = "ctr"
+        if (
+            sparse_card_mode
+            and sl.get("role_hint") in ("card_title", "card_body")
+            and free_b >= 95.0
+            and cur_w >= 110.0
+        ):
+            opts["dy"] = round(min(24.0, free_b * 0.18), 1)
+            opts["dh"] = round(min(44.0, free_b * 0.35), 1)
+            if dw < 6.0 and free_r >= 36.0:
+                opts["dw"] = round(min(free_r * 0.65, 120.0), 1)
+            if 10.5 <= pt <= 15.0:
+                opts["sz"] = round(min(15.5, pt + 1.5), 1)
+                opts["line_pct"] = 132
+
+        if opts:
+            slots[sid] = {"t": txt, **opts}
+        elif txt != cur_val:
+            slots[sid] = txt
+
+
 def _bind_units(contract, slide, units, entry, photo_pack):
     slots = entry["slots"]
     hidden = entry["hide_slots"]
     unplaced = entry["unplaced"]
-    rows = _unit_rows(contract)
+    slot_by_id = {s["slot_id"]: s for s in contract.get("slots", []) if s.get("slot_id")}
+    has_spatial = any("free_right_pt" in s for s in slot_by_id.values())
+    is_toc = slide.get("archetype") == "toc" or str(contract.get("slide_communicative_role") or "") == "toc"
+    has_metrics = any(bool(u.get("metric")) for u in units)
+    rows = _unit_rows(contract, exclude_sids=set(slots) | set(hidden), has_metrics=has_metrics)
+
+    strict_pedestal_guard = has_spatial and not is_toc and len(units) >= 3
     for i, unit in enumerate(units):
-        targets = _unit_destinations(rows[i] if i < len(rows) else {})
+        row = rows[i] if i < len(rows) else {}
+        targets = _unit_destinations(row, slot_by_id if has_spatial else None, strict_badge_guard=strict_pedestal_guard)
         for field, sid in targets.items():
             value = unit[field]
             if not value:
                 continue
+            if is_toc and field == "body" and sid in slots and len(units) >= 5:
+                tsl = slot_by_id.get(sid) or {}
+                max_toc_w = float((tsl.get("box_pt") or [0, 0, 100, 28])[2]) + float(tsl.get("free_right_pt") or 0.0)
+                if max_toc_w < 240.0:
+                    continue
             if sid is None:
-                unplaced.append({"unit": i, "field": field, "reason": "capacity"})
+                if not has_spatial:
+                    unplaced.append({"unit": i, "field": field, "reason": "capacity"})
             elif sid in slots:
-                slots[sid] += ("：" if field == "body" else "  ") + value
+                slots[sid] += ("  |  " if is_toc else ("：" if field == "body" else "  ")) + value
             else:
                 slots[sid] = value
+
+    # Populate remaining large summary headings (e.g. left/right group headers above pedestals) concisely instead of leaving empty holes
+    unused_rows = [r for r in rows[len(units):] if "title" in r and r["title"] not in slots]
+    if has_spatial and unused_rows and units and len(unused_rows) <= 2 and all("metric" not in r for r in unused_rows):
+        for ui, r_rem in enumerate(unused_rows):
+            sid_rem = r_rem["title"]
+            sl_rem = slot_by_id.get(sid_rem) or {}
+            b_hi_rem = float((sl_rem.get("budget_u") or [2.0, 8.0])[1])
+            src_u = units[min(len(units) - 1, ui * max(1, len(units) // len(unused_rows)))]
+            cand_txt = src_u.get("title") or slide.get("subtitle") or ""
+            if cand_txt and b_hi_rem >= 4.5:
+                slots[sid_rem] = _truncate_to_budget(cand_txt, b_hi_rem * 1.1)
+
     if not units and rows and "body" in rows[0]:
         summary = _strip_md(slide.get("subtitle") or slide.get("takeaway"))
         if summary:
             slots[rows[0]["body"]] = summary
-    hidden.extend(sid for row in rows for sid in row.values() if sid not in slots)
+    hidden.extend(sid for row in rows for sid in row.values() if sid not in slots and sid not in hidden)
+    _apply_elastic_slot_reflow(contract, slots, hidden, entry)
 
     photos = _content_photos(contract)
     sources = [u["screenshot"] for u in units]
@@ -260,7 +458,7 @@ def _bind_units(contract, slide, units, entry, photo_pack):
 
 def _slide_text_pools(slide_spec: dict[str, Any], brief: dict[str, Any], slide_idx: int, total_slides: int) -> dict[str, Any]:
     title = _strip_md(slide_spec.get("title") or brief.get("topic") or "核心汇报")
-    kicker = _strip_md(slide_spec.get("kicker") or f"SECTION {slide_idx:02d}")
+    kicker = _strip_md(slide_spec.get("kicker") or "")
     subtitle = _strip_md(slide_spec.get("subtitle") or slide_spec.get("takeaway") or "")
     chapters = [_strip_md(c) for c in brief.get("chapters", []) if _strip_md(c)]
 
@@ -286,24 +484,50 @@ def _slide_text_pools(slide_spec: dict[str, Any], brief: dict[str, Any], slide_i
 
 
 def _cover_content(slots, pools, brief):
-    """Use each supplied cover field once, even on templates with several title boxes."""
+    """Use each supplied cover field once, prioritizing hero font size & top y for the main title."""
     cover = [s for s in slots if s.get("role_hint", "").startswith("cover_") and not s.get("single_char")]
     if not cover:
         return {}
-    def take(roles):
+
+    def _is_logo_emblem(s):
+        txt_s = (s.get("text") or "").strip()
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in txt_s)
+        bx_s = s.get("box_pt") or [0.0, 0.0, 200.0, 60.0]
+        is_centered_hero = has_cjk and abs((float(bx_s[0]) + float(bx_s[2]) * 0.5) - 480.0) <= 130.0
+        if is_centered_hero:
+            return False
+        return float(s.get("max_pt") or 12.0) >= 48.0 and float(s.get("orig_u") or 10.0) <= 2.2
+
+    def take(roles, *, prefer_hero: bool = False):
         for role in roles:
-            candidates = [s for s in cover if s["role_hint"] == role]
+            candidates = [s for s in cover if s["role_hint"] == role and (prefer_hero or not _is_logo_emblem(s))]
+            if not candidates and prefer_hero:
+                candidates = [s for s in cover if s["role_hint"] == role]
             if candidates:
-                choice = max(candidates, key=lambda s: s["box_pt"][2] * s["box_pt"][3])
+                if prefer_hero:
+                    choice = max(
+                        candidates,
+                        key=lambda s: (
+                            0 if _is_logo_emblem(s) else 1,
+                            round(float(s.get("max_pt") or 24.0), 1),
+                            -float(s["box_pt"][1]),
+                            s["box_pt"][2] * s["box_pt"][3],
+                        ),
+                    )
+                else:
+                    choice = max(candidates, key=lambda s: s["box_pt"][2] * s["box_pt"][3])
                 cover.remove(choice)
                 return choice["slot_id"]
 
-    title_id = take(("cover_title", "cover_subtitle", "cover_meta"))
-    content = {title_id: pools["title"]}
+    title_id = take(("cover_title", "cover_subtitle", "cover_meta"), prefer_hero=True)
+    content = {title_id: pools["title"]} if title_id else {}
     subtitle = pools["subtitle"] or _strip_md(brief.get("subtitle"))
     if subtitle and subtitle != pools["title"] and cover:
-        content[take(("cover_subtitle", "cover_title", "cover_meta"))] = subtitle
-    for slot, value in zip(cover, pools["meta_items"]):
+        sub_id = take(("cover_subtitle", "cover_title", "cover_meta"), prefer_hero=False)
+        if sub_id:
+            content[sub_id] = subtitle
+    meta_targets = [s for s in cover if float(s.get("max_pt") or 14.0) < 26.0]
+    for slot, value in zip(meta_targets, pools["meta_items"]):
         content[slot["slot_id"]] = value
     return content
 
@@ -334,22 +558,127 @@ def _build_slide_rewrite_entries(
     num_idx = 1
     title_assigned = False
 
+    is_cover_slide = slide_spec.get("archetype") == "cover" or s_num == 1
+    is_toc_slide = slide_spec.get("archetype") == "toc" or str(sl_contract.get("slide_communicative_role") or "") == "toc"
+    is_closing_slide = slide_spec.get("archetype") == "closing" or (s_num == total_slides and total_slides >= 3)
+    closing_cjk = [ch for ch in (pools["title"] or "") if "\u4e00" <= ch <= "\u9fff"]
+    if len(closing_cjk) < 4:
+        closing_cjk = ["感", "谢", "指", "正"]
+    closing_char_i = 0
+
     slots_out: dict[str, Any] = {}
+    hero_cluster_handled: set[str] = set()
+    hero_title_placed_in_cluster = False
+
+    # Dynamic Cover Hero Reflow: merge or populate multi-box hero calligraphy clusters instead of deleting the spotlight title
+    if is_cover_slide and pools["title"]:
+        slot_lookup = {s["slot_id"]: s for s in sorted_slots}
+        for cl in sl_contract.get("char_clusters") or []:
+            c_ids = [str(cid) for cid in (cl.get("slot_ids") or []) if str(cid) in slot_lookup]
+            c_slots = [slot_lookup[cid] for cid in c_ids]
+            if len(c_slots) >= 2 and max(float(s.get("max_pt") or 0.0) for s in c_slots) >= 44.0 and min(float(s["box_pt"][1]) for s in c_slots) <= 210.0:
+                clean_hero = re.sub(r"\s+", "", pools["title"])
+                if len(clean_hero) == len(c_slots):
+                    for c_sl, ch_val in zip(c_slots, clean_hero):
+                        slots_out[c_sl["slot_id"]] = ch_val
+                        hero_cluster_handled.add(c_sl["slot_id"])
+                    hero_title_placed_in_cluster = True
+                elif 2 <= len(clean_hero) <= 10:
+                    min_x = min(float(s["box_pt"][0]) for s in c_slots)
+                    max_r = max(float(s["box_pt"][0]) + float(s["box_pt"][2]) for s in c_slots)
+                    min_y = min(float(s["box_pt"][1]) for s in c_slots)
+                    max_h = max(float(s["box_pt"][3]) for s in c_slots)
+                    max_orig_pt = max(float(s.get("max_pt") or 72.0) for s in c_slots)
+                    cx = 480.0 if abs(((min_x + max_r) * 0.5) - 480.0) <= 120.0 else ((min_x + max_r) * 0.5)
+                    t_sz = round(max(48.0, min(max_orig_pt, 94.0 - 4.8 * len(clean_hero))), 1)
+                    t_w = round(min(880.0, max(max_r - min_x + 72.0, cjk_units(pools["title"]) * t_sz * 1.24 + 54.0)), 1)
+                    t_x = round(max(40.0, min(920.0 - t_w, cx - t_w * 0.5)), 1)
+                    t_h = round(max(max_h, t_sz * 1.32), 1)
+                    slots_out[c_slots[0]["slot_id"]] = {
+                        "t": pools["title"],
+                        "box_pt": [t_x, round(min_y, 1), t_w, t_h],
+                        "sz": t_sz,
+                        "algn": "ctr",
+                    }
+                    hero_cluster_handled.add(c_slots[0]["slot_id"])
+                    for extra_sl in c_slots[1:]:
+                        hidden.append(extra_sl["slot_id"])
+                        hero_cluster_handled.add(extra_sl["slot_id"])
+                    hero_title_placed_in_cluster = True
+                break
+
+    if hero_title_placed_in_cluster:
+        rem_pools = dict(pools)
+        rem_pools["title"] = pools["subtitle"] or _strip_md(brief.get("subtitle")) or pools["kicker"]
+        rem_pools["subtitle"] = pools["kicker"] if (pools["kicker"] and pools["kicker"] != rem_pools["title"]) else ""
+        cover = _cover_content(sorted_slots, rem_pools, brief)
+    else:
+        cover = _cover_content(sorted_slots, pools, brief)
+
+    # Pre-order horizontal single-char clusters (closing calligraphy & horizontal step digits) strictly left-to-right by x
+    digit_sc = [
+        sl for sl in sorted_slots
+        if sl.get("single_char") and re.fullmatch(r"\d{1,2}", (sl.get("text") or "").strip())
+    ]
+    if len(digit_sc) >= 3:
+        d_xs = sorted(float(s["box_pt"][0]) for s in digit_sc)
+        if min(d_xs[k + 1] - d_xs[k] for k in range(len(d_xs) - 1)) >= 65.0:
+            digit_sc_sorted = sorted(digit_sc, key=lambda s: float(s["box_pt"][0]))
+            digit_rank = {s["slot_id"]: idx + 1 for idx, s in enumerate(digit_sc_sorted)}
+        else:
+            digit_rank = {}
+    else:
+        digit_rank = {}
+
+    closing_sc_map: dict[str, str | None] = {}
+    if is_closing_slide:
+        cjk_sc = sorted(
+            [
+                sl for sl in sorted_slots
+                if sl.get("single_char")
+                and not re.fullmatch(r"\d{1,2}", (sl.get("text") or "").strip())
+                and not (len((sl.get("text") or "").strip()) == 1 and (sl.get("text") or "").strip().isalpha() and ord((sl.get("text") or "").strip()[0]) < 128)
+            ],
+            key=lambda s: float(s["box_pt"][0]),
+        )
+        for ci_pos, c_sl in enumerate(cjk_sc):
+            closing_sc_map[c_sl["slot_id"]] = closing_cjk[ci_pos] if ci_pos < len(closing_cjk) else None
+
+    has_dedicated_slide_title = any(sl.get("role_hint") == "slide_title" for sl in sorted_slots)
+    primary_cover_hero_sid = next(iter(cover), None) if is_cover_slide and cover else None
+
     for sl in sorted_slots:
         sid = sl["slot_id"]
+        if sid in hero_cluster_handled:
+            continue
         role = sl.get("role_hint", "card_body")
         b_lo, b_hi = sl.get("budget_u", [2.0, 12.0])
         orig_text = (sl.get("text") or "").strip()
 
+        if _is_decor_toc_label(sl, is_toc_slide):
+            slots_out[sid] = orig_text or "CONTENTS"
+            continue
+
         if sl.get("single_char"):
             if re.fullmatch(r"\d{1,2}", orig_text):
-                if num_idx > len(units) and (units or slide_spec.get("archetype") == "toc"):
+                eff_num = digit_rank.get(sid, num_idx)
+                if eff_num > len(units) and (units or is_toc_slide):
                     hidden.append(sid)
                 else:
-                    slots_out[sid] = f"{num_idx:02d}" if len(orig_text) == 2 else str(num_idx)
+                    slots_out[sid] = f"{eff_num:02d}" if len(orig_text) == 2 else str(eff_num)
                 num_idx += 1
+            elif is_toc_slide and orig_text in ("目", "录"):
+                slots_out[sid] = orig_text
             elif len(orig_text) == 1 and orig_text.isalpha() and ord(orig_text[0]) < 128:
                 slots_out[sid] = orig_text
+            elif sid in closing_sc_map:
+                ch_mapped = closing_sc_map[sid]
+                if ch_mapped is not None:
+                    slots_out[sid] = ch_mapped
+                else:
+                    hidden.append(sid)
+            elif is_cover_slide:
+                hidden.append(sid)
             else:
                 if num_idx <= len(units) and units[num_idx - 1]["title"]:
                     slots_out[sid] = units[num_idx - 1]["title"][0]
@@ -360,21 +689,84 @@ def _build_slide_rewrite_entries(
 
         if role in ("cover_title", "cover_subtitle", "cover_meta"):
             if sid in cover:
-                slots_out[sid] = cover[sid]
+                c_val = cover[sid]
+                sl_pt = float(sl.get("max_pt") or 16.0)
+                bx_cov = sl.get("box_pt") or [160.0, 80.0, 640.0, 110.0]
+                if sid == primary_cover_hero_sid and sl_pt >= 72.0 and float(sl.get("orig_u") or 4.0) <= 2.6 and cjk_units(c_val) > 2.4:
+                    t_sz_cov = round(max(56.0, min(sl_pt, 110.0 - 6.8 * cjk_units(c_val))), 1)
+                    t_w_cov = round(min(840.0, max(float(bx_cov[2]), cjk_units(c_val) * t_sz_cov * 1.25 + 48.0)), 1)
+                    cx_cov = float(bx_cov[0]) + float(bx_cov[2]) * 0.5
+                    t_x_cov = round(max(48.0, min(912.0 - t_w_cov, cx_cov - t_w_cov * 0.5)), 1)
+                    slots_out[sid] = {
+                        "t": c_val,
+                        "box_pt": [t_x_cov, round(float(bx_cov[1]), 1), t_w_cov, round(float(bx_cov[3]), 1)],
+                        "sz": t_sz_cov,
+                        "algn": "ctr",
+                    }
+                elif sid != primary_cover_hero_sid and sl_pt >= 44.0:
+                    slots_out[sid] = {"t": c_val, "sz": 28.0}
+                else:
+                    slots_out[sid] = c_val
             else:
                 hidden.append(sid)
         elif role == "closing_title":
             slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 12.0))
         elif role == "closing_subtitle":
             slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
+        elif role == "chapter_pill":
+            if has_dedicated_slide_title:
+                ch_idx = min(max(0, len(pools["chapters"]) - 1), max(0, (s_num - 2) * max(1, len(pools["chapters"])) // max(1, total_slides - 2)))
+                pill_txt = pools["chapters"][ch_idx] if pools["chapters"] else (pools["kicker"] or orig_text or pools["title"])
+                slots_out[sid] = _truncate_to_budget(pill_txt, max(b_hi, 4.5))
+            else:
+                # Top centered HUD banner is the sole header on this slide: widen & tune sz so title stays single-line
+                bx_p = sl.get("box_pt") or [380.0, 28.0, 200.0, 38.0]
+                short_hdr = _truncate_to_budget(pools["title"], 10.5)
+                if cjk_units(short_hdr) <= b_hi * 1.08:
+                    slots_out[sid] = short_hdr
+                else:
+                    new_w = min(420.0, max(float(bx_p[2]), cjk_units(short_hdr) * 23.0 + 36.0))
+                    cx_p = float(bx_p[0]) + float(bx_p[2]) * 0.5
+                    slots_out[sid] = {
+                        "t": short_hdr,
+                        "box_pt": [round(cx_p - new_w * 0.5, 1), round(float(bx_p[1]), 1), round(new_w, 1), round(float(bx_p[3]), 1)],
+                        "sz": 22.0,
+                        "algn": "ctr",
+                    }
+                title_assigned = True
         elif role == "slide_title":
             if not title_assigned:
-                slots_out[sid] = _truncate_to_budget(pools["title"], max(b_hi * 1.1, 12.0))
+                free_r_t = float(sl.get("free_right_pt") or 0.0)
+                bx_t = sl.get("box_pt") or [40.0, 36.0, 360.0, 38.0]
+                is_ctr_hdr = abs((float(bx_t[0]) + float(bx_t[2]) * 0.5) - 480.0) <= 95.0
+                sym_room = min(free_r_t, max(0.0, float(bx_t[0]) - 36.0)) * 2.0 if is_ctr_hdr else free_r_t
+                eff_title_cap = 11.5 if (is_ctr_hdr and float(bx_t[2]) <= 240.0) else max(b_hi * (1.0 + min(1.2, sym_room / max(80.0, float(bx_t[2])))), 14.0)
+                t_clean = _truncate_to_budget(pools["title"], eff_title_cap)
+                if cjk_units(t_clean) > b_hi * 1.06 and sym_room >= 24.0:
+                    need_dw = min(sym_room, (cjk_units(t_clean) - b_hi) * max(18.0, float(sl.get("max_pt") or 22.0) * 0.90) + 24.0)
+                    dw_v = round(max(12.0, need_dw), 1)
+                    if is_ctr_hdr:
+                        slots_out[sid] = {
+                            "t": t_clean,
+                            "dx": round(-dw_v * 0.5, 1),
+                            "dw": dw_v,
+                            "sz": min(22.0, float(sl.get("max_pt") or 24.0)),
+                            "algn": "ctr",
+                        }
+                    else:
+                        slots_out[sid] = {"t": t_clean, "dw": dw_v}
+                else:
+                    slots_out[sid] = t_clean
                 title_assigned = True
-            else:
+            elif pools["kicker"]:
                 slots_out[sid] = _truncate_to_budget(pools["kicker"], max(b_hi, 10.0))
+            else:
+                hidden.append(sid)
         elif role == "slide_kicker":
-            slots_out[sid] = _truncate_to_budget(pools["kicker"], max(b_hi, 8.0))
+            if pools["kicker"]:
+                slots_out[sid] = _truncate_to_budget(pools["kicker"], max(b_hi, 8.0))
+            else:
+                hidden.append(sid)
         elif role == "footer":
             slots_out[sid] = _truncate_to_budget(footer_txt, max(b_hi, 12.0)) if s_num > 1 else ""
         elif role == "nav_tab":
@@ -484,19 +876,35 @@ def compile_brief_via_templates(
         raw_slides.append(slide)
     chapters = [_strip_md(c) for c in brief.get("chapters", []) if _strip_md(c)]
 
-    scenes = [_ARCHETYPE_TO_SCENE.get(str(s.get("archetype", "")), "pain_points") for s in raw_slides]
+    scenes: list[str] = []
+    scene_reqs: list[dict[str, Any]] = []
+    for s in raw_slides:
+        arch = str(s.get("archetype", ""))
+        sc = "comparison_table" if s.get("table") and arch not in ("cover", "toc", "closing") else _ARCHETYPE_TO_SCENE.get(arch, "pain_points")
+        scenes.append(sc)
+        req: dict[str, Any] = {"scene": sc}
+        n_u = len(s.get("units") or [])
+        if arch in ("process", "process_flow", "process_workflow") and n_u >= 3:
+            req["min_items"] = n_u
+            req["relation"] = "sequential_flow"
+        elif n_u >= 3 and sc not in ("cover", "toc", "closing"):
+            req["min_items"] = n_u
+        if sc not in ("cover", "toc", "closing"):
+            req["needs_chart"] = bool(s.get("chart"))
+        scene_reqs.append(req)
     if not scenes:
         scenes = ["cover", "toc", "pain_points", "tech_architecture", "closing"]
         raw_slides = [{"title": topic, "archetype": scene} for scene in scenes]
+        scene_reqs = [{"scene": sc} for sc in scenes]
 
     resolved_cache = Path(cache_dir) if cache_dir else None
     with tempfile.TemporaryDirectory(prefix="openppt_tpl_") as tmp_d:
         tmp_root = Path(tmp_d)
         if eff_mode == "flagship_3d":
-            plan = plan_flagship_deck(topic, style=eff_style, scenes=scenes, cache_dir=resolved_cache)
+            plan = plan_flagship_deck(topic, style=eff_style, scenes=scenes, scene_requirements=scene_reqs, cache_dir=resolved_cache)
             recipe = materialize_flagship_plan(plan, cache_dir=resolved_cache)
         else:
-            plan = plan_scientific_deck(topic, palette=eff_style, scenes=scenes, cache_dir=resolved_cache)
+            plan = plan_scientific_deck(topic, palette=eff_style, scenes=scenes, scene_requirements=scene_reqs, cache_dir=resolved_cache)
             recipe = materialize_scientific_plan(plan, cache_dir=resolved_cache)
 
         assembled_p = tmp_root / "assembled.pptx"

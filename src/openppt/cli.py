@@ -305,13 +305,16 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 
     out_p = Path(args.output)
     recipe["out_pptx"] = str(out_p)
+    has_donor_slides = any(item.get("source_role") == "donor" for item in recipe.get("sequence", []))
+    if has_donor_slides:
+        recipe["align_donor_hues"] = False
     comp_stats = compose_pure_ooxml(recipe, out_p)
 
     h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=args.mode)
     harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
 
     hue_stats = None
-    if any(item.get("source_role") == "donor" for item in recipe.get("sequence", [])):
+    if has_donor_slides:
         hue_stats = align_donor_slides_to_anchor_hue(
             out_p,
             out_p,
@@ -332,7 +335,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         not preserve_native
         and resolved_style in ALL_RECOLOR_PRESETS
         and from_band is not None
-        and (args.mode != "scientific" or anchor_fam != resolved_style)
+        and anchor_fam != resolved_style
     ):
         tmp_recol = out_p.with_name(f"{out_p.stem}.recol_tmp{out_p.suffix}")
         try:

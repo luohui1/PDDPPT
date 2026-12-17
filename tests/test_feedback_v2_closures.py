@@ -461,3 +461,233 @@ def test_split_unit_font_runs_paired_unit_dedup_chart_rebuild_and_contact_sheet(
     p2.write_bytes(_png_bytes((248, 250, 252, 255), (640, 360)))
     ov = Path(build_contact_sheet([p1, p2], tmp_path / "overview_grid.png", cols=2, thumb_width=320))
     assert ov.is_file() and ov.stat().st_size > 1000
+
+
+def test_partial_scene_requirements_preserve_cover_and_toc() -> None:
+    from openppt.scene_bank.cool_bank import DEFAULT_FLAGSHIP_SCENES, _normalize_scene_requirements
+
+    # Omitting --scenes while passing a single constraint must overlay onto default_scenes, keeping cover & toc
+    reqs_no_scenes = _normalize_scene_requirements(
+        None,
+        [{"scene": "process_workflow", "min_items": 4, "relation": "sequential_flow"}],
+    )
+    assert len(reqs_no_scenes) == len(DEFAULT_FLAGSHIP_SCENES)
+    assert reqs_no_scenes[0]["scene"] == "cover"
+    assert reqs_no_scenes[1]["scene"] == "toc"
+    assert reqs_no_scenes[-1]["scene"] == "closing"
+    wf = next(r for r in reqs_no_scenes if r["scene"] == "process_workflow")
+    assert wf["min_items"] == 4 and wf["relation"] == "sequential_flow"
+
+    # Passing --scenes plus a partial constraint must match by scene name instead of overwriting index 0 (cover)
+    reqs_with_scenes = _normalize_scene_requirements(
+        ["cover", "toc", "process_workflow", "closing"],
+        [{"scene": "process_workflow", "min_items": 4}],
+    )
+    assert [r["scene"] for r in reqs_with_scenes] == ["cover", "toc", "process_workflow", "closing"]
+    assert reqs_with_scenes[0].get("min_items") is None
+    assert reqs_with_scenes[2]["min_items"] == 4
+
+
+def test_layout_stage_backdrop_inherited_by_harmonizer_and_white_outlier_blocks_audit(tmp_path: Path) -> None:
+    from openppt.assembler.ooxml_splicer import compose_pure_ooxml
+    from openppt.assembler.shell_harmonizer import auto_build_harmonize_spec, harmonize_assembled_shell
+
+    # Anchor has <a:schemeClr val="bg1"/> (white) on slide XML, while dark stage shape lives on slideLayout1.xml,
+    # plus a blank slideLayout2.xml that donor slides get re-parented onto.
+    anchor_bytes = _build_master_dark_deck_bytes(extra_red_slide=False)
+    az = zipfile.ZipFile(io.BytesIO(anchor_bytes))
+    amap = {n: az.read(n) for n in az.namelist()}
+
+    # Make master bg white (bg1 -> lt1 = FFFFFF), put full-bleed dark shape on slideLayout1, add blank slideLayout2
+    amap["ppt/slideMasters/slideMaster1.xml"] = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <p:sldMaster xmlns:p="{P_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}">
+      <p:cSld>
+        <p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
+        <p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree>
+      </p:cSld>
+      <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+      <p:sldLayoutIdLst>
+        <p:sldLayoutId id="2147483649" r:id="rId1"/>
+        <p:sldLayoutId id="2147483650" r:id="rId3"/>
+      </p:sldLayoutIdLst>
+    </p:sldMaster>""".encode("utf-8")
+    amap["ppt/slideMasters/_rels/slideMaster1.xml.rels"] = _rels_bytes([
+        ("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout", "../slideLayouts/slideLayout1.xml"),
+        ("rId2", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "../theme/theme1.xml"),
+        ("rId3", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout", "../slideLayouts/slideLayout2.xml"),
+    ])
+    amap["ppt/slideLayouts/slideLayout1.xml"] = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <p:sldLayout xmlns:p="{P_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}">
+      <p:cSld>
+        <p:spTree>
+          <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="2" name="DarkStage"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr>
+              <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm>
+              <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+              <a:solidFill><a:srgbClr val="132252"/></a:solidFill>
+            </p:spPr>
+          </p:sp>
+        </p:spTree>
+      </p:cSld>
+    </p:sldLayout>""".encode("utf-8")
+    amap["ppt/slideLayouts/slideLayout2.xml"] = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <p:sldLayout xmlns:p="{P_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}" type="blank">
+      <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+    </p:sldLayout>""".encode("utf-8")
+    amap["ppt/slideLayouts/_rels/slideLayout2.xml.rels"] = _rels_bytes([
+        ("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster", "../slideMasters/slideMaster1.xml"),
+    ])
+    ct_r = ET.fromstring(amap["[Content_Types].xml"])
+    ET.SubElement(
+        ct_r,
+        f"{{{CT_NS}}}Override",
+        PartName="/ppt/slideLayouts/slideLayout2.xml",
+        ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+    )
+    amap["[Content_Types].xml"] = ET.tostring(ct_r, xml_declaration=True, encoding="UTF-8", standalone="yes")
+    for s_k in ("ppt/slides/slide1.xml", "ppt/slides/slide2.xml"):
+        sr = ET.fromstring(amap[s_k])
+        cs = sr.find(f"{{{P_NS}}}cSld")
+        cs.insert(0, ET.fromstring(f'<p:bg xmlns:p="{P_NS}" xmlns:a="{A_NS}"><p:bgPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></p:bgPr></p:bg>'))
+        amap[s_k] = ET.tostring(sr, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    anchor_p = tmp_path / "anchor_layout_stage.pptx"
+    with zipfile.ZipFile(anchor_p, "w") as zf:
+        for k, v in amap.items():
+            zf.writestr(k, v)
+
+    donor_p = tmp_path / "donor_master_dark.pptx"
+    donor_p.write_bytes(_build_master_dark_deck_bytes(extra_red_slide=False))
+
+    out_p = tmp_path / "spliced_harmonized.pptx"
+    seq = [
+        {"src": str(anchor_p), "slide": 1, "source_role": "anchor", "target_scene": "cover"},
+        {"src": str(anchor_p), "slide": 2, "source_role": "anchor", "target_scene": "pain_points"},
+        {"src": str(donor_p), "slide": 2, "source_role": "donor", "target_scene": "comparison_table"},
+        {"src": str(anchor_p), "slide": 1, "source_role": "anchor", "target_scene": "closing"},
+    ]
+    compose_pure_ooxml({"anchor_pptx": str(anchor_p), "out_pptx": str(out_p), "sequence": seq, "align_donor_hues": False}, out_p)
+    h_spec = auto_build_harmonize_spec(out_p, seq, mode="flagship_3d")
+    harmonize_assembled_shell(out_p, out_p, h_spec)
+
+    pkg = Package(out_p.read_bytes())
+    pal = resolve_deck_audit_palette(pkg)
+    _, rep = audit_and_repair_package(pkg, pal, auto_repair=False)
+    s3_bg = rep["craft_metrics"]["slides"][2]["stage_bg"]
+    assert s3_bg.upper() == "132252", f"Expected donor slide 3 to inherit dark layout stage #132252, got #{s3_bg}"
+    assert rep["palette_consistency_issues"] == []
+
+    # Conversely, an unharmonized pure white body slide inside a 4-slide dark deck MUST block hard_issues
+    s3_root = pkg.xml("ppt/slides/slide3.xml")
+    for el in list(s3_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")):
+        if el.tag.endswith("}sp") and el.find(f".//{{{P_NS}}}cNvPr") is not None and el.find(f".//{{{P_NS}}}cNvPr").get("name") == "DarkStage":
+            el.getparent().remove(el)
+    bg_node = s3_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg")
+    bg_node.getparent().replace(
+        bg_node,
+        ET.fromstring(f'<p:bg xmlns:p="{P_NS}" xmlns:a="{A_NS}"><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg>'),
+    )
+    pkg_white = Package(pkg.write({"ppt/slides/slide3.xml": ET.tostring(s3_root, xml_declaration=True, encoding="UTF-8", standalone="yes")}))
+    _, rep_w = audit_and_repair_package(pkg_white, pal, auto_repair=False)
+    assert any(it["kind"] == "white_page_or_polarity_outlier" and it["slide"] == 3 for it in rep_w["palette_consistency_issues"])
+    assert rep_w["hard_issues"] >= 1
+
+
+def test_colliding_visual_cards_char_cluster_stutter_and_os_font_slimming() -> None:
+    # 1. TOC / text-backing visual_card collision stripped + char_cluster stutter autofixed
+    contract = {
+        "topic": "智能仓储机器人集群调度",
+        "slide_scenes": [
+            {"slide": 1, "target_scene": "cover"},
+            {"slide": 2, "target_scene": "toc"},
+            {"slide": 3, "target_scene": "closing"},
+        ],
+        "slides": [
+            {
+                "slide": 1,
+                "slots": [{"slot_id": "s01_t00", "budget_u": [2, 12], "text": "智星"}],
+                "replaceable_pics": [
+                    {"pic_idx": 0, "role": "lighting_overlay", "box_pt": [330, 20, 72, 65], "overlaps_text_slots": ["s01_t00"], "has_svg_blip": False}
+                ],
+            },
+            {
+                "slide": 2,
+                "slots": [{"slot_id": "s02_t00", "budget_u": [2, 8], "text": "目录"}],
+                "replaceable_pics": [
+                    {"pic_idx": 0, "role": "decor_or_icon", "box_pt": [49, 82, 375, 375], "overlaps_text_slots": ["s02_t00"], "has_svg_blip": False}
+                ],
+            },
+            {
+                "slide": 3,
+                "slots": [
+                    {"slot_id": "s03_t00", "single_char": True, "budget_u": [1, 1], "text": "智"},
+                    {"slot_id": "s03_t01", "single_char": True, "budget_u": [1, 1], "text": "星"},
+                    {"slot_id": "s03_t02", "single_char": True, "budget_u": [1, 1], "text": "鸿"},
+                    {"slot_id": "s03_t03", "single_char": True, "budget_u": [1, 1], "text": "运"},
+                ],
+                "char_clusters": [{"cluster_id": "s03_c01", "slot_ids": ["s03_t00", "s03_t01", "s03_t02", "s03_t03"]}],
+                "replaceable_pics": [],
+            },
+        ],
+    }
+    bad_spec = {
+        "title": "智能仓储机器人集群调度",
+        "slides": {
+            "1": {
+                "slots": {"s01_t00": "智能仓储调度"},
+                "pics": {"0": {"component": "metric_spotlight", "props": {"title": "效率", "center_value": "98%"}}},
+            },
+            "2": {
+                "slots": {"s02_t00": "目录导航"},
+                "pics": {"0": {"component": "workflow_loop", "props": {"title": "流程", "stages": [{"title": "A"}, {"title": "B"}]}}},
+            },
+            "3": {
+                "slots": {"s03_t00": "智", "s03_t01": "智", "s03_t02": "智", "s03_t03": "智"},
+            },
+        },
+    }
+    cleaned, rep = validate_and_autofix_rewrite_spec(contract, bad_spec, autofix=True)
+    assert rep["valid"] is True, rep["errors"]
+    assert cleaned["slides"]["1"]["pics"] == {}
+    assert cleaned["slides"]["2"]["pics"] == {}
+    s3_chars = [cleaned["slides"]["3"]["slots"][k] for k in ("s03_t00", "s03_t01", "s03_t02", "s03_t03")]
+    assert s3_chars == ["智", "能", "仓", "储"]
+    assert rep["autofixes"]["colliding_visual_card_stripped"] == 2
+    assert rep["autofixes"]["char_cluster_stutter_fixed"] == 1
+
+    # 2. Standard Windows OS embedded fonts (等线, 微软雅黑, 华文细黑) stripped while active calligraphy (演示镇魂行楷) kept
+    base = zipfile.ZipFile(io.BytesIO(_build_master_dark_deck_bytes()))
+    zmap = {n: base.read(n) for n in base.namelist()}
+    s1_r = ET.fromstring(zmap["ppt/slides/slide1.xml"])
+    for rpr in s1_r.findall(f".//{{{A_NS}}}rPr"):
+        ET.SubElement(rpr, f"{{{A_NS}}}ea", typeface="演示镇魂行楷")
+        ET.SubElement(rpr, f"{{{A_NS}}}latin", typeface="等线")
+    zmap["ppt/slides/slide1.xml"] = ET.tostring(s1_r, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    pres_r = ET.fromstring(zmap["ppt/presentation.xml"])
+    ef_lst = ET.SubElement(pres_r, f"{{{P_NS}}}embeddedFontLst")
+    for idx_f, fname in enumerate(("等线", "微软雅黑", "华文细黑", "演示镇魂行楷"), start=1):
+        ef = ET.SubElement(ef_lst, f"{{{P_NS}}}embeddedFont")
+        ET.SubElement(ef, f"{{{P_NS}}}font", typeface=fname)
+        ET.SubElement(ef, f"{{{P_NS}}}regular", **{f"{{{R_NS}}}id": f"rIdF{idx_f}"})
+        zmap[f"ppt/fonts/font{idx_f}.fntdata"] = b"F" * 512
+    zmap["ppt/presentation.xml"] = ET.tostring(pres_r, xml_declaration=True, encoding="UTF-8", standalone="yes")
+    prels = ET.fromstring(zmap["ppt/_rels/presentation.xml.rels"])
+    for idx_f in range(1, 5):
+        ET.SubElement(
+            prels,
+            f"{{{REL_NS}}}Relationship",
+            Id=f"rIdF{idx_f}",
+            Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font",
+            Target=f"fonts/font{idx_f}.fntdata",
+        )
+    zmap["ppt/_rels/presentation.xml.rels"] = ET.tostring(prels, xml_declaration=True, encoding="UTF-8", standalone="yes")
+
+    san_stats = sanitize_pptx_zmap(zmap, strip_embedded_fonts="unused")
+    assert san_stats["embedded_fonts_removed"] == 3
+    assert "ppt/fonts/font4.fntdata" in zmap
+    assert "ppt/fonts/font1.fntdata" not in zmap
+    assert "ppt/fonts/font2.fntdata" not in zmap
+    assert "ppt/fonts/font3.fntdata" not in zmap

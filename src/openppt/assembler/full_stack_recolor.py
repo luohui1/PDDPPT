@@ -1702,6 +1702,7 @@ def align_donor_slides_to_anchor_hue(
             })
 
     aligned_info: list[dict[str, Any]] = []
+    recolored_parts: set[str] = set()
     if donor_targets:
         preset = {
             "target_hue": anchor_hue,
@@ -1713,7 +1714,6 @@ def align_donor_slides_to_anchor_hue(
         }
         donor_xml_band = "all_chromatic_keep_gold" if (is_cool_anchor_without_warm or any(t[1] >= min_hue_diff_deg for t in donor_targets.values())) else "all_cool"
         aligned_set = set(donor_targets.keys())
-        recolored_parts: set[str] = set()
 
         for s_idx in sorted(aligned_set):
             d_hue_val, diff, d_warm_share, reason, off_centers = donor_targets[s_idx]
@@ -1793,21 +1793,32 @@ def align_donor_slides_to_anchor_hue(
                     zmap[c_part] = new_c
                 recolored_parts.add(c_part)
 
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".openppt_align_", suffix=".pptx", dir=str(out_p.parent))
-    os.close(fd)
-    tmp_p = Path(tmp_name)
-    try:
-        with zipfile.ZipFile(str(tmp_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
-            for item, orig_data in zip_items:
-                if item.is_dir():
-                    zout.writestr(item, orig_data)
-                else:
-                    zout.writestr(item, zmap.get(item.filename, orig_data))
-        os.replace(str(tmp_p), str(out_p))
-    finally:
-        if tmp_p.exists():
-            tmp_p.unlink(missing_ok=True)
+    if not recolored_parts:
+        if src_p.resolve() != out_p.resolve():
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(src_p), str(out_p))
+    else:
+        _stored_exts = (
+            ".png", ".jpg", ".jpeg", ".webp", ".gif",
+            ".fntdata", ".odttf", ".ttf", ".otf",
+            ".xlsx", ".xlsm", ".mp4", ".mp3",
+        )
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".openppt_align_", suffix=".pptx", dir=str(out_p.parent))
+        os.close(fd)
+        tmp_p = Path(tmp_name)
+        try:
+            with zipfile.ZipFile(str(tmp_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                for item, orig_data in zip_items:
+                    if item.is_dir():
+                        zout.writestr(item, orig_data)
+                    else:
+                        ctype = zipfile.ZIP_STORED if item.filename.lower().endswith(_stored_exts) else zipfile.ZIP_DEFLATED
+                        zout.writestr(item.filename, zmap.get(item.filename, orig_data), compress_type=ctype)
+            os.replace(str(tmp_p), str(out_p))
+        finally:
+            if tmp_p.exists():
+                tmp_p.unlink(missing_ok=True)
 
     recolored_slides = [int(item["slide"]) for item in aligned_info]
     return {

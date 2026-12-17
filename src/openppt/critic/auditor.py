@@ -1,7 +1,9 @@
 """Post-build OOXML, typography, leak, image-aware contrast, and craft-density critic with surgical repair."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import deepcopy
+import hashlib
 import io
 import math
 from pathlib import Path
@@ -10,6 +12,7 @@ import statistics
 from typing import Any, Sequence
 
 from lxml import etree as ET
+import numpy as np
 from PIL import Image
 
 from ..ooxml.motif_reflow import read_box_emu
@@ -72,30 +75,50 @@ FORBIDDEN_LEAKS = (
 )
 
 
-def _sample_image_pixel_hex(blob: bytes, norm_x: float = 0.5, norm_y: float = 0.5) -> tuple[str, float] | None:
+_PIXEL_THUMB_CACHE: OrderedDict[tuple[int, bytes], np.ndarray | None] = OrderedDict()
+_PIXEL_THUMB_CACHE_MAX = 256
+
+
+def _get_cached_rgba_thumb(blob: bytes) -> np.ndarray | None:
+    if not blob:
+        return None
+    key = (len(blob), hashlib.sha1(blob).digest())
+    if key in _PIXEL_THUMB_CACHE:
+        _PIXEL_THUMB_CACHE.move_to_end(key)
+        return _PIXEL_THUMB_CACHE[key]
+    arr: np.ndarray | None = None
     try:
         with Image.open(io.BytesIO(blob)) as im:
             rgba = im.convert("RGBA")
             w, h = rgba.size
-            if w <= 0 or h <= 0:
-                return None
-            px = max(0, min(w - 1, round(norm_x * (w - 1))))
-            py = max(0, min(h - 1, round(norm_y * (h - 1))))
-            # Average 3x3 small patch around sample point to suppress single-pixel noise
-            rs, gs, bs, als, cnt = 0, 0, 0, 0, 0
-            for dx in (-2, 0, 2):
-                for dy in (-2, 0, 2):
-                    sx = max(0, min(w - 1, px + dx))
-                    sy = max(0, min(h - 1, py + dy))
-                    r, g, b, a = rgba.getpixel((sx, sy))
-                    rs += r
-                    gs += g
-                    bs += b
-                    als += a
-                    cnt += 1
-            return f"{round(rs/cnt):02X}{round(gs/cnt):02X}{round(bs/cnt):02X}", (als / (cnt * 255.0))
+            if w > 0 and h > 0:
+                if w > 160 or h > 160:
+                    rgba = rgba.resize((min(w, 160), min(h, 160)), Image.Resampling.BILINEAR)
+                arr = np.asarray(rgba, dtype=np.uint8)
     except Exception:
+        arr = None
+    _PIXEL_THUMB_CACHE[key] = arr
+    if len(_PIXEL_THUMB_CACHE) > _PIXEL_THUMB_CACHE_MAX:
+        _PIXEL_THUMB_CACHE.popitem(last=False)
+    return arr
+
+
+def _sample_image_pixel_hex(blob: bytes, norm_x: float = 0.5, norm_y: float = 0.5) -> tuple[str, float] | None:
+    arr = _get_cached_rgba_thumb(blob)
+    if arr is None:
         return None
+    h, w = arr.shape[:2]
+    if w <= 0 or h <= 0:
+        return None
+    px = max(0, min(w - 1, round(norm_x * (w - 1))))
+    py = max(0, min(h - 1, round(norm_y * (h - 1))))
+    x0, x1 = max(0, px - 1), min(w, px + 2)
+    y0, y1 = max(0, py - 1), min(h, py + 2)
+    patch = arr[y0:y1, x0:x1]
+    if patch.size == 0:
+        return None
+    means = patch.mean(axis=(0, 1))
+    return f"{round(float(means[0])):02X}{round(float(means[1])):02X}{round(float(means[2])):02X}", float(means[3]) / 255.0
 
 
 def _resolve_slide_size_pt(pkg: Package) -> tuple[float, float]:
@@ -1968,7 +1991,7 @@ def _detect_palette_consistency_issues(slide_styles: list[dict]) -> list[dict]:
         dark_body = sum(1 for s in body if s["stage_lum"] < 0.22)
         light_body = sum(1 for s in body if s["stage_lum"] > 0.72)
 
-        if (dark_body / len(body)) >= 0.75 or (dark_all / n_slides) >= 0.75:
+        if (dark_body / len(body)) >= 0.62 or (dark_all / n_slides) >= 0.65:
             for s in body:
                 if s["stage_lum"] > 0.72:
                     issues.append({
@@ -1978,7 +2001,7 @@ def _detect_palette_consistency_issues(slide_styles: list[dict]) -> list[dict]:
                         "stage_lum": round(s["stage_lum"], 3),
                         "expected_polarity": "dark",
                     })
-        elif (light_body / len(body)) >= 0.75:
+        elif (light_body / len(body)) >= 0.62:
             for s in body:
                 if s["stage_lum"] < 0.18:
                     issues.append({
@@ -2179,6 +2202,7 @@ def audit_and_repair_package(
     palette: Palette | None = None,
     *,
     auto_repair: bool = True,
+    auto_repair_overflow: bool = True,
     rendered_png_dir: str | Path | None = None,
     extra_forbidden: Sequence[str] | None = None,
     chart_editability_degraded: Sequence[dict] | None = None,
@@ -2491,10 +2515,12 @@ def audit_and_repair_package(
                         "text_preview": txt[:40],
                     })
 
-                box = read_box_emu(sp_node)
-                if box is not None and box[2] >= 0.4 * EMU and box[3] >= 0.22 * EMU:
-                    bw_in, bh_in = box[2] / EMU, box[3] / EMU
+                box_pt_w = entry.get("box_pt")
+                if box_pt_w is not None and box_pt_w[2] >= 28.8 and box_pt_w[3] >= 15.8:
+                    bw_in, bh_in = float(box_pt_w[2]) / 72.0, float(box_pt_w[3]) / 72.0
                     body_pr = tx.find("a:bodyPr", NS)
+                    is_nowrap = body_pr is not None and body_pr.get("wrap") == "none"
+                    has_sp_autofit = body_pr is not None and body_pr.find("a:spAutoFit", NS) is not None
                     l_ins = int(body_pr.get("lIns", "68580")) / EMU if (body_pr is not None and (body_pr.get("lIns") or "").lstrip("-").isdigit()) else 0.08
                     r_ins = int(body_pr.get("rIns", "68580")) / EMU if (body_pr is not None and (body_pr.get("rIns") or "").lstrip("-").isdigit()) else 0.08
                     t_ins = int(body_pr.get("tIns", "45720")) / EMU if (body_pr is not None and (body_pr.get("tIns") or "").lstrip("-").isdigit()) else 0.05
@@ -2503,35 +2529,41 @@ def audit_and_repair_package(
                     ih = max(0.12, bh_in - t_ins - b_ins)
 
                     rprs = tx.findall(".//a:r/a:rPr", NS)
-                    if rprs:
+                    if rprs and not is_nowrap and not has_sp_autofit:
                         max_sz = max(
                             (int(r.get("sz", "1200")) / 100.0 for r in rprs if (r.get("sz") or "").isdigit()),
                             default=12.0,
                         )
-                        ea = rprs[0].find("a:ea", NS)
-                        fam = (ea.get("typeface") if ea is not None else None) or "Microsoft YaHei"
-                        is_b = rprs[0].get("b") == "1"
-                        eff_lead = 1.08 if ("\n" not in txt and len(txt.strip()) <= 2 and max_sz >= 48.0) else 1.24
-                        m = measure_text(txt, fam, max_sz, iw, ih, bold=is_b, margin_in=0.0, leading=eff_lead)
-                        if not m["fits"] and auto_repair and max_sz > 9.5:
-                            cur = max_sz
-                            while cur > 9.5:
-                                cur = round(cur - 0.5, 2)
-                                m2 = measure_text(txt, fam, cur, iw, ih, bold=is_b, margin_in=0.0, leading=1.24)
-                                if m2["fits"] or cur <= 9.5:
-                                    for rr in rprs:
-                                        rr.set("sz", str(round(cur * 100)))
-                                    overflow_repairs += 1
-                                    modified = True
-                                    m = m2
-                                    break
-                        if not m["fits"] and m["overflow_height_in"] > 0.14:
-                            overflow_issues.append({
-                                "slide": s_idx,
-                                "element": elem_label,
-                                "overflow_in": m["overflow_height_in"],
-                                "text_preview": txt[:30],
-                            })
+                        clean_compact = re.sub(r"\s+", "", txt)
+                        is_hero_short = "\n" not in txt and len(clean_compact) <= 4 and max_sz >= 26.0
+                        if not is_hero_short:
+                            ea = rprs[0].find("a:ea", NS)
+                            fam = (ea.get("typeface") if ea is not None else None) or "Microsoft YaHei"
+                            is_b = rprs[0].get("b") == "1"
+                            eff_lead = 1.12 if ("\n" not in txt and max_sz >= 24.0) else 1.24
+                            m = measure_text(txt, fam, max_sz, iw, ih, bold=is_b, margin_in=0.0, leading=eff_lead)
+                            min_floor = 9.5
+                            if not m["fits"] and auto_repair and auto_repair_overflow and max_sz > min_floor:
+                                cur = max_sz
+                                while cur > min_floor:
+                                    cur = round(cur - 0.5, 2)
+                                    m2 = measure_text(txt, fam, cur, iw, ih, bold=is_b, margin_in=0.0, leading=eff_lead)
+                                    if m2["fits"] or cur <= min_floor:
+                                        ratio_sz = cur / max(1.0, max_sz)
+                                        for rr in rprs:
+                                            r_orig = int(rr.get("sz")) / 100.0 if (rr.get("sz") or "").isdigit() else max_sz
+                                            rr.set("sz", str(round(max(8.5, r_orig * ratio_sz) * 100)))
+                                        overflow_repairs += 1
+                                        modified = True
+                                        m = m2
+                                        break
+                            if not m["fits"] and m["overflow_height_in"] > 0.18:
+                                overflow_issues.append({
+                                    "slide": s_idx,
+                                    "element": elem_label,
+                                    "overflow_in": m["overflow_height_in"],
+                                    "text_preview": txt[:30],
+                                })
 
             # Table cell contrast check & safe repair
             tbl_rep, tbl_mod = _audit_and_repair_tables(
@@ -2642,9 +2674,19 @@ def audit_and_repair_package(
         if t.text and ("\u00b7" in t.text or "\u30fb" in t.text)
     )
     palette_consistency_issues = _detect_palette_consistency_issues(slide_styles)
+    polarity_outliers = sum(
+        1 for item in palette_consistency_issues if item.get("kind") == "white_page_or_polarity_outlier"
+    )
     avg_shapes = round(sum(s["vector_shapes"] for s in slide_reports) / max(1, len(slide_reports)), 1)
     media_parts = len([p for p in pkg.parts if p.startswith("ppt/media/")])
-    hard_issues = len(val_errors) + len(leaks_found) + len(contrast_issues) + len(overflow_issues) + middle_dots_left
+    hard_issues = (
+        len(val_errors)
+        + len(leaks_found)
+        + len(contrast_issues)
+        + len(overflow_issues)
+        + middle_dots_left
+        + polarity_outliers
+    )
 
     has_review_flags = bool(
         needs_review_issues

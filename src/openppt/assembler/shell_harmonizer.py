@@ -252,13 +252,14 @@ def _clone_element_across_slides(
     return cloned, cur_id
 
 
-def auto_detect_anchor_shell(
-    anchor_slide: Any,
+def _detect_sp_tree_backdrops(
+    sp_tree: ET._Element,
     sw_pt: float = 960.0,
     sh_pt: float = 540.0,
+    *,
+    skip_placeholders: bool = False,
 ) -> Tuple[list[ET._Element], Optional[ET._Element]]:
     """Detect bottom-layer full-canvas backdrop elements and top HUD/navigation header group."""
-    sp_tree = anchor_slide.shapes._spTree
     backdrop_els: list[ET._Element] = []
     top_chrome_el: Optional[ET._Element] = None
     slide_area = sw_pt * sh_pt
@@ -267,6 +268,8 @@ def auto_detect_anchor_shell(
     for ch in sp_tree:
         tag = ch.tag.split("}")[-1]
         if tag in ("nvGrpSpPr", "grpSpPr"):
+            continue
+        if skip_placeholders and _shape_is_placeholder(ch):
             continue
         bx = _shape_box_pt(ch)
         tx = "".join(t.text or "" for t in ch.findall(".//" + qn("a:t"))).strip()
@@ -279,12 +282,84 @@ def auto_detect_anchor_shell(
             top_chrome_el = ch
             started_fg = True
             continue
-        if not started_fg and not tx and (w * h) >= slide_area * 0.35:
+        if not started_fg and not tx and (
+            (w * h) >= slide_area * 0.74
+            or (y <= 48.0 and w >= sw_pt * 0.82 and h >= sh_pt * 0.74)
+        ):
             backdrop_els.append(ch)
             continue
         started_fg = True
 
     return backdrop_els, top_chrome_el
+
+
+def auto_detect_anchor_shell(
+    anchor_slide: Any,
+    sw_pt: float = 960.0,
+    sh_pt: float = 540.0,
+) -> Tuple[list[ET._Element], Optional[ET._Element]]:
+    """Detect bottom-layer full-canvas backdrop elements and top HUD/navigation header group."""
+    return _detect_sp_tree_backdrops(anchor_slide.shapes._spTree, sw_pt, sh_pt, skip_placeholders=False)
+
+
+def _extract_inherited_anchor_backdrops(
+    ref_slide: Any,
+    sw_pt: float = 960.0,
+    sh_pt: float = 540.0,
+) -> list[Tuple[ET._Element, Any]]:
+    """Collect `(backdrop_element, owner_part)` from `ref_slide`, falling back to `slide_layout` / `slide_master`."""
+    direct_bd, _ = auto_detect_anchor_shell(ref_slide, sw_pt, sh_pt)
+    if direct_bd:
+        return [(el, ref_slide.part) for el in direct_bd]
+
+    inherited: list[Tuple[ET._Element, Any]] = []
+    lay = getattr(ref_slide, "slide_layout", None)
+    mst = getattr(lay, "slide_master", None) if lay is not None else None
+    show_master = (
+        ref_slide._element.get("showMasterSp") not in ("0", "false")
+        and (lay is None or lay._element.get("showMasterSp") not in ("0", "false"))
+    )
+    if show_master and mst is not None:
+        mst_tree = mst._element.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+        if mst_tree is not None:
+            m_bd, _ = _detect_sp_tree_backdrops(mst_tree, sw_pt, sh_pt, skip_placeholders=True)
+            inherited.extend((el, mst.part) for el in m_bd)
+    if lay is not None:
+        lay_tree = lay._element.find(f"{qn('p:cSld')}/{qn('p:spTree')}")
+        if lay_tree is not None:
+            l_bd, _ = _detect_sp_tree_backdrops(lay_tree, sw_pt, sh_pt, skip_placeholders=True)
+            inherited.extend((el, lay.part) for el in l_bd)
+    return inherited
+
+
+def _resolve_ref_slide_stage_hex(pptx_path: str | Path, ref_idx: int) -> Optional[str]:
+    """Resolve `ref_slide`'s true rendered stage background hex across slide/layout/master + backdrops."""
+    try:
+        from ..critic.auditor import _slide_bg_hex_with_origin
+        from ..ooxml.color_world import _extract_theme_colors
+        from ..ooxml.package import Package
+
+        pkg = Package(Path(pptx_path).read_bytes())
+        slides = pkg.slides()
+        if 0 <= ref_idx < len(slides):
+            sp = slides[ref_idx]
+            base_tc = _extract_theme_colors(pkg.parts)
+            hx_a, _ = _slide_bg_hex_with_origin(pkg, sp, pkg.xml(sp), "808080", theme_colors=base_tc)
+            hx_b, _ = _slide_bg_hex_with_origin(pkg, sp, pkg.xml(sp), "7F8182", theme_colors=base_tc)
+            if hx_a == hx_b and len(hx_a) == 6:
+                return hx_a.upper()
+    except Exception:
+        pass
+    return None
+
+
+def _build_explicit_solid_bg_el(hex_col: str) -> ET._Element:
+    bg_el = ET.Element(qn("p:bg"))
+    bg_pr = ET.SubElement(bg_el, qn("p:bgPr"))
+    sf = ET.SubElement(bg_pr, qn("a:solidFill"))
+    ET.SubElement(sf, qn("a:srgbClr"), val=hex_col.lstrip("#").upper())
+    ET.SubElement(bg_pr, qn("a:effectLst"))
+    return bg_el
 
 
 def auto_detect_anchor_header_chrome(
@@ -864,9 +939,34 @@ def auto_build_harmonize_spec(
                     tx = "".join(t.text or "" for t in v_el.findall(".//" + qn("a:t"))).strip()
                     if bx and tx and -10 <= bx[1] <= 38 and bx[3] <= 48:
                         remove_paths.append(k_p)
-                    elif need_graft_anchor_header and bx and -10 <= bx[1] <= 46 and bx[3] <= 56 and bx[0] <= sw_pt * 0.72 and (tx or bx[2] <= sw_pt * 0.65):
+                    elif (
+                        need_graft_anchor_header
+                        and bx
+                        and -24 <= bx[1] <= 52
+                        and bx[3] <= 76
+                        and (bx[1] + bx[3]) <= 88
+                        and (bx[2] * bx[3]) < sw_pt * sh_pt * 0.22
+                    ):
                         remove_paths.append(k_p)
                     elif is_light and bx and not tx and -10 <= bx[1] <= 52 and bx[3] <= 10 and bx[2] >= 120:
+                        remove_paths.append(k_p)
+                elif (
+                    (need_graft_anchor_header or ref_tc is not None)
+                    and k_p.count(".") >= 2
+                    and k_p not in remove_paths
+                    and v_el.tag.endswith("}sp")
+                ):
+                    top_grp = idx_map.get(".".join(k_p.split(".")[:2]))
+                    gbx = _shape_box_pt(top_grp) if top_grp is not None else None
+                    bx = _shape_box_pt(v_el)
+                    tx = "".join(t.text or "" for t in v_el.findall(".//" + qn("a:t"))).strip()
+                    if (
+                        tx
+                        and bx
+                        and -24 <= bx[1] <= 44
+                        and bx[3] <= 56
+                        and (gbx is None or (gbx[1] <= 36 and gbx[3] <= 115))
+                    ):
                         remove_paths.append(k_p)
             # Check whether scientific donor lacks top header & bottom rule
             has_sci_hdr = False
@@ -957,20 +1057,34 @@ def harmonize_assembled_shell(
         ref_tree = ref_slide.shapes._spTree
 
         if "backdrop_indices" in spec and "top_chrome_index" in spec:
-            backdrop_src = [ref_tree[i] for i in spec["backdrop_indices"]]
+            backdrop_pairs: list[Tuple[ET._Element, Any]] = [
+                (ref_tree[i], ref_slide.part) for i in spec["backdrop_indices"]
+            ]
             top_chrome_src = ref_tree[int(spec["top_chrome_index"])] if spec["top_chrome_index"] is not None else None
         else:
-            backdrop_src, top_chrome_src = auto_detect_anchor_shell(ref_slide, sw_pt, sh_pt)
+            _, top_chrome_src = auto_detect_anchor_shell(ref_slide, sw_pt, sh_pt)
+            backdrop_pairs = _extract_inherited_anchor_backdrops(ref_slide, sw_pt, sh_pt)
+        backdrop_src = [el for el, _ in backdrop_pairs]
         anchor_header_els = auto_detect_anchor_header_chrome(ref_slide, sw_pt, sh_pt) if top_chrome_src is None else []
 
         ref_cSld = ref_slide._element.find(qn("p:cSld"))
-        ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
+        raw_ref_bg = ref_cSld.find(qn("p:bg")) if ref_cSld is not None else None
+        ref_stage_hex = _resolve_ref_slide_stage_hex(pptx_path, ref_idx)
+        raw_bg_has_scheme = raw_ref_bg is not None and raw_ref_bg.find(".//" + qn("a:schemeClr")) is not None
+        if raw_ref_bg is not None and not raw_bg_has_scheme:
+            ref_bg = raw_ref_bg
+        elif ref_stage_hex is not None:
+            ref_bg = _build_explicit_solid_bg_el(ref_stage_hex)
+        else:
+            ref_bg = raw_ref_bg
     else:
         ref_slide = prs.slides[0] if prs.slides else None
         ref_tree = None
-        backdrop_src, top_chrome_src = [], None
+        backdrop_pairs, top_chrome_src = [], None
+        backdrop_src = []
         anchor_header_els = []
         ref_bg = None
+        ref_stage_hex = None
 
     for s_key, s_cfg in slides_cfg.items():
         pno = int(s_key)
@@ -1011,26 +1125,31 @@ def harmonize_assembled_shell(
                 )
                 stats["native_bars_styled"] += 1
 
+        has_valid_stage_replacement = bool(backdrop_pairs or ref_bg is not None)
+        don_bd_ids: set[int] = set()
+        if not has_valid_stage_replacement and s_cfg.get("replace_backdrop"):
+            don_bds, _ = auto_detect_anchor_shell(sl, sw_pt, sh_pt)
+            don_bd_ids = {id(b) for b in don_bds}
+
         for rm_p in s_cfg.get("remove_paths", []):
             el = idx_map.get(rm_p)
-            if el is not None and el.getparent() is not None:
+            if el is not None and id(el) not in don_bd_ids and el.getparent() is not None:
                 el.getparent().remove(el)
                 stats["shapes_removed"] += 1
 
         next_id = _max_cnvpr_id(sp_tree) + 10
 
-        if s_cfg.get("replace_backdrop"):
+        if s_cfg.get("replace_backdrop") and has_valid_stage_replacement:
             cSld = sl._element.find(qn("p:cSld"))
-            if cSld is not None:
+            if cSld is not None and ref_bg is not None:
                 old_bg = cSld.find(qn("p:bg"))
                 if old_bg is not None:
                     cSld.remove(old_bg)
-                if ref_bg is not None:
-                    cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_slide.part, sl.part, next_id)
-                    cSld.insert(0, cloned_bg)
+                cloned_bg, next_id = _clone_element_across_slides(ref_bg, ref_slide.part, sl.part, next_id)
+                cSld.insert(0, cloned_bg)
             ins_pos = 2
-            for bd_el in backdrop_src:
-                cloned_bd, next_id = _clone_element_across_slides(bd_el, ref_slide.part, sl.part, next_id)
+            for bd_el, bd_owner_part in backdrop_pairs:
+                cloned_bd, next_id = _clone_element_across_slides(bd_el, bd_owner_part, sl.part, next_id)
                 sp_tree.insert(ins_pos, cloned_bd)
                 ins_pos += 1
             stats["backdrops_unified"] += 1

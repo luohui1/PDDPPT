@@ -10,7 +10,7 @@ from pathlib import Path
 import posixpath
 import re
 import tempfile
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import zipfile
 
 from lxml import etree as ET
@@ -63,6 +63,40 @@ from .slot_contract import (
 from .spec_validator import validate_and_autofix_rewrite_spec
 
 EMU_PER_PT = 12700.0
+_GENERIC_BODY_EMBEDDED_FONTS_LOW: frozenset[str] = frozenset({
+    "等线",
+    "等线 light",
+    "dengxian",
+    "dengxian light",
+    "微软雅黑",
+    "微软雅黑 light",
+    "microsoft yahei",
+    "microsoft yahei light",
+    "microsoft yahei ui",
+    "宋体",
+    "新宋体",
+    "simsun",
+    "nsimsun",
+    "黑体",
+    "simhei",
+    "华文细黑",
+    "stxihei",
+    "楷体",
+    "kaiti",
+    "仿宋",
+    "fangsong",
+    "calibri",
+    "calibri light",
+    "arial",
+    "times new roman",
+    "consolas",
+})
+_ZIP_STORED_EXTS = (
+    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+    ".fntdata", ".odttf", ".ttf", ".otf",
+    ".xlsx", ".xlsm", ".mp4", ".mp3", ".wav", ".m4a",
+)
+
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 
 # Symbol and theme-reference font tokens left untouched
@@ -235,6 +269,8 @@ VERIFIED_WIN_FONTS: set[str] = {
     "微软雅黑 Light",
     "SimHei",
     "黑体",
+    "华文细黑",
+    "STXihei",
     "SimSun",
     "宋体",
     "KaiTi",
@@ -242,7 +278,9 @@ VERIFIED_WIN_FONTS: set[str] = {
     "FangSong",
     "仿宋",
     "DengXian",
+    "DengXian Light",
     "等线",
+    "等线 Light",
     "Bahnschrift",
     "Bahnschrift SemiBold",
     "Bebas Neue",
@@ -254,6 +292,7 @@ VERIFIED_WIN_FONTS: set[str] = {
     "Georgia",
     "Arial",
     "Calibri",
+    "Calibri Light",
     "Consolas",
     "Times New Roman",
     "PingFang SC",
@@ -390,10 +429,11 @@ def _pick_font_for_run(
     text_u: float = 0.0,
     is_sentence: bool = False,
 ) -> tuple[str, str]:
-    """Select size/weight/brush-aware `(ea_font, latin_font)` pair from verified GDI fonts."""
+    """Select size/weight/brush-aware `(ea_font, latin_font)` pair while preserving verified designer fonts."""
     fp = _coerce_font_profile(font_profile)
-    display_floor = float(fp.get("display_min_pt", 28.0))
-    if pt < display_floor and (text_u > 10.5 or (is_sentence and pt < 21.0)):
+    mapped_orig = _map_font_alias(orig_font) if orig_font else ""
+    dense_small_body = pt < 16.0 and (text_u > 18.0 or (is_sentence and pt < 15.0))
+    if dense_small_body:
         ea = fp["body_bold_ea"] if is_bold else fp["body_ea"]
         lat = fp["body_latin"]
         if ea in FORBIDDEN_BODY_DISPLAY_FONTS:
@@ -401,6 +441,10 @@ def _pick_font_for_run(
         if lat in FORBIDDEN_BODY_DISPLAY_FONTS:
             lat = "HarmonyOS Sans SC"
         return (ea, lat)
+
+    # Preserve intentional designer display/calligraphy fonts on >=16pt headings and subtitles
+    if mapped_orig in FORBIDDEN_BODY_DISPLAY_FONTS and pt >= 16.0:
+        return (mapped_orig, fp["display_latin"])
 
     low = (orig_font or "").lower()
 
@@ -413,10 +457,10 @@ def _pick_font_for_run(
 
     is_heavy = any(k in low for k in ("heavy", "black", "粗", "金刚", "标题", "冠黑", "奥运", "w27"))
     is_medium = any(k in low for k in ("medium", "bold", "semibold", "w7", "w21", "旗黑", "雅宋"))
-    if pt >= float(fp["display_min_pt"]) or (pt >= 20.0 and (is_heavy or is_bold)):
+    if pt >= float(fp["display_min_pt"]) or (pt >= 18.0 and (is_heavy or is_bold)):
         return (fp["display_ea"], fp["display_latin"])
-    if is_bold or pt >= 17.5 or is_medium:
-        return (fp["heading_ea"] if pt >= 17.5 else fp["body_bold_ea"], fp["heading_latin"] if pt >= 17.5 else fp["body_latin"])
+    if is_bold or pt >= 16.5 or is_medium:
+        return (fp["heading_ea"] if pt >= 16.5 else fp["body_bold_ea"], fp["heading_latin"] if pt >= 16.5 else fp["body_latin"])
     return (fp["body_ea"], fp["body_latin"])
 
 
@@ -737,18 +781,95 @@ def _set_paragraph_text_preserve_style(
             insert_idx += 1
 
 
-def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
+def _group_chain_transforms(sp: ET._Element) -> list[tuple[float, float, float, float, float, float]]:
+    """Return outermost-to-innermost `(ox, oy, ecx, ecy, cox, coy, cecx, cecy)` group affine tuples."""
+    chain = []
+    cur = sp.getparent()
+    while cur is not None:
+        if cur.tag.endswith("}grpSp"):
+            gxf = cur.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+            if gxf is not None:
+                off = gxf.find(f"{{{A_NS}}}off")
+                ext = gxf.find(f"{{{A_NS}}}ext")
+                coff = gxf.find(f"{{{A_NS}}}chOff")
+                cext = gxf.find(f"{{{A_NS}}}chExt")
+                if off is not None and ext is not None and coff is not None and cext is not None:
+                    ecx = float(ext.get("cx", "0") or 0)
+                    ecy = float(ext.get("cy", "0") or 0)
+                    cecx = float(cext.get("cx", "0") or 0)
+                    cecy = float(cext.get("cy", "0") or 0)
+                    if ecx > 0 and ecy > 0 and cecx > 0 and cecy > 0:
+                        chain.append((
+                            float(off.get("x", "0") or 0),
+                            float(off.get("y", "0") or 0),
+                            ecx,
+                            ecy,
+                            float(coff.get("x", "0") or 0),
+                            float(coff.get("y", "0") or 0),
+                            cecx,
+                            cecy,
+                        ))
+        cur = cur.getparent()
+    chain.reverse()
+    return chain
+
+
+def _set_or_nudge_world_box(
+    sp: ET._Element,
+    *,
+    target_box_pt: Optional[Sequence[float]] = None,
+    dx: float = 0.0,
+    dy: float = 0.0,
+    dw: float = 0.0,
+    dh: float = 0.0,
+) -> Optional[tuple[float, float, float, float]]:
+    """Set or nudge `<p:sp>` geometry in true slide-world points, accounting for parent `<p:grpSp>` scaling."""
     xf = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
     if xf is None:
-        return
+        return None
     off = xf.find(f"{{{A_NS}}}off")
     ext = xf.find(f"{{{A_NS}}}ext")
-    if off is not None:
-        off.set("x", str(int(round(int(off.get("x", "0")) + dx * EMU_PER_PT))))
-        off.set("y", str(int(round(int(off.get("y", "0")) + dy * EMU_PER_PT))))
-    if ext is not None:
-        ext.set("cx", str(max(int(EMU_PER_PT), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT)))))
-        ext.set("cy", str(max(int(EMU_PER_PT), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT)))))
+    if off is None or ext is None:
+        return None
+    chain = _group_chain_transforms(sp)
+
+    lx = float(off.get("x", "0") or 0)
+    ly = float(off.get("y", "0") or 0)
+    lw = float(ext.get("cx", "0") or 0)
+    lh = float(ext.get("cy", "0") or 0)
+
+    # Forward local -> world (EMU)
+    wx, wy, ww, wh = lx, ly, lw, lh
+    for ox, oy, ecx, ecy, cox, coy, cecx, cecy in reversed(chain):
+        wx = ox + (wx - cox) * (ecx / cecx)
+        wy = oy + (wy - coy) * (ecy / cecy)
+        ww = ww * (ecx / cecx)
+        wh = wh * (ecy / cecy)
+
+    if target_box_pt is not None and len(target_box_pt) >= 4:
+        nwx = float(target_box_pt[0]) * EMU_PER_PT
+        nwy = float(target_box_pt[1]) * EMU_PER_PT
+        nww = max(EMU_PER_PT, float(target_box_pt[2]) * EMU_PER_PT)
+        nwh = max(EMU_PER_PT, float(target_box_pt[3]) * EMU_PER_PT)
+    else:
+        nwx = wx + dx * EMU_PER_PT
+        nwy = wy + dy * EMU_PER_PT
+        nww = max(EMU_PER_PT, ww + dw * EMU_PER_PT)
+        nwh = max(EMU_PER_PT, wh + dh * EMU_PER_PT)
+
+    # Inverse world -> local (EMU)
+    nlx, nly, nlw, nlh = nwx, nwy, nww, nwh
+    for ox, oy, ecx, ecy, cox, coy, cecx, cecy in chain:
+        nlx = cox + (nlx - ox) * (cecx / ecx)
+        nly = coy + (nly - oy) * (cecy / ecy)
+        nlw = max(EMU_PER_PT, nlw * (cecx / ecx))
+        nlh = max(EMU_PER_PT, nlh * (cecy / ecy))
+
+    off.set("x", str(int(round(nlx))))
+    off.set("y", str(int(round(nly))))
+    ext.set("cx", str(int(round(nlw))))
+    ext.set("cy", str(int(round(nlh))))
+    return (nwx / EMU_PER_PT, nwy / EMU_PER_PT, nww / EMU_PER_PT, nwh / EMU_PER_PT)
 
 
 def apply_slot_spec(
@@ -780,12 +901,24 @@ def apply_slot_spec(
             parent.remove(sp)
         return True
 
+    old_w_pt = float(box_pt[2]) if box_pt is not None else 0.0
+    old_h_pt = float(box_pt[3]) if box_pt is not None else 0.0
+    target_box_opt = opts.get("box_pt")
     dx = float(opts.get("dx", 0.0))
     dy = float(opts.get("dy", 0.0))
     dw = float(opts.get("dw", 0.0))
     dh = float(opts.get("dh", 0.0))
-    if any((dx, dy, dw, dh)):
-        _nudge_shape_box(sp, dx=dx, dy=dy, dw=dw, dh=dh)
+    updated_world_box: Optional[tuple[float, float, float, float]] = None
+    if (isinstance(target_box_opt, (list, tuple)) and len(target_box_opt) >= 4) or any((dx, dy, dw, dh)):
+        updated_world_box = _set_or_nudge_world_box(
+            sp,
+            target_box_pt=target_box_opt if isinstance(target_box_opt, (list, tuple)) else None,
+            dx=dx,
+            dy=dy,
+            dw=dw,
+            dh=dh,
+        )
+    eff_box_pt = updated_world_box or box_pt
 
     bodyPr = txBody.find(f"{{{A_NS}}}bodyPr")
     if bodyPr is not None:
@@ -832,12 +965,21 @@ def apply_slot_spec(
             else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
         )
         new_u = cjk_units(new_full)
-        if orig_u >= 1.8 and new_u > 1.12 * orig_u:
-            auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+        w_expand = (
+            max(1.0, float(eff_box_pt[2]) / max(24.0, old_w_pt))
+            if (eff_box_pt is not None and old_w_pt > 0.0)
+            else 1.0
+        )
+        eff_orig_u = orig_u * w_expand
+        if eff_orig_u >= 1.8 and new_u > 1.12 * eff_orig_u:
+            auto_scale = max(0.78, min(1.0, (1.08 * eff_orig_u / new_u) ** 0.75))
         lines_list = new_full.splitlines()
         if len(lines_list) >= 2:
-            ext_el = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
-            box_h_pt = (int(ext_el.get("cy", "0")) / EMU_PER_PT) if ext_el is not None and (ext_el.get("cy") or "").isdigit() else 0.0
+            if eff_box_pt is not None and eff_box_pt[3] > 0.0:
+                box_h_pt = float(eff_box_pt[3])
+            else:
+                ext_el = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
+                box_h_pt = (int(ext_el.get("cy", "0")) / EMU_PER_PT) if ext_el is not None and (ext_el.get("cy") or "").isdigit() else 0.0
             tmpl_sz_str = tmpl_rPr.get("sz", "") if tmpl_rPr is not None else ""
             if not tmpl_sz_str:
                 def_rpr_0 = target_ps[0].find(f"{{{A_NS}}}pPr/{{{A_NS}}}defRPr")
@@ -848,10 +990,10 @@ def apply_slot_spec(
                 ln_mult = (int(spc_el.get("val", "120000")) / 100000.0) if spc_el is not None and (spc_el.get("val") or "").isdigit() else 1.20
                 est_h_pt = len(lines_list) * tmpl_sz_pt * max(1.26, ln_mult)
                 if est_h_pt > box_h_pt * 0.94:
-                    auto_scale = min(auto_scale, max(0.76, (box_h_pt * 0.90) / est_h_pt))
+                    auto_scale = min(auto_scale, max(0.78, (box_h_pt * 0.90) / est_h_pt))
 
-    if box_pt is not None:
-        box_w_pt = float(box_pt[2])
+    if eff_box_pt is not None:
+        box_w_pt = float(eff_box_pt[2])
     else:
         ext_el_w = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
         box_w_pt = (
@@ -4077,7 +4219,8 @@ def _rewrite_deck_in_place_with_tmp(
         st_pre = st_dir / "03_rewritten_before_cleanup.pptx"
         with zipfile.ZipFile(str(st_pre), "w", compression=zipfile.ZIP_DEFLATED) as zst:
             for k_st, v_st in zmap.items():
-                zst.writestr(k_st, v_st)
+                ctype_st = zipfile.ZIP_STORED if k_st.lower().endswith(_ZIP_STORED_EXTS) else zipfile.ZIP_DEFLATED
+                zst.writestr(k_st, v_st, compress_type=ctype_st)
         stats["stage3_snapshot_pptx"] = str(st_pre.resolve())
 
     san_kwargs: dict[str, Any] = {
@@ -4104,14 +4247,23 @@ def _rewrite_deck_in_place_with_tmp(
     except (TypeError, ValueError):
         pass
 
-    eff_embedded_fonts = set() if strip_all_embedded else embedded_fonts
+    keep_all_embedded = bool(spec.get("keep_embedded_fonts", False))
+    if strip_all_embedded:
+        eff_embedded_fonts: set[str] = set()
+    elif keep_all_embedded:
+        eff_embedded_fonts = set(embedded_fonts)
+    else:
+        eff_embedded_fonts = {
+            f for f in embedded_fonts if f.strip().lower() not in _GENERIC_BODY_EMBEDDED_FONTS_LOW
+        }
     stats["font_parts_normalized"] = normalize_package_fonts(zmap, font_profile, embedded_fonts=eff_embedded_fonts)
     stats["privacy_sanitize"] = sanitize_pptx_zmap(zmap, **san_kwargs)
 
     dest_p.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dest_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
         for k, v in zmap.items():
-            zout.writestr(k, v)
+            ctype = zipfile.ZIP_STORED if k.lower().endswith(_ZIP_STORED_EXTS) else zipfile.ZIP_DEFLATED
+            zout.writestr(k, v, compress_type=ctype)
 
     from ..critic.auditor import audit_and_repair_package, resolve_deck_audit_palette
     from ..ooxml.package import Package
@@ -4122,10 +4274,12 @@ def _rewrite_deck_in_place_with_tmp(
         pal_hint = str(resolved_style_hint).strip() if (resolved_style_hint and str(resolved_style_hint).strip().lower() != "auto") else None
         critic_pal = resolve_deck_audit_palette(pkg_pre, pal_hint, mode_hint=eff_visual_mode)
         do_auto_repair = bool(spec.get("auto_repair_contrast", True))
+        do_auto_repair_overflow = bool(spec.get("auto_repair_overflow", False))
         pkg_post, critic_report = audit_and_repair_package(
             pkg_pre,
             critic_pal,
             auto_repair=do_auto_repair,
+            auto_repair_overflow=do_auto_repair_overflow,
             rendered_png_dir=spec.get("rendered_png_dir"),
             extra_forbidden=merged_extra_forbidden,
             chart_editability_degraded=stats.get("chart_editability_degraded"),
@@ -4186,6 +4340,8 @@ def _rewrite_deck_in_place_with_tmp(
     unresolved_spec_errors: list[dict[str, Any]] = []
     hard_spec_types = {
         "partial_char_cluster",
+        "char_cluster_stutter",
+        "visual_card_overlaps_active_text_or_decor",
         "invalid_override",
         "missing_data",
         "single_char_violation",
@@ -4215,14 +4371,27 @@ def _rewrite_deck_in_place_with_tmp(
             if etype in hard_spec_types or strict_spec:
                 unresolved_spec_errors.append(err)
 
+    polarity_outlier_cnt = sum(
+        1
+        for it in (audit.get("palette_consistency_issues") or [])
+        if isinstance(it, dict) and it.get("kind") == "white_page_or_polarity_outlier"
+    )
     audit["spec_validation_errors"] = unresolved_spec_errors
-    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors) + len(unresolved_spec_errors)
+    audit["hard_issues"] = (
+        int(audit.get("hard_issues", 0))
+        + len(chart_data_errors)
+        + len(unresolved_spec_errors)
+        + polarity_outlier_cnt
+    )
     if not bool(spec.get("allow_visual_warnings", False)):
-        audit["hard_issues"] = int(audit.get("hard_issues", 0)) + audit["visual_issues"]
+        audit["hard_issues"] = (
+            int(audit.get("hard_issues", 0))
+            + audit["visual_issues"]
+            + len(audit.get("contrast_issues") or [])
+        )
     if bool(spec.get("strict_visual_audit", False)):
         audit["hard_issues"] = (
             int(audit.get("hard_issues", 0))
-            + len(audit.get("contrast_issues") or [])
             + len(audit.get("overflow_issues") or [])
         )
     return {

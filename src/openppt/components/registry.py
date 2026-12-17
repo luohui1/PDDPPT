@@ -1,7 +1,9 @@
 """Unified OpenPPT Component Registry covering visual cards, 3D charts, and Craft Motifs."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import deepcopy
+import json
 from pathlib import Path
 from typing import Any, Callable
 
@@ -596,6 +598,10 @@ def get_component_schema(component_id: str) -> dict[str, Any]:
     )
 
 
+_VISUAL_CARD_RENDER_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+_VISUAL_CARD_RENDER_CACHE_MAX = 64
+
+
 def render_visual_component(
     component_id: str,
     props: dict[str, Any],
@@ -607,7 +613,7 @@ def render_visual_component(
     slot_box_pt: tuple[float, float] | None = None,
     density_tier: str = "auto",
 ) -> bytes:
-    """Render a declarative visual card component into crisp 2x-supersampled PNG bytes."""
+    """Render a declarative visual card component into crisp 2x-supersampled PNG bytes (LRU-cached)."""
     cid = str(component_id or "").strip()
     if cid.startswith("visual_card:"):
         cid = cid.split(":", 1)[1]
@@ -620,14 +626,28 @@ def render_visual_component(
         )
 
     clean_props = sanitize_props(dict(props or {}))
-    png_bytes = renderer(
-        clean_props,
-        style=style,
-        mode=mode,
-        size=size,
-        slot_box_pt=slot_box_pt,
-        density_tier=density_tier,
-    )
+    norm_size = (int(size[0]), int(size[1])) if size is not None else None
+    norm_box = (round(float(slot_box_pt[0]), 1), round(float(slot_box_pt[1]), 1)) if slot_box_pt is not None else None
+    try:
+        props_sig = json.dumps(clean_props, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        props_sig = repr(clean_props)
+    cache_key = (cid, props_sig, str(style or ""), str(mode or ""), norm_size, norm_box, str(density_tier or "auto"))
+    png_bytes = _VISUAL_CARD_RENDER_CACHE.get(cache_key)
+    if png_bytes is not None:
+        _VISUAL_CARD_RENDER_CACHE.move_to_end(cache_key)
+    else:
+        png_bytes = renderer(
+            clean_props,
+            style=style,
+            mode=mode,
+            size=size,
+            slot_box_pt=slot_box_pt,
+            density_tier=density_tier,
+        )
+        _VISUAL_CARD_RENDER_CACHE[cache_key] = png_bytes
+        if len(_VISUAL_CARD_RENDER_CACHE) > _VISUAL_CARD_RENDER_CACHE_MAX:
+            _VISUAL_CARD_RENDER_CACHE.popitem(last=False)
     if out_path is not None:
         dest = Path(out_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
