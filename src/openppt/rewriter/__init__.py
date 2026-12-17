@@ -10,7 +10,7 @@ from .faithful_rewriter import (
     update_table_in_place,
 )
 from .semantic_autobinder import compile_brief_via_templates
-from .slot_contract import cjk_units, extract_slot_contract, norm_key
+from .slot_contract import build_spec_template, cjk_units, extract_slot_contract, norm_key
 
 __all__ = [
     "FORBIDDEN_PATTERNS",
@@ -18,6 +18,7 @@ __all__ = [
     "cjk_units",
     "norm_key",
     "extract_slot_contract",
+    "build_spec_template",
     "apply_slot_spec",
     "update_chart_in_place",
     "update_table_in_place",

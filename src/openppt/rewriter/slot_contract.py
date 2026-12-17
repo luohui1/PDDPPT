@@ -522,7 +522,7 @@ def extract_slot_contract(
                     and min(w, h) >= 20.0
                     and (
                         (0.055 <= opaque_frac <= 0.88 and min(w, h) >= 38.0 and aspect_max <= 2.65)
-                        or (hard_of_vis >= 0.24 and opaque_frac >= 0.035)
+                        or (hard_of_vis >= 0.24 and opaque_frac >= 0.015)
                     )
                 )
                 if area >= 0.65 * slide_area:
@@ -706,3 +706,172 @@ def extract_slot_contract(
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
     return contract
+
+
+def build_spec_template(
+    contract: dict[str, Any],
+    *,
+    contract_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate a compact ~180-line 1-pass ready-to-fill `spec_template.json` from `contract.json`.
+
+    Pre-wires `font_profile`, `contract`, `extra_forbidden`, `sync_groups`, all `slot_id`s in visual
+    reading order with physical `[N行<=M字]` budgets, default `hide_slots` for off-canvas/table-interior
+    ghost boxes, default `hide_pics` for all donor `content_photo`/cutout stickers, and chart/table stubs.
+    """
+    sw_pt, sh_pt = (contract.get("slide_size_pt") or [960.0, 540.0])[:2]
+    mode = str(contract.get("mode") or "flagship_3d")
+    default_chart_type = "column_3d" if mode == "scientific" else "cylinder_3d"
+
+    slot_lookup: dict[tuple[int, str], dict[str, Any]] = {}
+    for sl in contract.get("slides") or []:
+        s_no = int(sl["slide"])
+        for slot in sl.get("slots") or []:
+            slot_lookup[(s_no, slot["slot_id"])] = slot
+
+    def _slot_budget_tag(slot: dict[str, Any]) -> str:
+        bx = slot.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
+        w_pt, h_pt = max(12.0, float(bx[2])), max(10.0, float(bx[3]))
+        max_pt = max(9.0, float(slot.get("max_pt") or 14.0))
+        b_hi = float((slot.get("budget_u") or [1.0, 8.0])[1])
+        if slot.get("single_char"):
+            return "[单字<=1字]"
+        phys_1line = max(1, int((w_pt - 4.0) / (max_pt * 1.04)))
+        para_n = int(slot.get("para_count") or 1)
+        orig_txt = str(slot.get("text") or "")
+        is_one_line = para_n <= 1 and "\n" not in orig_txt and h_pt <= max_pt * 2.25
+        if is_one_line:
+            cap = max(1, min(int(round(b_hi + 0.4)), phys_1line))
+            return f"[1行<={cap}字]"
+        est_lines = max(2, min(6, int(round(h_pt / max(12.0, max_pt * 1.32)))))
+        cap_multi = max(4, min(int(round(b_hi + 0.6)), phys_1line * est_lines))
+        return f"[{est_lines}行<={cap_multi}字]"
+
+    sync_out: dict[str, str] = {}
+    synced_slot_ids: set[str] = set()
+    for grp in contract.get("sync_groups") or []:
+        gid = grp["group_id"]
+        occs = grp.get("occurrences") or []
+        caps: list[int] = []
+        for oc in occs:
+            synced_slot_ids.add(str(oc["slot_id"]))
+            sl_meta = slot_lookup.get((int(oc["slide"]), str(oc["slot_id"])))
+            if sl_meta:
+                bx = sl_meta.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
+                mp = max(9.0, float(sl_meta.get("max_pt") or 14.0))
+                caps.append(max(1, int((float(bx[2]) - 4.0) / (mp * 1.04))))
+        b_hi_g = int(round(float((grp.get("budget_u") or [2.0, 8.0])[1])))
+        eff_cap = min([b_hi_g] + caps) if caps else b_hi_g
+        sample = str(grp.get("sample_text") or "").replace("\n", " ").strip()[:24]
+        sync_out[gid] = f"[1行<={max(2, eff_cap)}字] {sample}"
+
+    scene_lookup = {
+        int(item["slide"]): item
+        for item in (contract.get("slide_scenes") or [])
+        if isinstance(item, dict) and "slide" in item
+    }
+
+    slides_tpl: dict[str, Any] = {}
+    for sl in contract.get("slides") or []:
+        s_no = int(sl["slide"])
+        sc_meta = scene_lookup.get(s_no) or {}
+        tbl_boxes = [tuple(float(v) for v in (tb.get("box_pt") or [0, 0, 0, 0])) for tb in (sl.get("tables") or [])]
+
+        auto_hide_slots: list[str] = []
+        slots_map: dict[str, str] = {}
+        kept_boxes: list[tuple[float, float, float, float]] = []
+
+        for slot in sl.get("slots") or []:
+            sid = str(slot["slot_id"])
+            bx = tuple(float(v) for v in (slot.get("box_pt") or [0.0, 0.0, 0.0, 0.0]))
+            # Auto-hide off-canvas speaker/margin scratch boxes
+            if bx[0] >= sw_pt - 2.0 or bx[1] >= sh_pt - 2.0 or (bx[0] + bx[2]) <= 2.0 or (bx[1] + bx[3]) <= 2.0:
+                auto_hide_slots.append(sid)
+                continue
+            # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> grid
+            in_tbl = False
+            scx, scy = bx[0] + bx[2] * 0.5, bx[1] + bx[3] * 0.5
+            for tx0, ty0, tw_b, th_b in tbl_boxes:
+                if bx[2] < tw_b * 0.65 and bx[3] < th_b * 0.55 and (tx0 + 6.0 <= scx <= tx0 + tw_b - 6.0) and (ty0 + 3.0 <= scy <= ty0 + th_b - 3.0):
+                    in_tbl = True
+                    break
+            if in_tbl:
+                auto_hide_slots.append(sid)
+                continue
+            kept_boxes.append(bx)
+            if sid in synced_slot_ids:
+                continue
+            tag = _slot_budget_tag(slot)
+            preview_t = str(slot.get("text") or "").replace("\n", " / ").strip()
+            if len(preview_t) > 30:
+                preview_t = preview_t[:30] + "..."
+            slots_map[sid] = f"{tag} {preview_t}"
+
+        default_hide_pics = [
+            int(p["pic_idx"])
+            for p in (sl.get("replaceable_pics") or [])
+            if p.get("role") == "content_photo" and not p.get("has_svg_blip")
+        ]
+
+        charts_tpl: dict[str, Any] = {}
+        for ch in sl.get("charts") or []:
+            if ch.get("is_decorative"):
+                continue
+            ci = int(ch["chart_idx"])
+            cbx = ch.get("box_pt") or [0.0, 0.0, 260.0, 180.0]
+            cx0, cy0, cw_c, ch_c = float(cbx[0]), float(cbx[1]), float(cbx[2]), float(cbx[3])
+            has_hdr_slot = any(
+                (min(cx0 + cw_c, kx0 + kw_k) - max(cx0, kx0)) >= min(cw_c, kw_k) * 0.35
+                and (cy0 - 28.0 <= ky0 <= cy0 + 30.0)
+                and kh_k <= 56.0
+                for (kx0, ky0, kw_k, kh_k) in kept_boxes
+            )
+            cats = [str(x) for x in (ch.get("categories") or ["类别1", "类别2", "类别3", "类别4"])[:6]] or ["2023", "2024", "2025", "2026"]
+            ser_list = ch.get("series") or [{"name": "核心指标", "values": [10, 20, 30, 40][: len(cats)]}]
+            charts_tpl[str(ci)] = {
+                "chart_type": default_chart_type,
+                "title": "" if has_hdr_slot else str(ch.get("title") or ""),
+                "unit": "",
+                "categories": cats,
+                "series": [
+                    {"name": str(s.get("name") or f"系列{si+1}"), "values": list(s.get("values") or [0] * len(cats))[: len(cats)]}
+                    for si, s in enumerate(ser_list[:3])
+                ],
+                "show_pedestal": mode == "flagship_3d",
+                "show_trend_arrow": False,
+            }
+
+        tables_tpl: dict[str, Any] = {}
+        for tb in sl.get("tables") or []:
+            ti = int(tb["table_idx"])
+            tables_tpl[str(ti)] = {
+                "trim_rows": True,
+                "cells": tb.get("preview") or [["维度", "传统方案", "本方案"]],
+            }
+
+        sl_entry: dict[str, Any] = {}
+        if sc_meta:
+            sl_entry["_scene"] = f"{sc_meta.get('target_scene', '')} | {sc_meta.get('deck_name', '')} p{sc_meta.get('orig_p', '')}"
+        sl_entry["slots"] = slots_map
+        if auto_hide_slots:
+            sl_entry["hide_slots"] = auto_hide_slots
+        if charts_tpl:
+            sl_entry["charts"] = charts_tpl
+        if tables_tpl:
+            sl_entry["tables"] = tables_tpl
+        if default_hide_pics:
+            sl_entry["hide_pics"] = default_hide_pics
+        slides_tpl[str(s_no)] = sl_entry
+
+    extra_forb = [
+        str(b).strip()
+        for b in (contract.get("detected_donor_brands") or [])
+        if str(b).strip() and not str(b).startswith("logo:") and len(str(b).strip()) >= 2
+    ]
+    return {
+        "font_profile": contract.get("font_profile") or {},
+        "contract": str(Path(contract_path).resolve()) if contract_path else str(contract.get("source_pptx") or ""),
+        "extra_forbidden": extra_forb,
+        "sync_groups": sync_out,
+        "slides": slides_tpl,
+    }

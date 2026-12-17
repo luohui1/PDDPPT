@@ -685,12 +685,30 @@ def _convert_outlined_curve_banner_to_textbox(
     t_el.text = "副标题"
 
 
+_SPEC_BUDGET_PREFIX_RE = re.compile(r"^\[(?:单字|\d+行)<=[0-9.]+字\]\s*")
+
+
+def _clean_template_prefix(val: Any) -> Any:
+    if isinstance(val, str):
+        return _SPEC_BUDGET_PREFIX_RE.sub("", val)
+    if isinstance(val, list):
+        return [_clean_template_prefix(x) for x in val]
+    if isinstance(val, dict):
+        if "t" in val and isinstance(val["t"], (str, list)):
+            out = dict(val)
+            out["t"] = _clean_template_prefix(val["t"])
+            return out
+        return {k: _clean_template_prefix(v) for k, v in val.items()}
+    return val
+
+
 def apply_slot_spec(
     sp: ET._Element,
     spec: Any,
     font_profile: dict[str, str],
     *,
     default_min_body_pt: float = 9.5,
+    box_pt: Optional[tuple[float, float, float, float]] = None,
 ) -> bool:
     """Apply a rewrite spec (`str`, `list[str]`, `dict[int, str]`, or rich style dict) to `<p:sp>`.
 
@@ -700,6 +718,7 @@ def apply_slot_spec(
     if txBody is None:
         return False
 
+    spec = _clean_template_prefix(spec)
     opts: dict[str, Any] = {}
     if isinstance(spec, dict):
         opts = spec
@@ -749,17 +768,49 @@ def apply_slot_spec(
     )
     orig_u = cjk_units(orig_full)
 
-    # Proportional gentle auto-fit guard only when no explicit `sz` override was supplied
+    # Proportional gentle auto-fit guard + physical single-line pill/badge orphan-wrap prevention
+    orig_sz_vals = [
+        int(rpr.get("sz", "0")) / 100.0
+        for p in target_ps
+        for rpr in p.findall(f".//{{{A_NS}}}rPr")
+        if (rpr.get("sz") or "").isdigit() and int(rpr.get("sz", "0")) > 0
+    ]
+    orig_max_pt = max(orig_sz_vals) if orig_sz_vals else 14.0
+
     auto_scale = 1.0
-    if opts.get("sz") is None and orig_u >= 1.8:
+    if opts.get("sz") is None:
         new_full = (
             "\n".join(str(x) for x in t_val)
             if isinstance(t_val, list)
             else ("\n".join(str(v) for v in t_val.values()) if isinstance(t_val, dict) else str(t_val))
         )
         new_u = cjk_units(new_full)
-        if new_u > 1.12 * orig_u:
+        if orig_u >= 1.8 and new_u > 1.12 * orig_u:
             auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+
+        is_single_line_shape = (
+            box_pt is not None
+            and len(target_ps) == 1
+            and "\n" not in orig_full
+            and isinstance(t_val, str)
+            and "\n" not in t_val
+            and box_pt[3] <= orig_max_pt * 2.35
+            and box_pt[2] < 520.0
+        )
+        if is_single_line_shape and box_pt is not None and new_u > 0.4:
+            l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
+            r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
+            avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 2.0)
+            need_w = new_u * orig_max_pt * 1.06
+            if need_w > avail_w and bodyPr is not None and "margin_lr" not in opts and (l_ins_pt + r_ins_pt) > 4.0:
+                tight_ins = 1.5
+                bodyPr.set("lIns", str(int(round(tight_ins * EMU_PER_PT))))
+                bodyPr.set("rIns", str(int(round(tight_ins * EMU_PER_PT))))
+                avail_w = max(12.0, box_pt[2] - tight_ins * 2.0 - 2.0)
+            if need_w > avail_w:
+                auto_scale = min(auto_scale, max(0.60, avail_w / need_w))
+            if bodyPr is not None and "wrap" not in opts and box_pt[2] <= 210.0 and new_u <= 10.5:
+                bodyPr.set("wrap", "none")
 
     tmpl_rPr = None
     for p in target_ps:
@@ -2036,7 +2087,7 @@ def rewrite_deck_in_place(
                         slide_is_dark=slide_is_dark,
                         primary_hex=str(pal_for_slide.primary),
                     )
-                if apply_slot_spec(sp_el, sp_val, font_profile):
+                if apply_slot_spec(sp_el, sp_val, font_profile, box_pt=sp_boxes[sid]):
                     stats["slots_updated"] += 1
 
         # Fix white top-header text on light-stage donor slides that cover/lack a dark top navigation bar

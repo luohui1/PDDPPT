@@ -25,7 +25,7 @@ from .mcp_server import serve_stdio
 from .ooxml.package import Package
 from .palettes import PALETTES, get_palette
 from .privacy import audit_pptx_privacy, sanitize_pptx_file, sanitize_vault_directory
-from .rewriter import audit_faithful_pptx, extract_slot_contract, rewrite_deck_in_place
+from .rewriter import audit_faithful_pptx, build_spec_template, extract_slot_contract, rewrite_deck_in_place
 from .rewriter.semantic_autobinder import resolve_recolor_from_band
 from .scene_bank import (
     materialize_flagship_plan,
@@ -198,6 +198,11 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     c_path.parent.mkdir(parents=True, exist_ok=True)
     c_path.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    st_path = Path(args.spec_template) if getattr(args, "spec_template", None) else (c_path.parent / "spec_template.json")
+    spec_tpl = build_spec_template(contract, contract_path=c_path)
+    st_path.parent.mkdir(parents=True, exist_ok=True)
+    st_path.write_text(json.dumps(spec_tpl, ensure_ascii=False, indent=2), encoding="utf-8")
+
     if args.plan_out:
         pp = Path(args.plan_out)
         pp.parent.mkdir(parents=True, exist_ok=True)
@@ -214,6 +219,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     print(json.dumps({
         "out_pptx": str(out_p.resolve()),
         "contract": str(c_path.resolve()),
+        "spec_template": str(st_path.resolve()),
         "anchor_deck": plan["anchor_deck"]["name"],
         "resolved_style": resolved_style,
         "slide_count": contract["slide_count"],
@@ -367,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_assemble.add_argument("-o", "--output", required=True, help="Output assembled .pptx path")
     p_assemble.add_argument("--contract", required=True, help="Output slot_contract.json path")
+    p_assemble.add_argument("--spec-template", default=None, help="Optional 1-pass spec_template.json output path (default: <contract_dir>/spec_template.json)")
     p_assemble.add_argument("--plan-out", default=None, help="Optional path to save selected plan & recipe JSON")
     p_assemble.add_argument("--skip-fonts", action="store_true", help="Skip automatic missing-font pack check")
     p_assemble.set_defaults(func=_cmd_assemble)
