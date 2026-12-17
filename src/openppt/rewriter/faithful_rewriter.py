@@ -2559,10 +2559,15 @@ def rewrite_deck_in_place(
             c_area_cur = _canvas_area_pt2(p_box)
             a_frac_cur, hard_vis_cur, grad_vis_cur, sampled_bg_cur = _inspect_blob_layer_stats(zmap.get(mp_cur))
 
+            is_stage_banner_layer = (
+                not has_svg_cur
+                and p_box[2] >= 0.90 * slide_size_pt[0]
+                and 0.40 * slide_size_pt[1] <= p_box[3] <= 0.84 * slide_size_pt[1]
+                and a_frac_cur < 0.08
+            )
             is_primary_bg_layer = (
-                not has_slide_base_bg
-                and c_area_cur >= 0.84 * s_area_total
-                and a_frac_cur < 0.10
+                (not has_slide_base_bg and c_area_cur >= 0.84 * s_area_total and a_frac_cur < 0.10)
+                or is_stage_banner_layer
             )
             if is_primary_bg_layer:
                 has_slide_base_bg = True
