@@ -540,3 +540,407 @@ def fetch_external_images(
     manifest = {"query": q_clean, "count": len(saved), "images": saved, "out_dir": str(dest)}
     (dest / "images_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
+
+
+def _knockout_exterior_white_to_rgba(im: Image.Image) -> Image.Image:
+    """Convert exterior connected white/near-white background around a seal/logo to transparent RGBA while keeping interior whites opaque."""
+    from collections import deque
+
+    rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8).copy()
+    h, w = rgba.shape[:2]
+    if h < 16 or w < 16:
+        return Image.fromarray(rgba)
+    alpha = rgba[..., 3]
+    # If already cleanly transparent along edges, just trim
+    border_a = np.concatenate([alpha[0, :], alpha[-1, :], alpha[:, 0], alpha[:, -1]])
+    if float((border_a < 32).mean()) >= 0.65:
+        return Image.fromarray(rgba)
+
+    r, g, b = rgba[..., 0], rgba[..., 1], rgba[..., 2]
+    near_white = (r >= 234) & (g >= 234) & (b >= 234) & (alpha >= 200)
+    border_w = np.concatenate([near_white[0, :], near_white[-1, :], near_white[:, 0], near_white[:, -1]])
+    if float(border_w.mean()) < 0.60:
+        return Image.fromarray(rgba)
+
+    visited = np.zeros((h, w), dtype=bool)
+    q: deque[tuple[int, int]] = deque()
+    for x in range(w):
+        if near_white[0, x]:
+            visited[0, x] = True
+            q.append((0, x))
+        if near_white[h - 1, x] and not visited[h - 1, x]:
+            visited[h - 1, x] = True
+            q.append((h - 1, x))
+    for y in range(h):
+        if near_white[y, 0] and not visited[y, 0]:
+            visited[y, 0] = True
+            q.append((y, 0))
+        if near_white[y, w - 1] and not visited[y, w - 1]:
+            visited[y, w - 1] = True
+            q.append((y, w - 1))
+
+    while q:
+        cy, cx = q.popleft()
+        for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+            if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and near_white[ny, nx]:
+                visited[ny, nx] = True
+                q.append((ny, nx))
+
+    rgba[visited, 3] = 0
+    return Image.fromarray(rgba)
+
+
+def _trim_transparent_rgba(im: Image.Image, pad_px: int = 12) -> Image.Image:
+    rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    ys, xs = np.where(rgba[..., 3] > 10)
+    if len(xs) == 0 or len(ys) == 0:
+        return im.convert("RGBA")
+    h, w = rgba.shape[:2]
+    x0 = max(0, int(xs.min()) - pad_px)
+    y0 = max(0, int(ys.min()) - pad_px)
+    x1 = min(w, int(xs.max()) + 1 + pad_px)
+    y1 = min(h, int(ys.max()) + 1 + pad_px)
+    return Image.fromarray(rgba[y0:y1, x0:x1])
+
+
+def _render_emblem_bytes_to_rgba(raw_bytes: bytes, mime: str = "", url: str = "", target_px: int = 640) -> Image.Image | None:
+    is_svg = (
+        "svg" in (mime or "").lower()
+        or url.lower().split("?")[0].endswith(".svg")
+        or b"<svg" in raw_bytes[:1024].lower()
+    )
+    if is_svg:
+        try:
+            doc = fitz.open(stream=raw_bytes, filetype="svg")
+            if len(doc) > 0:
+                pg = doc[0]
+                rw, rh = max(1.0, float(pg.rect.width)), max(1.0, float(pg.rect.height))
+                scale = float(target_px) / max(rw, rh)
+                pix = pg.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=True)
+                im = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
+                doc.close()
+                return _trim_transparent_rgba(im, pad_px=12)
+        except Exception:
+            pass
+    try:
+        im = Image.open(io.BytesIO(raw_bytes))
+        im.load()
+        rgba = _knockout_exterior_white_to_rgba(im)
+        rgba = _trim_transparent_rgba(rgba, pad_px=12)
+        if max(rgba.size) > target_px * 2:
+            ratio = float(target_px) / float(max(rgba.size))
+            rgba = rgba.resize(
+                (max(32, int(round(rgba.width * ratio))), max(32, int(round(rgba.height * ratio)))),
+                Image.Resampling.LANCZOS,
+            )
+        return rgba
+    except Exception:
+        return None
+
+
+def fetch_school_emblem(
+    school_name: str,
+    out_path: str | Path,
+) -> dict[str, Any]:
+    """Resolve and download a crisp transparent RGBA university/institute seal or emblem PNG."""
+    dest = Path(out_path).resolve()
+    if dest.is_dir() or not dest.suffix:
+        dest = dest / "school_emblem.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    q_school = _clean_ws(school_name)
+    if not q_school:
+        raise ValueError("school_name must not be empty")
+
+    candidate_file_titles: list[str] = []
+    direct_image_urls: list[tuple[str, str, str]] = []  # (label, url, mime)
+    en_title = ""
+
+    _WIKI_SISTER_NOISE = (
+        "wikisource", "wiktionary", "wikiquote", "wikinews", "wikibooks",
+        "wikiversity", "wikivoyage", "wikimedia", "wikipedia", "mediawiki",
+        "commons-logo", "wikidata", "disambig", "question_book", "ambox",
+        "edit-clear", "padlock", "portal", "symbol", "stub", "nuvola",
+        "crystal", "oojs", "red_pencil", "increase", "decrease", "steady",
+        "campus", "building", "gate", "stadium", "map", "flag_of", "president",
+    )
+
+    def _matches_school_tokens(filename: str, zh_q: str, en_q: str) -> bool:
+        low_f = filename.lower().replace("_", " ").replace("-", " ")
+        if zh_q and any(seg in filename for seg in (zh_q, zh_q.replace("大学", ""), zh_q.replace("学院", "")) if len(seg) >= 2):
+            return True
+        en_tokens = [
+            t for t in re.split(r"[^a-z0-9]+", (en_q or "").lower())
+            if len(t) >= 3 and t not in ("the", "and", "for", "university", "institute", "college", "technology", "science", "national", "china", "chinese", "state", "city")
+        ]
+        if en_tokens and any(tok in low_f for tok in en_tokens):
+            return True
+        # Initials match, e.g. ZJU, SJTU, USTC, PKU, THU, MIT
+        initials = "".join(
+            t[0] for t in re.split(r"[^a-z0-9]+", (en_q or "").lower())
+            if t and t not in ("of", "the", "and", "in", "at", "for")
+        )
+        if len(initials) >= 3 and re.search(rf"\b{re.escape(initials)}\b", low_f):
+            return True
+        return False
+
+    with httpx.Client(headers=_HTTP_HEADERS, follow_redirects=True, timeout=22.0) as client:
+        # Stage 1: Wikipedia infobox pageimages + Wikidata P158/P154/P94 + school-matched page SVG/PNGs
+        has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in q_school)
+        wiki_hosts = ["https://zh.wikipedia.org/w/api.php", "https://en.wikipedia.org/w/api.php"] if has_cjk else ["https://en.wikipedia.org/w/api.php", "https://zh.wikipedia.org/w/api.php"]
+        qids: list[str] = []
+        page_images_raw: list[str] = []
+        for whost in wiki_hosts:
+            try:
+                sr = client.get(
+                    whost,
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "list": "search",
+                        "srsearch": q_school,
+                        "srlimit": "2",
+                    },
+                )
+                hits = ((sr.json().get("query") or {}).get("search") or [])
+                if not hits:
+                    continue
+                top_title = str(hits[0].get("title") or "").strip()
+                if not top_title:
+                    continue
+                if "en.wikipedia.org" in whost and not en_title:
+                    en_title = top_title
+                pr = client.get(
+                    whost,
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "titles": top_title,
+                        "redirects": "1",
+                        "prop": "pageprops|pageimages|images|langlinks",
+                        "piprop": "original|name",
+                        "imlimit": "40",
+                        "lllang": "en",
+                    },
+                )
+                pages = ((pr.json().get("query") or {}).get("pages") or {}).values()
+                for pg in pages:
+                    pprops = pg.get("pageprops") or {}
+                    qid = str(pprops.get("wikibase_item") or "").strip()
+                    if qid and qid not in qids:
+                        qids.append(qid)
+                    for ll in pg.get("langlinks") or []:
+                        if ll.get("lang") == "en" and ll.get("*"):
+                            en_title = str(ll["*"]).strip()
+                    # Check infobox primary pageimage if it looks like a seal/logo/SVG
+                    orig_pi = pg.get("original") or {}
+                    pi_name = str(pg.get("pageimage") or pprops.get("page_image_free") or pprops.get("page_image") or "").strip()
+                    if orig_pi.get("source") and pi_name:
+                        low_pi = pi_name.lower()
+                        if not any(b in low_pi for b in _WIKI_SISTER_NOISE) and (
+                            low_pi.endswith(".svg") or any(k in low_pi for k in ("seal", "emblem", "logo", "crest", "badge", "coat", "校徽", "院徽", "标志"))
+                        ):
+                            direct_image_urls.append((pi_name, str(orig_pi["source"]), "image/svg+xml" if low_pi.endswith(".svg") else ""))
+                    for im_ent in pg.get("images") or []:
+                        im_t = str(im_ent.get("title") or "").replace("File:", "").replace("图像:", "").replace("文件:", "").strip()
+                        page_images_raw.append(im_t)
+            except Exception:
+                continue
+
+        # Also query en.wikipedia directly by resolved en_title if we started from zh.wikipedia
+        if has_cjk and en_title:
+            try:
+                pr_en = client.get(
+                    "https://en.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "titles": en_title,
+                        "redirects": "1",
+                        "prop": "pageimages|images",
+                        "piprop": "original|name",
+                        "imlimit": "40",
+                    },
+                )
+                for pg_e in ((pr_en.json().get("query") or {}).get("pages") or {}).values():
+                    orig_pi_e = pg_e.get("original") or {}
+                    pi_name_e = str(pg_e.get("pageimage") or "").strip()
+                    if orig_pi_e.get("source") and pi_name_e:
+                        low_pe = pi_name_e.lower()
+                        if not any(b in low_pe for b in _WIKI_SISTER_NOISE) and (
+                            low_pe.endswith(".svg") or any(k in low_pe for k in ("seal", "emblem", "logo", "crest", "badge", "coat"))
+                        ):
+                            direct_image_urls.append((pi_name_e, str(orig_pi_e["source"]), "image/svg+xml" if low_pe.endswith(".svg") else ""))
+                    for im_ent in pg_e.get("images") or []:
+                        im_t = str(im_ent.get("title") or "").replace("File:", "").strip()
+                        page_images_raw.append(im_t)
+            except Exception:
+                pass
+
+        for im_t in page_images_raw:
+            low_im = im_t.lower()
+            if any(bad in low_im for bad in _WIKI_SISTER_NOISE):
+                continue
+            if any(k in low_im for k in ("seal", "emblem", "logo", "crest", "badge", "coat", "校徽", "院徽", "标志")) and _matches_school_tokens(im_t, q_school, en_title):
+                if im_t not in candidate_file_titles:
+                    candidate_file_titles.append(im_t)
+
+        # Try direct infobox pageimage URLs first if any matched!
+        for d_title, d_url, d_mime in direct_image_urls:
+            try:
+                br = client.get(d_url, timeout=18.0)
+                if br.status_code == 200:
+                    rgba = _render_emblem_bytes_to_rgba(br.content, mime=d_mime, url=d_url, target_px=640)
+                    if rgba is not None and min(rgba.size) >= 96:
+                        rgba.save(dest, format="PNG", optimize=True)
+                        alpha_arr = np.asarray(rgba)[..., 3]
+                        return {
+                            "school": q_school,
+                            "resolved_en": en_title,
+                            "file_title": d_title,
+                            "path": str(dest),
+                            "size_px": [rgba.width, rgba.height],
+                            "has_transparency": bool((alpha_arr < 240).any()),
+                            "source": "wikipedia_infobox",
+                        }
+            except Exception:
+                continue
+
+        # Check Wikidata official claims P158 (seal), P154 (logo image), P94 (coat of arms)
+        wikidata_first: list[str] = []
+        for qid in qids[:2]:
+            try:
+                wd = client.get(
+                    "https://www.wikidata.org/w/api.php",
+                    params={
+                        "action": "wbgetclaims",
+                        "format": "json",
+                        "entity": qid,
+                    },
+                )
+                claims = (wd.json().get("claims") or {})
+                for prop_id in ("P158", "P154", "P94"):
+                    for cl in claims.get(prop_id) or []:
+                        val = (((cl.get("mainsnak") or {}).get("datavalue") or {}).get("value"))
+                        if isinstance(val, str) and val.strip() and not any(b in val.lower() for b in _WIKI_SISTER_NOISE):
+                            if val.strip() not in wikidata_first:
+                                wikidata_first.append(val.strip())
+            except Exception:
+                continue
+
+        ordered_titles = [t for t in candidate_file_titles if t not in wikidata_first] + wikidata_first
+        # Prefer circular SVG seals/emblems over horizontal wordmarks when circular seal exists
+        ordered_titles.sort(
+            key=lambda fn: (
+                0 if any(k in fn.lower() for k in ("seal", "emblem", "crest", "校徽", "院徽")) else 1,
+                0 if fn.lower().endswith(".svg") else 1,
+            )
+        )
+
+        # Try resolving ordered Commons/Wikipedia file titles first
+        for ftitle in ordered_titles[:8]:
+            for api_base in ("https://commons.wikimedia.org/w/api.php", "https://zh.wikipedia.org/w/api.php", "https://en.wikipedia.org/w/api.php"):
+                try:
+                    ir = client.get(
+                        api_base,
+                        params={
+                            "action": "query",
+                            "format": "json",
+                            "titles": f"File:{ftitle}",
+                            "prop": "imageinfo",
+                            "iiprop": "url|mime|size",
+                            "iiurlwidth": "800",
+                        },
+                    )
+                    pages_i = ((ir.json().get("query") or {}).get("pages") or {}).values()
+                    for pg_i in pages_i:
+                        iinfo = (pg_i.get("imageinfo") or [{}])[0]
+                        raw_url = str(iinfo.get("url") or "")
+                        thumb_url = str(iinfo.get("thumburl") or "")
+                        mime = str(iinfo.get("mime") or "")
+                        dl_u = raw_url if ("svg" in mime.lower() or raw_url.lower().endswith(".svg")) else (thumb_url or raw_url)
+                        if not dl_u:
+                            continue
+                        blob_r = client.get(dl_u, timeout=18.0)
+                        if blob_r.status_code != 200:
+                            continue
+                        rgba = _render_emblem_bytes_to_rgba(blob_r.content, mime=mime, url=dl_u, target_px=640)
+                        if rgba is None or min(rgba.size) < 96:
+                            continue
+                        rgba.save(dest, format="PNG", optimize=True)
+                        alpha_arr = np.asarray(rgba)[..., 3]
+                        return {
+                            "school": q_school,
+                            "resolved_en": en_title,
+                            "file_title": ftitle,
+                            "path": str(dest),
+                            "size_px": [rgba.width, rgba.height],
+                            "has_transparency": bool((alpha_arr < 240).any()),
+                            "source": api_base.split("/w/")[0],
+                        }
+                except Exception:
+                    continue
+
+        # Stage 2: Direct Wikimedia Commons search fallback (SVG first, then PNG)
+        search_terms = [q_school] + ([en_title] if en_title and en_title.lower() != q_school.lower() else [])
+        commons_queries: list[str] = []
+        for st in search_terms:
+            commons_queries.append(f"{st} (seal OR emblem OR logo OR 校徽) filetype:drawing")
+            commons_queries.append(f"{st} (seal OR emblem OR logo OR 校徽) filetype:bitmap")
+
+        for gsr_q in commons_queries:
+            try:
+                cr = client.get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "format": "json",
+                        "generator": "search",
+                        "gsrnamespace": "6",
+                        "gsrsearch": gsr_q,
+                        "gsrlimit": "10",
+                        "prop": "imageinfo",
+                        "iiprop": "url|mime|size",
+                        "iiurlwidth": "800",
+                    },
+                )
+                pages_c = list(((cr.json().get("query") or {}).get("pages") or {}).values())
+                pages_c.sort(
+                    key=lambda p: (
+                        0 if any(k in str(p.get("title", "")).lower() for k in ("seal", "emblem", "校徽", "logo")) else 1,
+                        0 if str(p.get("title", "")).lower().endswith(".svg") else 1,
+                    )
+                )
+                for pg_c in pages_c:
+                    ftitle = str(pg_c.get("title") or "").replace("File:", "").strip()
+                    if any(bad in ftitle.lower() for bad in ("campus", "building", "map", "flag_of", "stadium", "library_photo")):
+                        continue
+                    iinfo = (pg_c.get("imageinfo") or [{}])[0]
+                    raw_url = str(iinfo.get("url") or "")
+                    thumb_url = str(iinfo.get("thumburl") or "")
+                    mime = str(iinfo.get("mime") or "")
+                    if not any(m in mime.lower() for m in ("svg", "png", "webp", "jpeg")):
+                        continue
+                    dl_u = raw_url if ("svg" in mime.lower() or raw_url.lower().endswith(".svg")) else (thumb_url or raw_url)
+                    if not dl_u:
+                        continue
+                    blob_r = client.get(dl_u, timeout=18.0)
+                    if blob_r.status_code != 200:
+                        continue
+                    rgba = _render_emblem_bytes_to_rgba(blob_r.content, mime=mime, url=dl_u, target_px=640)
+                    if rgba is None or min(rgba.size) < 96:
+                        continue
+                    rgba.save(dest, format="PNG", optimize=True)
+                    alpha_arr = np.asarray(rgba)[..., 3]
+                    return {
+                        "school": q_school,
+                        "resolved_en": en_title,
+                        "file_title": ftitle,
+                        "path": str(dest),
+                        "size_px": [rgba.width, rgba.height],
+                        "has_transparency": bool((alpha_arr < 240).any()),
+                        "source": "commons_search",
+                    }
+            except Exception:
+                continue
+
+    raise RuntimeError(f"Could not find an open-access emblem for {q_school!r}; please provide a local PNG/SVG path to --emblem.")

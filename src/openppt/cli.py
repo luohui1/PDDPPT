@@ -18,6 +18,7 @@ from .assembler import (
 )
 from .critic.auditor import audit_and_repair_package
 from .critic.renderer import render_pptx_to_pngs
+from .critic.visual_qa import analyze_rendered_slides
 from .distiller import run_distillation
 from .engines.composer import build_deck
 from .ir import CHART_TYPES_ALL, OpenPPTBrief
@@ -28,15 +29,19 @@ from .privacy import audit_pptx_privacy, sanitize_pptx_file, sanitize_vault_dire
 from .rewriter import audit_faithful_pptx, build_spec_template, extract_slot_contract, rewrite_deck_in_place
 from .rewriter.semantic_autobinder import resolve_recolor_from_band
 from .scene_bank import (
+    inspect_custom_template,
     materialize_flagship_plan,
     materialize_scientific_plan,
+    plan_and_materialize_custom_template,
     plan_flagship_deck,
     plan_scientific_deck,
     recommend_flagship_catalog,
     recommend_scientific_catalog,
+    swap_single_slide_in_assembled,
+    verify_contract_scene_structures,
 )
 from .scene_bank.scientific_bank import infer_scientific_palette
-from .visuals import compile_visual_constraints, extract_paper_figures, fetch_external_images, verify_visual_assets
+from .visuals import compile_visual_constraints, extract_paper_figures, fetch_external_images, fetch_school_emblem, verify_visual_assets
 from .vault.fonts import (
     ensure_profile_fonts_ready,
     ensure_windows_user_fonts_registered,
@@ -104,7 +109,21 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         except Exception:
             pass
 
-    if args.mode == "flagship_3d":
+    custom_tpl = getattr(args, "template", None)
+    explicit_slides = (
+        [int(x.strip()) for x in args.slides.split(",") if x.strip().isdigit()]
+        if getattr(args, "slides", None)
+        else None
+    )
+    if custom_tpl:
+        plan, recipe = plan_and_materialize_custom_template(
+            custom_tpl,
+            args.topic,
+            slides=explicit_slides,
+            scenes=scenes,
+        )
+        eff_mode = str(plan.get("mode") or args.mode)
+    elif args.mode == "flagship_3d":
         plan = plan_flagship_deck(
             args.topic,
             style=args.style,
@@ -114,6 +133,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             cache_dir=cache_dir,
         )
         recipe = materialize_flagship_plan(plan, cache_dir=cache_dir)
+        eff_mode = "flagship_3d"
     else:
         plan = plan_scientific_deck(
             args.topic,
@@ -124,32 +144,41 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             cache_dir=cache_dir,
         )
         recipe = materialize_scientific_plan(plan, cache_dir=cache_dir)
+        eff_mode = "scientific"
 
+    is_custom_tpl = bool(plan.get("custom_user_template", False))
     out_p = Path(args.output)
     recipe["out_pptx"] = str(out_p)
     comp_stats = compose_pure_ooxml(recipe, out_p)
 
-    h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=args.mode)
-    harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
-
-    resolved_style = plan.get("resolved_style") or (pal if args.mode != "flagship_3d" else args.style)
-    anchor_fam = recipe.get("anchor_color_family") or plan.get("anchor_deck", {}).get("color_family") or ""
-    has_cross_family_donor = any(
-        s.get("source_role") == "donor"
-        and s.get("color_family")
-        and anchor_fam
-        and s.get("color_family") != anchor_fam
-        for s in (plan.get("slides") or [])
-    )
-    if args.mode == "scientific" or has_cross_family_donor:
-        hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
-    else:
+    if is_custom_tpl:
+        harm_stats = {"skipped": "custom_user_template"}
         hue_stats = {"anchor_hue": None, "aligned_slides": [], "recolored_slides": []}
+    else:
+        h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=eff_mode)
+        harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
 
+        resolved_style = plan.get("resolved_style") or args.style
+        anchor_fam = recipe.get("anchor_color_family") or plan.get("anchor_deck", {}).get("color_family") or ""
+        has_cross_family_donor = any(
+            s.get("source_role") == "donor"
+            and s.get("color_family")
+            and anchor_fam
+            and s.get("color_family") != anchor_fam
+            for s in (plan.get("slides") or [])
+        )
+        if eff_mode == "scientific" or has_cross_family_donor:
+            hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
+        else:
+            hue_stats = {"anchor_hue": None, "aligned_slides": [], "recolored_slides": []}
+
+    resolved_style = plan.get("resolved_style") or args.style
+    anchor_fam = recipe.get("anchor_color_family") or plan.get("anchor_deck", {}).get("color_family") or ""
     recol_stats = None
-    # Preserve native designer template colors: never full-stack recolor in auto mode or when anchor already matches target family
+    # Preserve native designer template colors: never full-stack recolor in auto mode or on user custom templates
     need_explicit_recolor = (
-        args.style != "auto"
+        not is_custom_tpl
+        and args.style != "auto"
         and resolved_style in ALL_RECOLOR_PRESETS
         and bool(anchor_fam)
         and anchor_fam != resolved_style
@@ -175,11 +204,11 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 
     contract = extract_slot_contract(out_p)
     contract["topic"] = args.topic
-    contract["mode"] = args.mode
+    contract["mode"] = eff_mode
+    contract["custom_user_template"] = is_custom_tpl
     contract["resolved_style"] = resolved_style
     contract["font_profile"] = plan.get("font_profile")
     contract["anchor_deck"] = plan.get("anchor_deck")
-    contract["resolved_style"] = resolved_style
     contract["slide_scenes"] = [
         {
             "slide": int(s["out_slide"]),
@@ -193,7 +222,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     contract["visual_prompts"] = compile_visual_constraints(
         contract,
         topic=args.topic,
-        mode=args.mode,
+        mode=eff_mode,
         style=resolved_style,
         anchor_hue=eff_anchor_hue,
     )
@@ -205,6 +234,32 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     spec_tpl = build_spec_template(contract, contract_path=c_path)
     st_path.parent.mkdir(parents=True, exist_ok=True)
     st_path.write_text(json.dumps(spec_tpl, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Post-splice actual OOXML scene-structure verification & automatic hot-swap repair
+    auto_repaired_slides: list[dict[str, Any]] = []
+    if not is_custom_tpl:
+        struct_issues = verify_contract_scene_structures(contract)
+        for iss in struct_issues:
+            bad_sl = int(iss["slide"])
+            try:
+                sw_res = swap_single_slide_in_assembled(
+                    out_p,
+                    c_path,
+                    slide_num=bad_sl,
+                    target_scene=str(iss["target_scene"]),
+                    spec_template_path=st_path,
+                    cache_dir=cache_dir,
+                )
+                auto_repaired_slides.append({
+                    "slide": bad_sl,
+                    "reason": iss["reason"],
+                    "previous": sw_res["previous_source"],
+                    "replaced_with": sw_res["new_source"],
+                })
+            except Exception:
+                continue
+        if auto_repaired_slides:
+            contract = json.loads(c_path.read_text(encoding="utf-8"))
 
     if args.plan_out:
         pp = Path(args.plan_out)
@@ -231,6 +286,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "tables_total": tables_total,
         "content_photos_total": photos_total,
         "visual_prompts_count": len(contract["visual_prompts"]),
+        "custom_user_template": is_custom_tpl,
+        "auto_repaired_slides": auto_repaired_slides,
         "compose": comp_stats,
         "harmonize": harm_stats,
         "hue_align": hue_stats,
@@ -243,14 +300,28 @@ def _cmd_rewrite(args: argparse.Namespace) -> int:
     spec_input: str | Path | dict[str, Any] = args.spec
     contract_arg = getattr(args, "contract", None)
     skip_vv = getattr(args, "skip_visual_verify", False)
-    if contract_arg or skip_vv:
+    emblem_arg = getattr(args, "emblem", None)
+    if contract_arg or skip_vv or emblem_arg:
         spec_obj = json.loads(Path(args.spec).read_text(encoding="utf-8"))
         if contract_arg:
             spec_obj["contract"] = contract_arg
         if skip_vv:
             spec_obj["allow_visual_warnings"] = True
+        if emblem_arg:
+            spec_obj["emblem"] = emblem_arg
         spec_input = spec_obj
     res = rewrite_deck_in_place(args.pptx, spec_input, args.output)
+    render_dir = getattr(args, "render_dir", None)
+    if render_dir:
+        r_res = render_pptx_to_pngs(Path(args.output), Path(render_dir))
+        slide_scenes_meta = None
+        if contract_arg and Path(contract_arg).is_file():
+            try:
+                slide_scenes_meta = json.loads(Path(contract_arg).read_text(encoding="utf-8")).get("slide_scenes")
+            except Exception:
+                slide_scenes_meta = None
+        res["render"] = r_res
+        res["rendered_visual_qa"] = analyze_rendered_slides(render_dir, slide_scenes=slide_scenes_meta)
     if args.report:
         rp = Path(args.report)
         rp.parent.mkdir(parents=True, exist_ok=True)
@@ -288,6 +359,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 
 def _cmd_render(args: argparse.Namespace) -> int:
     res = render_pptx_to_pngs(Path(args.pptx), Path(args.output_dir))
+    res["visual_qa"] = analyze_rendered_slides(args.output_dir)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
@@ -368,6 +440,37 @@ def _cmd_fetch_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fetch_emblem(args: argparse.Namespace) -> int:
+    res = fetch_school_emblem(args.school, args.output)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_swap_slide(args: argparse.Namespace) -> int:
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    res = swap_single_slide_in_assembled(
+        args.pptx,
+        args.contract,
+        slide_num=int(args.slide),
+        target_scene=args.scene,
+        donor_query=args.donor_query,
+        spec_template_path=args.spec_template,
+        cache_dir=cache_dir,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_inspect_template(args: argparse.Namespace) -> int:
+    res = inspect_custom_template(
+        args.template,
+        out_dir=args.output_dir,
+        render_preview=bool(args.render),
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_catalog(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir) if args.cache_dir else None
     if args.mode == "flagship_3d":
@@ -407,6 +510,8 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--topic", required=True, help="Presentation topic for semantic deck/scene selection")
     p_assemble.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
     p_assemble.add_argument("--style", "--palette", dest="style", default="auto", help="Preset style or palette (default auto)")
+    p_assemble.add_argument("--template", default=None, help="Optional user-uploaded custom .pptx template path (non-destructive)")
+    p_assemble.add_argument("--slides", default=None, help="Optional 1-based slide list (e.g. 1,2,4,4,7,11) when using --template")
     p_assemble.add_argument("--scenes", default=None, help="Comma-separated scene list")
     p_assemble.add_argument("--chapters", default=None, help="Comma-separated top nav chapter labels")
     p_assemble.add_argument("--anchor-query", default=None, help="Optional substring to prefer an anchor deck")
@@ -424,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
     p_rewrite.add_argument("--spec", required=True, help="Path to rewrite_spec.json")
     p_rewrite.add_argument("-o", "--output", required=True, help="Output rewritten .pptx path")
     p_rewrite.add_argument("--contract", default=None, help="Optional contract.json path for slot, sync_group, and visual verification")
+    p_rewrite.add_argument("--emblem", default=None, help="Optional transparent RGBA university/institute emblem PNG to place on academic slides")
+    p_rewrite.add_argument("--render-dir", default=None, help="Optional directory to render 1080p PNGs + overview_grid.png and run visual QA")
     p_rewrite.add_argument("--report", default=None, help="Optional rewrite audit report JSON")
     p_rewrite.add_argument("--skip-visual-verify", action="store_true", help="Keep visual audit in report without failing hard_issues")
     p_rewrite.set_defaults(func=_cmd_rewrite)
@@ -494,6 +601,27 @@ def main(argv: list[str] | None = None) -> int:
     p_cat.add_argument("--top-k", type=int, default=10, help="Number of diverse candidate templates to return")
     p_cat.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_cat.set_defaults(func=_cmd_catalog)
+
+    p_emblem = sub.add_parser("fetch-emblem", help="Fetch an official transparent RGBA university/institute emblem PNG")
+    p_emblem.add_argument("school", help="University or research institute name (e.g. 清华大学, 浙江大学, MIT)")
+    p_emblem.add_argument("-o", "--output", required=True, help="Output PNG path (e.g. work/emblem.png)")
+    p_emblem.set_defaults(func=_cmd_fetch_emblem)
+
+    p_swap = sub.add_parser("swap-slide", help="Hot-swap a single mismatched/blank/crowded slide in assembled.pptx and refresh contract + spec_template")
+    p_swap.add_argument("pptx", help="Path to assembled.pptx")
+    p_swap.add_argument("--contract", required=True, help="Path to contract.json")
+    p_swap.add_argument("--slide", type=int, required=True, help="1-based slide number to replace")
+    p_swap.add_argument("--scene", default=None, help="Optional target scene override for the replacement slide")
+    p_swap.add_argument("--donor-query", default=None, help="Optional donor template substring preference")
+    p_swap.add_argument("--spec-template", default=None, help="Optional spec_template.json path to update in place")
+    p_swap.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
+    p_swap.set_defaults(func=_cmd_swap_slide)
+
+    p_insp = sub.add_parser("inspect-template", help="Deconstruct a user-uploaded custom .pptx template into intro.md, template_profile.json, and optional previews")
+    p_insp.add_argument("template", help="Path to user's .pptx template file")
+    p_insp.add_argument("-o", "--output-dir", default=None, help="Optional directory to write template_profile.json and intro.md")
+    p_insp.add_argument("--render", action="store_true", help="Also render slide_001..png and overview_grid.png previews")
+    p_insp.set_defaults(func=_cmd_inspect_template)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())

@@ -18,6 +18,7 @@ from .diversity import (
     select_diverse_donor,
     topic_hash_int,
 )
+from .scene_validator import slide_meta_satisfies_scene
 
 DEFAULT_FLAGSHIP_SCENES = [
     "cover",
@@ -335,6 +336,8 @@ def _infer_slide_topology(s: dict[str, Any]) -> str:
 
 def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     target_scene = SCENE_ALIASES.get(target_scene, target_scene)
+    if not slide_meta_satisfies_scene(slide, target_scene, mode="flagship_3d"):
+        return 0.0
     if target_scene not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(slide):
         return 0.0
     sc = slide.get("scene", "")
@@ -366,7 +369,7 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             clean_bonus = 24.0 if any(not tb.get("merged") for tb in slide["tables"]) else 10.0
             scene_bonus = 18.0 if sc == "comparison_table" else 6.0
             return base + clean_bonus + scene_bonus
-        return (base + 12.0) if sc == "comparison_table" else 0.0
+        return max(5.0, base - 8.0) if (sc == "comparison_table" and int(slide.get("n_t", 0)) >= 8) else 0.0
     if target_scene == "china_or_world_map":
         if "china_or_world_map" in tags:
             return base + 26.0 + (6.0 if slide.get("charts") else 0.0)
@@ -666,6 +669,13 @@ def plan_flagship_deck(
             )
         )
 
+        hard_struct_gap = (
+            best_s is None
+            or (sc in ("market_charts", "experimental_results") and not best_s.get("charts"))
+            or (sc == "comparison_table" and not best_s.get("tables"))
+            or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
+        )
+        eff_max_donors = max_donors + 2 if hard_struct_gap else max_donors
         chosen_donor = None
         if need_donor:
             donor_cands: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
@@ -678,7 +688,7 @@ def plan_flagship_deck(
                     continue
                 if tuple(round(x) for x in dd.get("size_pt", [0, 0])) != anchor_size:
                     continue
-                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
+                if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= eff_max_donors:
                     continue
                 reuse_bonus = 10.0 if dd["rel"] in donor_decks_used else 0.0
                 exact_fam_bonus = 24.0 if dd["color_family"] == anchor["color_family"] else 0.0
@@ -765,8 +775,24 @@ def plan_flagship_deck(
                 s
                 for s in anchor.get("slides", [])
                 if s["p"] not in used_anchor_p
+                and slide_meta_satisfies_scene(s, sc, mode="flagship_3d")
                 and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
             ]
+            if not rem and sc not in ("cover", "closing"):
+                rem = [
+                    s
+                    for s in anchor.get("slides", [])
+                    if s["p"] not in used_anchor_p
+                    and int(s.get("p", 0)) != 1
+                    and s.get("scene") not in ("cover", "closing", "section_divider")
+                    and int(s.get("n_t", 0)) >= 4
+                    and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
+                ]
+            if not rem:
+                rem = [
+                    s for s in anchor.get("slides", [])
+                    if s["p"] not in used_anchor_p and int(s.get("p", 0)) != 1
+                ]
             rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
             if rem:
                 fb = rem[0]

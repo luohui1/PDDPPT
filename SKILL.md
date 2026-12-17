@@ -1,90 +1,104 @@
 ---
 name: openppt
-description: One-pass high-fidelity 3D flagship or real-paper academic .pptx generation from 170+ flagship and 201+ scientific designer templates with anti-homogenization catalog browsing, bespoke scene choreography, automatic spec_template.json, real paper figure extraction, and u2net neural subject cutout.
+description: One-pass high-fidelity 3D flagship, real-paper academic, or custom-user-template .pptx generation with anti-homogenization catalog browsing, automatic split-char title merging, semantic slot roles, school emblem auto-fetching, custom PPTX deconstruction, single-slide hot-swap, and mandatory rendered visual acceptance.
 ---
 
-# PDDPPTX (OpenPPT Clean Branch) 1-Pass Creative Execution Guide
+# PDDPPT (OpenPPT Engine) High-Fidelity Execution Guide
 
-NEVER compute raw XML coordinates or slap synthetic boxes over real designer templates. Follow this **1-Pass (`一轮直出`) workflow** to unleash the full 170-flagship + 201-scientific template bank without homogenization, preserving 100% of each template's native designer colors, 3D glass HUD, calligraphy, and visual richness with **ZERO large blank panels (`无大面积空白`)**.
+NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when real designer templates or a user's `.pptx` template are available. Follow this closed-loop workflow to preserve 100% of native designer colors, 3D lighting, calligraphy, and editable OOXML objects with **zero bombed pages, zero blank voids, and mandatory final visual verification**.
 
-## Core Iron Rules for 1-Pass High-Fidelity & Diverse Output
-1. **Eliminate Template Homogenization (`openppt catalog` + Full 170-Flagship & 201-Scientific Vault)**:
-   - **NEVER blindly pick index 0 or reuse the same 3-4 blue templates across projects!** Always run `openppt catalog --topic "..." --mode ... --top-k 10` first (`<0.3s`) to inspect 10 stratified candidates spanning **6+ distinct color families and both dark 3D & crisp light 3D polarities**.
-   - Actively exercise creative design judgment: choose the candidate `--anchor-query "<deck_name>"` whose aesthetic temperament (`emerald_cyber`, `neon_blue`, `cyan_biotech`, `black_gold`, `crimson_red`, `warm_heritage`, `cobalt_light`, `emerald_fresh`, or `nsfc_navy`, `academic_purple`, `teal_lab`, `crimson_award`, `warm_academic`, `slate_minimal`) and chart/table structure give your specific project a fresh, distinctive identity, and compose a **bespoke `--scenes` sequence** from the 18 scenes (`cover`, `toc`, `section_divider`, `pain_points`, `market_overview`, `market_charts`, `tech_architecture`, `process_workflow`, `experimental_results`, `comparison_table`, `china_or_world_map`, `business_model`, `finance_equity`, `timeline_roadmap`, `case_impact`, `patents_awards`, `team_org`, `closing`).
-2. **Preserve Native Designer Colors (`--style auto`)**: Always keep `--style auto` so `openppt assemble` preserves the chosen template's native designer palette (`black_gold`, `cyan_biotech`, `emerald_cyber`, `violet_cyber`, `crimson_red`, `neon_blue`, `warm_heritage`, or `nsfc_navy`, `academic_purple`, `teal_lab`, `crimson_award`, `warm_academic`, `slate_minimal`) without destructive recoloring.
-3. **Zero Middle Dots**: NEVER output middle-dot characters (U+00B7 or U+30FB) anywhere. Use `" | "` or `" / "` instead.
-4. **Fill `spec_template.json` Directly (Never Leave Large Blank Visual Panels!)**:
-   - `openppt assemble` writes **`spec_template.json`** pre-wired with `font_profile`, `contract`, `extra_forbidden`, `required_visuals`, `sync_groups`, all `slot_id`s in visual reading order, default `hide_slots`, and default `hide_pics` (ONLY small donor stickers, competition watermarks, and donor school crests).
-   - Replace every `"[N行<=M字] ..."` text stub (or multi-paragraph list `["[第1行<=M字] ...", "[第2行<=K字] ..."]`) strictly within its character cap and strip the `[...]` prefix! Fill symmetric sibling cards/pills evenly. For `[单字<=1字]`, write strictly 1 character (`"智"`, `"核"`, `"1"`).
-5. **Mandatory Visual Sourcing for `"required_visuals"` (`pics`) — Zero Giant Blank Voids**:
-   - Fill every `"required_visuals"` slot with real topic visuals instead of blindly hiding them:
-     - **A. Real Academic Papers (`--mode scientific`)**: ALWAYS report real published papers! Run `openppt paper-figs <arxiv_id_or_pdf> -o path/to/paper_figs` first to extract `paper_digest.json` + 300-DPI cropped figures (`fig_01.png`..`fig_NN.png`), and insert the paper's actual architecture, pipeline, and result figures into `"pics"` with `"fit": "contain"`.
-     - **B. AI Image Generation (`image-generator` / Nano Banana / DALL-E) — Respect `"layer_role"` for True 3D Layer Impact!**:
-       - When `"layer_role": "floating_cutout"` (cover/TOC/closing hero or 3D pedestal slots, pre-wired with `"blend": "cutout"` and `"fit": "contain"`): generate a **complete, centered, uncropped 3D hero object occupying ~80% of the frame on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`) — NEVER a pitch-black smoky void (`严禁黑黢黢死黑背景`)**! During `openppt rewrite`, the engine's `u2net` neural cutout automatically strips the background 100% and zooms the isolated 3D subject directly onto the template's glowing 3D pedestal/stage!
-       - When `"layer_role": "framed_card"` (interior rectangular cards): use luminous volumetric lighting, crisp rim highlights, and rich color depth — never dead pitch-black boxes. Keep `"blend": "cutout"` whenever `spec_template.json` pre-set it!
-     - **C. External Open-Access Photography (`openppt fetch-images`)**: Run `openppt fetch-images --query "<english keywords>" --limit 6 --dark-stage -o path/to/assets` (pass `--dark-stage` for `flagship_3d`).
-     - **D. User Screenshots**: Pass `{"src": "path/to/screen.png", "kind": "ui_screenshot"}`.
-     - *(Only if a single slide has more photo slots than distinct visuals available may you move surplus `pic_idx`s to `"hide_pics"` — every submitted image must be distinct!)*
-6. **Expressive Charts & Clean Tables**:
-   - Match `"chart_type"` and `"overlay_style"` to data semantics instead of defaulting every chart to basic bars: growth/CAGR -> `cylinder_3d` + `"cagr_bridge"`; benchmark target -> `cylinder_target_3d` (`target_value`); head-to-head metrics -> `butterfly_25d` or `radar_2d`; conversion stages -> `funnel_25d`; cost/margin decomposition -> `waterfall_2d`; KPI share -> `doughnut_kpi` or `gauge_half_25d` (`center_kpi`); multi-metric trend -> `combo_column_line` or `glow_area_2d`. Keep `"title": ""` whenever `spec_template.json` pre-set `"title": ""`.
-   - Replace every table stub's `"cells"` with verified numbers and keep `"trim_rows": true`.
+## Core Iron Rules
+
+1. **Academic Presentations (`--mode scientific`) — Ask Affiliation & School Emblem First**:
+   - When the user asks for an academic/scientific presentation (组会文献汇报、论文精读、开题/中期/毕业答辩、国自然/基金申报) in interactive chat and **has not specified** their university/institute or whether they want a school emblem:
+     - **Ask briefly before assembling**: *"请问本次学术汇报所属的高校/科研机构是哪里？是否需要在封面/页角放置校徽？（需要的话我会自动为您检索高清透明校徽；不需要则生成无校徽纯净通用版）"*
+     - **If they want a school emblem**: Run `openppt fetch-emblem "<学校或机构名>" -o <workdir>/emblem.png` and pass `--emblem <workdir>/emblem.png` to `openppt rewrite`.
+     - **If they prefer no emblem (or in non-interactive automated runs)**: Omit `--emblem` so all donor university crests are automatically scrubbed.
+   - For published papers, ALWAYS run `openppt paper-figs <arxiv_id_or_pdf> -o <workdir>/paper_figs` first to extract real 300-DPI paper figures (`fig_01.png..`), captions, and benchmark metrics (`paper_digest.json`).
+
+2. **Three Template Modes — Cloud 3D Flagship, Cloud Scientific, or User's Own `.pptx`**:
+   - **Mode A & B (Built-in 170 Flagship 3D + 201 Scientific Vaults)**:
+     - Always run `openppt catalog --topic "..." --mode flagship_3d|scientific --top-k 8` first (`<0.3s`) to browse stratified, recency-cooled candidates across all 9+6 color families. Never default blindly to the same blue template!
+     - Keep `--style auto` on `openppt assemble` so native designer colors and multi-master backgrounds stay 100% intact.
+   - **Mode C (User Provides Their Own `.pptx` Template)**:
+     - **NEVER modify the user's original `.pptx` file!**
+     - First deconstruct & render previews of the user's template:
+       `openppt inspect-template "<user.pptx>" -o <workdir>/tpl_profile --render`
+     - Read `<workdir>/tpl_profile/intro.md` and inspect `<workdir>/tpl_profile/renders/overview_grid.png` (vendor promo / Docer copyright / icon-dump pages are automatically marked `跳过`).
+     - Assemble non-destructively by explicit slide numbers (repeating a favorite layout slide like `4,4` is supported!) or by scenes:
+       `openppt assemble --template "<user.pptx>" --topic "..." --slides 1,2,4,7,11 -o <workdir>/assembled.pptx --contract <workdir>/contract.json --spec-template <workdir>/spec_template.json`
+
+3. **Respect Semantic Slot Roles & Automatic Split-Character Title Merging (`杜绝“空空空空”与封底大字爆版`)**:
+   - Every slot in `spec_template.json` carries an explicit semantic role and font-size budget, such as:
+     - `"[封面主标题-自动合并4字框 | 1行<=10字] 智星鸿运"`
+     - `"[封底致谢主标语 52pt-勿填长正文 | 1行<=8字] 感谢您的观看"`
+     - `"[页眉主标题 24pt | 1行<=16字] ..."` / `"[模块小标题 16pt | 1行<=10字] ..."` / `"[正文内容 12pt | 3行<=42字] ..."`
+   - **Auto-Merged Split-Char Titles**: When a template splits its calligraphy cover/closing title into 3-6 single-char boxes, `spec_template.json` automatically collapses them into **ONE merged lead slot**. Write your full natural title (e.g. 4 chars `"智航低空"` OR 8-10 chars `"低空物流智能调度"`) directly into that single lead slot — the engine distributes `K` chars 1-per-box OR merges & expands the union bounding box automatically! **NEVER fill repeated single characters (`"空"`, `"空"`, `"空"`, `"空"`).**
+   - **Pre-Filled Fixed TOC & Numbering Tokens**: Literal values without `[...]` brackets in `spec_template.json` (such as `"目"`, `"录"`, `"CONTENTS"`, `"01"`, `"02"`) are fixed navigation tokens — **leave them as-is** so `"目录"` never turns into `"空空"`.
+   - **Display vs Body Separation**: Never stuff long body sentences into `>=28pt` display or `封底致谢主标语` slots; strip the `[...]` prefix when writing your final copy.
+
+4. **Zero Middle Dots**:
+   - NEVER output middle-dot characters (U+00B7 or U+30FB) anywhere in `rewrite_spec.json`. Use `" | "` or `" / "` instead.
+
+5. **Visual Sourcing (`required_visuals`) & Expressive 3D/2.5D Charts**:
+   - Fill every `"required_visuals"` entry with real topic visuals:
+     - `"layer_role": "paper_figure"` -> extracted `paper_figs/fig_*.png` (`"fit": "contain"`).
+     - `"layer_role": "floating_cutout"` -> centered 3D product/subject on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`, **never pitch-black smoke**); `u2net` neural cutout automatically isolates the subject onto the 3D stage.
+     - `"layer_role": "framed_card"` -> luminous AI illustration or `openppt fetch-images --query "..." --dark-stage -o <workdir>/assets`.
+   - Match `"chart_type"` and `"overlay_style"` to data semantics (`cylinder_3d` + `"cagr_bridge"`, `cylinder_target_3d`, `butterfly_25d`, `funnel_25d`, `waterfall_2d`, `gauge_half_25d`, `combo_column_line`, `radar_2d`, `doughnut_kpi`) and **never duplicate identical chart series data across two charts**.
+
+6. **Mandatory Final Visual Acceptance & 1-Command Single-Slide Hot-Swap (`最后一道视觉验收 — 必看渲染图、炸页必换`)**:
+   - **`"hard_issues": 0` alone is NOT final acceptance!** Always pass `--render-dir <workdir>/renders` to `openppt rewrite` (run PowerPoint COM serially on Windows, never concurrent).
+   - **Visually inspect `<workdir>/renders/overview_grid.png`** (plus any `slide_00X.png` listed in `rendered_visual_qa.flagged_slides` or `audit.layout_warnings`) with your file-reading/vision tool!
+   - Check every slide for:
+     1. **Wrong slide structure** (e.g., a cover/divider/table-less page pulled for a comparison or data page);
+     2. **Blank half-slide or hollow voids**;
+     3. **Text crowding, clipping, or low contrast**;
+     4. **Leftover donor imagery or redundant charts**.
+   - **Hot-Swap Any Flawed Slide in 1 Second (`openppt swap-slide`)**:
+     If Slide `K` has a bad layout, blank void, or crowding, do NOT rebuild the whole deck — swap ONLY Slide `K`:
+     ```bash
+     openppt swap-slide <workdir>/assembled.pptx \
+       --contract <workdir>/contract.json \
+       --slide K \
+       --scene <target_scene> \
+       --spec-template <workdir>/spec_template.json
+     ```
+     Update Slide `K` in `rewrite_spec.json` from the returned `new_slide_spec_template`, re-run `openppt rewrite ... --render-dir <workdir>/renders`, and re-check `overview_grid.png` before delivering!
 
 ---
 
-## Step 0: Browse Diverse Candidate Templates (`openppt catalog`) & Extract Paper Figures (Scientific)
-
-1. **(Academic Papers Only)** Extract real 300-DPI figures, captions, and tables from arXiv ID, PDF URL, or local PDF:
-```bash
-openppt paper-figs 2305.18290 -o path/to/paper_figs
-```
-2. **(All Modes — Mandatory)** Inspect 8 diverse, recency-cooled candidate templates and all 18 scenes:
-```bash
-openppt catalog --topic "Your presentation topic" --mode flagship_3d --style auto --top-k 8
-```
-Pick the best-fitting fresh `anchor_query` from `candidates` and design a custom `--scenes` arc matching your narrative!
-
----
-
-## Step 1: Assemble Chosen Template & Auto-Generate `spec_template.json`
+## Standard Closed-Loop Workflow
 
 ```bash
+# 0. (Academic only) Ask user school/emblem preference; fetch emblem & paper figures if needed
+openppt fetch-emblem "清华大学" -o work/emblem.png
+openppt paper-figs 2501.12948 -o work/paper_figs
+
+# 1A. Browse diverse cloud templates (OR 1B: openppt inspect-template user.pptx -o work/tpl --render)
+openppt catalog --topic "低空物流智能调度系统" --mode flagship_3d --top-k 8
+
+# 2. Assemble chosen template (auto-verifies OOXML scene structures & emits role-annotated spec_template.json)
 openppt assemble \
-  --topic "Your presentation topic" \
+  --topic "低空物流智能调度系统" \
   --mode flagship_3d \
   --style auto \
-  --anchor-query "<chosen_deck_name_from_catalog>" \
-  --scenes "<your_bespoke_comma_separated_scenes>" \
-  --chapters "<chapter_1,chapter_2,chapter_3,chapter_4>" \
-  -o path/to/assembled.pptx \
-  --contract path/to/contract.json \
-  --spec-template path/to/spec_template.json
+  --anchor-query "<chosen_deck_from_catalog>" \
+  --scenes cover,toc,pain_points,tech_architecture,market_charts,comparison_table,closing \
+  -o work/assembled.pptx \
+  --contract work/contract.json \
+  --spec-template work/spec_template.json
+# (For user custom template: openppt assemble --template user.pptx --topic "..." --slides 1,2,4,7,11 -o work/assembled.pptx --contract work/contract.json --spec-template work/spec_template.json)
+
+# 3. Fill spec_template.json -> rewrite_spec.json, rewrite in place, and render 1080p visual QA grid
+openppt rewrite work/assembled.pptx \
+  --spec work/rewrite_spec.json \
+  --contract work/contract.json \
+  --render-dir work/renders \
+  -o work/final.pptx
+# (Add --emblem work/emblem.png when user requested a university/institute emblem)
+
+# 4. MANDATORY: View work/renders/overview_grid.png! If Slide K is sparse/crowded/mismatched, hot-swap Slide K:
+openppt swap-slide work/assembled.pptx --contract work/contract.json --slide K --scene comparison_table --spec-template work/spec_template.json
+# Update Slide K in rewrite_spec.json and re-run Step 3 to confirm 100% visual perfection!
 ```
-
----
-
-## Step 2: Source Visuals for `"required_visuals"`, Fill `spec_template.json` -> `rewrite_spec.json`, & Rewrite
-
-1. Read `path/to/spec_template.json`.
-2. Prepare distinct visuals for `"required_visuals"` (`paper-figs`, parallel `image-generator`, or `openppt fetch-images --dark-stage`).
-3. Replace all `sync_groups`, `slots`, `charts` (with expressive `chart_type` / `overlay_style`), `tables`, and `pics` in **one single pass**, save `path/to/rewrite_spec.json`, and run:
-
-```bash
-openppt rewrite path/to/assembled.pptx --spec path/to/rewrite_spec.json --contract path/to/contract.json -o path/to/final.pptx
-```
-Confirm `"hard_issues": 0`.
-
----
-
-## Step 3: Render `overview_grid.png` & Verify Delivery
-
-```bash
-openppt render path/to/final.pptx -o path/to/renders
-```
-Inspect `path/to/renders/overview_grid.png` (run serially on Windows, never concurrent) to verify native designer colors, filled visual panels, crisp figures/charts/tables, and zero overlaps.
-
----
-
-## 22 Native Editable 3D / 2.5D Charts & 5 Non-Occluding Sky Overlays
-- **11 Volumetric 3D Charts**: `cylinder_3d`, `cylinder_target_3d` (`target_value`), `column_3d`, `bar_3d`, `matrix_3d`, `stacked_column_3d`, `percent_stacked_column_3d`, `cone_3d`, `pyramid_3d`, `pie_3d`, `area_3d`.
-- **11 Volumetric 2.5D & Ring/Capsule Charts**: `gauge_half_25d` (`center_kpi`), `butterfly_25d`, `funnel_25d`, `glow_area_2d` (`reference_line`), `combo_column_line`, `waterfall_2d`, `bubble_2d`, `radar_2d`, `doughnut_kpi`, `progress_bar_2d`, `doughnut_2d`.
-- **Companion Overlays (`overlay_style`)**: `"ribbon_3d"`, `"cagr_bridge"`, `"peak_crown"`, `"ranking_rail"`, `"funnel_steps"`, or `"none"`.

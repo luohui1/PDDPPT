@@ -11,7 +11,7 @@ from .domain_artists import (
     render_scientific_stage_wallpaper,
 )
 
-from .asset_sourcer import extract_paper_figures, fetch_external_images
+from .asset_sourcer import extract_paper_figures, fetch_external_images, fetch_school_emblem
 from .studio_assets import render_studio_photo_pack
 from .visual_constraints import (
     classify_visual_domain,
@@ -27,6 +27,7 @@ __all__ = [
     "compute_dhash_64",
     "extract_paper_figures",
     "fetch_external_images",
+    "fetch_school_emblem",
     "hamming_distance_64",
     "render_3d_card_vignette",
     "render_3d_hero_illustration",

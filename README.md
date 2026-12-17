@@ -232,17 +232,21 @@ openppt rewrite work/assembled.pptx \
   --spec work/rewrite_spec.json \
   --contract work/contract.json \
   -o work/final_roadshow.pptx \
-  --report work/audit_report.json
+  --report work/audit_report.json \
+  --render-dir work/renders/
 
-# Step 4: (可选) 调用本地 PowerPoint 渲染 1920x1080 单页图与 overview_grid.png 总览图
-openppt render work/final_roadshow.pptx -o work/renders/
+# Step 4: 视觉验收闭环 — 查看 work/renders/overview_grid.png，若某页版式不满意可单页秒级热替换：
+openppt swap-slide work/assembled.pptx --contract work/contract.json --slide 5 --scene comparison_table --spec-template work/spec_template.json
 ```
 
-### 场景 B：真实 arXiv / 本地 PDF 学术文献汇报（`scientific`）
+### 场景 B：真实 arXiv / 本地 PDF 学术文献汇报与高校校徽直配（`scientific`）
 
 ```bash
 # Step 1: 从 arXiv ID 或本地 PDF 一键提取 300-DPI 裁剪原图、图注与全文摘要结构
 openppt paper-figs 2501.12948 -o work/paper_figs/
+
+# (可选) 若用户需要添加所属高校/机构校徽，一键自动拉取官方矢量转高清透明 PNG
+openppt fetch-emblem "清华大学" -o work/emblem.png
 
 # Step 2: 浏览 6 大学术色系候选母版（国自然深蓝 / 学术绯红 / Nature 青绿 / 高级灰 / 学术紫 / 清华紫）
 openppt catalog \
@@ -250,7 +254,7 @@ openppt catalog \
   --mode scientific \
   --top-k 8
 
-# Step 3: 组装学术母版并生成预绑定槽位模板
+# Step 3: 组装学术母版并生成带全量语义角色标注的 spec_template.json
 openppt assemble \
   --topic "DeepSeek-R1 推理强化学习论文精读" \
   --mode scientific \
@@ -261,11 +265,38 @@ openppt assemble \
   --contract work/paper_contract.json \
   --spec-template work/paper_spec_template.json
 
-# Step 4: 将 paper_figs/fig_*.png 与论文真实实验表填入 spec 后原位编译（自动剥离残留校徽）
+# Step 4: 将 paper_figs/fig_*.png 与论文真实实验表填入 spec 后原位编译（未传 --emblem 时自动剥离供体校徽）
 openppt rewrite work/paper_assembled.pptx \
   --spec work/paper_rewrite_spec.json \
   --contract work/paper_contract.json \
+  --emblem work/emblem.png \
+  --render-dir work/paper_renders/ \
   -o work/DeepSeek_R1_Seminar.pptx
+```
+
+### 场景 C：用户自带企业 / 高校 `.pptx` 模板自动拆解与组装（非破坏性）
+
+无需手写任何探查脚本，一键自动识别每页角色、跳过“稻壳儿/版权声明/图标库”废页、合并封面拆分单字框，并完整保留用户自有模板的企业/学校角标与原生配色：
+
+```bash
+# Step 1: 自动拆解用户上传的 .pptx 模板，生成逐页结构报告 intro.md、template_profile.json 与缩略总览图
+openppt inspect-template my_company_template.pptx -o work/tpl_profile/ --render
+
+# Step 2: 按需选页（支持按页码 --slides 自由组合与复用版式，或按 --scenes 自动匹配；绝不修改用户原文件）
+openppt assemble \
+  --template my_company_template.pptx \
+  --topic "2026 年度核心产品战略规划" \
+  --slides 1,2,4,4,7,9,12 \
+  -o work/custom_assembled.pptx \
+  --contract work/custom_contract.json \
+  --spec-template work/custom_spec_template.json
+
+# Step 3: 填充带语义角色与单字框自动合并提示的 spec_template.json，原位编译并生成渲染验收总览
+openppt rewrite work/custom_assembled.pptx \
+  --spec work/custom_rewrite_spec.json \
+  --contract work/custom_contract.json \
+  --render-dir work/custom_renders/ \
+  -o work/2026_Strategy_Final.pptx
 ```
 
 ---
@@ -302,10 +333,13 @@ openppt rewrite work/paper_assembled.pptx \
 | 子命令 | 核心用途 |
 | :--- | :--- |
 | `openppt catalog` | 按色系分层轮转与近期冷却机制，检索不撞衫的候选母版及 18 类可用场景 |
+| `openppt inspect-template` | 自动拆解用户上传的 `.pptx` 模板，识别逐页角色、跳过宣传废页并输出 `intro.md` 与预览图 |
 | `openppt paper-figs` | 从 arXiv 编号、PDF URL 或本地 `.pdf` 提取 300-DPI 论文原图、图注与 `paper_digest.json` |
+| `openppt fetch-emblem` | 自动检索国内外高校与科研机构官方矢量/高清校徽并转为透明底 RGBA PNG |
 | `openppt fetch-images` | 从 Wikimedia Commons 检索高分辨率开放版权实景摄影图（支持 `--dark-stage` 暗场适配） |
-| `openppt assemble` | 纯 OOXML 跨套拼装母版、对齐多母版背景，输出 `assembled.pptx`、`contract.json` 与 `spec_template.json` |
-| `openppt rewrite` | 原位回填文本槽位、`.xlsx` 3D/2.5D 图表、自适应表格与 `u2net` 抠图配图，并执行交付审计 |
+| `openppt assemble` | 支持云端跨套拼装或 `--template` 用户自定义模板选页，内置 OOXML 抽页结构强校验与自动纠偏 |
+| `openppt swap-slide` | 视觉验收阶段单页秒级热替换：仅替换指定页并局部刷新 `contract.json` 与 `spec_template.json` |
+| `openppt rewrite` | 原位编译单字框合并标题、文本槽、`.xlsx` 3D 图表、表格、校徽与抠图配图，支持 `--render-dir` 视觉质检 |
 | `openppt render` | 调用 PowerPoint COM（或 LibreOffice 回退）串行渲染 `1920x1080` 单页图与 `overview_grid.png` |
 | `openppt sanitize` | 对单文件或整个模板目录执行 7 层隐私、作者信息、重复机构角标与高校校徽清洗 |
 | `openppt recolor` | 显式将现有 `.pptx` 跨色系无损换肤至指定主题预设（如 `emerald_cyber`、`black_gold`、`crimson_red`） |

@@ -30,6 +30,12 @@ from ..privacy.sanitizer import _prune_embedded_fonts_in_zmap, audit_pptx_privac
 from ..visuals.domain_artists import render_hud_edge_flare_rgba
 from ..visuals.visual_compositor import composite_replacement_image
 from ..visuals.visual_constraints import verify_visual_assets
+from .char_clusters import (
+    detect_char_clusters,
+    expand_and_merge_cluster_in_slide_xml,
+    resolve_cluster_rewrite_plan,
+    strip_slot_template_prefix,
+)
 from .slot_contract import (
     _iter_tree_world,
     _rels_path,
@@ -686,21 +692,8 @@ def _convert_outlined_curve_banner_to_textbox(
     t_el.text = "副标题"
 
 
-_SPEC_BUDGET_PREFIX_RE = re.compile(r"^\[(?:单字|第?\d+[行段])<=[0-9.]+字\]\s*")
-
-
 def _clean_template_prefix(val: Any) -> Any:
-    if isinstance(val, str):
-        return _SPEC_BUDGET_PREFIX_RE.sub("", val)
-    if isinstance(val, list):
-        return [_clean_template_prefix(x) for x in val]
-    if isinstance(val, dict):
-        if "t" in val and isinstance(val["t"], (str, list)):
-            out = dict(val)
-            out["t"] = _clean_template_prefix(val["t"])
-            return out
-        return {k: _clean_template_prefix(v) for k, v in val.items()}
-    return val
+    return strip_slot_template_prefix(val)
 
 
 def apply_slot_spec(
@@ -804,7 +797,12 @@ def apply_slot_spec(
         )
         new_u = cjk_units(new_full)
         if orig_u >= 1.8 and new_u > 1.12 * orig_u:
-            auto_scale = max(0.76, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+            min_scale_floor = 0.44 if orig_max_pt >= 28.0 else 0.76
+            auto_scale = max(min_scale_floor, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
+        if orig_max_pt >= 28.0 and box_pt is not None and new_u > 8.5:
+            # Guard giant display/closing hero boxes (>=28pt) from overflowing across the slide when fed long copy
+            cap_scale = (box_pt[2] * 1.45) / max(1.0, new_u * orig_max_pt * 1.10)
+            auto_scale = min(auto_scale, max(0.42, cap_scale))
 
         is_single_line_shape = (
             box_pt is not None
@@ -2153,16 +2151,94 @@ def rewrite_deck_in_place(
         else:
             eff_visual_mode = "scientific"
 
+    is_custom_user_template = bool(
+        spec.get("custom_user_template")
+        or (isinstance(c_data, dict) and c_data.get("custom_user_template"))
+    )
+    raw_emblem_path = spec.get("emblem")
+    emblem_path: Optional[Path] = Path(str(raw_emblem_path)).resolve() if raw_emblem_path and Path(str(raw_emblem_path)).is_file() else None
+    emblem_media_part: Optional[str] = None
+    emblem_aspect: float = 1.0
+    if emblem_path is not None:
+        with Image.open(emblem_path) as emb_im:
+            emb_rgba = emb_im.convert("RGBA")
+            emblem_aspect = max(0.25, min(4.5, emb_rgba.width / max(1.0, float(emb_rgba.height))))
+            emb_buf = io.BytesIO()
+            emb_rgba.save(emb_buf, format="PNG", optimize=True)
+            emblem_media_part = "ppt/media/user_emblem_main.png"
+            zmap[emblem_media_part] = emb_buf.getvalue()
+
     if spec.get("scrub_master_watermarks", True):
         _scrub_master_watermarks(
             zmap,
-            scrub_academic_corner_badges=(eff_visual_mode == "scientific"),
+            scrub_academic_corner_badges=(eff_visual_mode == "scientific" and not is_custom_user_template),
             slide_size_pt=slide_size_pt,
         )
 
+    def _stamp_user_emblem_on_slide(
+        sp_tree_el: ET._Element,
+        sl_rels_el: ET._Element,
+        slide_part_name: str,
+        target_box_pt: tuple[float, float, float, float],
+        shape_id: int,
+    ) -> ET._Element:
+        assert emblem_media_part is not None
+        bx_x, bx_y, bx_w, bx_h = target_box_pt
+        if bx_w / max(1.0, bx_h) > emblem_aspect:
+            fit_h = bx_h
+            fit_w = bx_h * emblem_aspect
+        else:
+            fit_w = bx_w
+            fit_h = bx_w / max(0.1, emblem_aspect)
+        fx = bx_x + (bx_w - fit_w) * 0.5
+        fy = bx_y + (bx_h - fit_h) * 0.5
+
+        used_r = {r.get("Id") for r in sl_rels_el}
+        rk_i = 1
+        while f"rId{rk_i}" in used_r:
+            rk_i += 1
+        rid_e = f"rId{rk_i}"
+        rel_e = ET.SubElement(sl_rels_el, f"{{{REL_NS}}}Relationship")
+        rel_e.set("Id", rid_e)
+        rel_e.set("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image")
+        rel_e.set("Target", posixpath.relpath(emblem_media_part, posixpath.dirname(slide_part_name)))
+        ct_defaults.setdefault("png", "image/png")
+
+        pic_node = ET.Element(f"{{{P_NS}}}pic")
+        nv_pic = ET.SubElement(pic_node, f"{{{P_NS}}}nvPicPr")
+        ET.SubElement(nv_pic, f"{{{P_NS}}}cNvPr", id=str(shape_id), name=f"UserEmblem {shape_id}")
+        c_nv_pic = ET.SubElement(nv_pic, f"{{{P_NS}}}cNvPicPr")
+        ET.SubElement(c_nv_pic, f"{{{A_NS}}}picLocks", noChangeAspect="1")
+        ET.SubElement(nv_pic, f"{{{P_NS}}}nvPr")
+
+        bf = ET.SubElement(pic_node, f"{{{P_NS}}}blipFill")
+        ET.SubElement(bf, f"{{{A_NS}}}blip", {f"{{{R_NS}}}embed": rid_e})
+        st_e = ET.SubElement(bf, f"{{{A_NS}}}stretch")
+        ET.SubElement(st_e, f"{{{A_NS}}}fillRect")
+
+        sp_pr_e = ET.SubElement(pic_node, f"{{{P_NS}}}spPr")
+        xf_e = ET.SubElement(sp_pr_e, f"{{{A_NS}}}xfrm")
+        ET.SubElement(xf_e, f"{{{A_NS}}}off", x=str(int(round(fx * EMU_PER_PT))), y=str(int(round(fy * EMU_PER_PT))))
+        ET.SubElement(xf_e, f"{{{A_NS}}}ext", cx=str(max(12700, int(round(fit_w * EMU_PER_PT)))), cy=str(max(12700, int(round(fit_h * EMU_PER_PT)))))
+        pg_e = ET.SubElement(sp_pr_e, f"{{{A_NS}}}prstGeom", prst="rect")
+        ET.SubElement(pg_e, f"{{{A_NS}}}avLst")
+        sp_tree_el.append(pic_node)
+        return pic_node
+
     pic_counter = [1]
-    stats = {"slots_updated": 0, "slots_hidden": 0, "charts_updated": 0, "tables_updated": 0, "pics_replaced": 0, "pics_hidden": 0}
+    stats = {"slots_updated": 0, "slots_hidden": 0, "charts_updated": 0, "tables_updated": 0, "pics_replaced": 0, "pics_hidden": 0, "emblems_placed": 0}
     chart_data_errors: list[dict[str, Any]] = []
+    cluster_char_errors: list[dict[str, Any]] = []
+    c_slides_by_no = {
+        int(sl["slide"]): sl
+        for sl in ((c_data.get("slides") if isinstance(c_data, dict) else None) or [])
+        if isinstance(sl, dict) and "slide" in sl
+    }
+    c_scenes_by_no = {
+        int(item["slide"]): str(item.get("target_scene") or "")
+        for item in ((c_data.get("slide_scenes") if isinstance(c_data, dict) else None) or [])
+        if isinstance(item, dict) and "slide" in item
+    }
     fp_coerced = _coerce_font_profile(font_profile)
     callout_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC Medium")
 
@@ -2278,7 +2354,66 @@ def rewrite_deck_in_place(
 
         slot_specs_raw = sl_spec.get("slots", {})
         by_key: dict[str, Any] = {str(k): v for k, v in slot_specs_raw.items()}
+        # Resolve split single-character clusters (e.g. 4-box cover calligraphy titles & TOC [目][录]) automatically
+        c_sl_entry = c_slides_by_no.get(s_idx) or {}
+        slide_clusters = list(c_sl_entry.get("char_clusters") or [])
+        if not slide_clusters and sp_items:
+            synth_slots = []
+            for sid_c, sp_c in sp_items:
+                tx_c = "".join(t.text or "" for t in sp_c.findall(f".//{{{A_NS}}}t")).strip()
+                szs_c = [
+                    int(r.get("sz", "0")) / 100.0
+                    for r in sp_c.findall(f".//{{{A_NS}}}rPr")
+                    if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
+                ]
+                synth_slots.append({
+                    "slot_id": sid_c,
+                    "text": tx_c,
+                    "box_pt": list(sp_boxes[sid_c]),
+                    "max_pt": max(szs_c) if szs_c else 14.0,
+                    "single_char": len(re.sub(r"\s+", "", tx_c)) == 1,
+                })
+            slide_clusters = detect_char_clusters(
+                synth_slots,
+                slide_idx=s_idx,
+                total_slides=len(slide_parts),
+                target_scene=c_scenes_by_no.get(s_idx, ""),
+                slide_size_pt=slide_size_pt,
+            )
+
+        auto_merged_remove_ids: set[str] = set()
+        if slide_clusters:
+            s_area_obs = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+            obs_boxes = (
+                [pb for _pe, pb in pic_items if 1200.0 <= (pb[2] * pb[3]) < 0.58 * s_area_obs]
+                + list(chart_boxes)
+                + list(table_boxes)
+            )
+            # Also normalize numeric-index keys into canonical sXX_tYY keys for cluster resolution
+            norm_by_key = dict(by_key)
+            for idx_k, (sid_k, _el_k) in enumerate(sp_items):
+                if sid_k not in norm_by_key and str(idx_k) in norm_by_key:
+                    norm_by_key[sid_k] = norm_by_key[str(idx_k)]
+            c_plan = resolve_cluster_rewrite_plan(
+                slide_clusters,
+                norm_by_key,
+                hide_slot_ids,
+                sp_boxes,
+                slide_size_pt=slide_size_pt,
+                obstacle_boxes=obs_boxes,
+            )
+            for r_err in c_plan.get("repeated_char_errors") or []:
+                cluster_char_errors.append({"slide": s_idx, **r_err})
+            by_key.update(c_plan.get("slot_overrides") or {})
+            hide_slot_ids |= set(c_plan.get("extra_hide_slot_ids") or set())
+            auto_merged_remove_ids = set(c_plan.get("auto_remove_slot_ids") or set())
+            merged_rm_els = expand_and_merge_cluster_in_slide_xml(c_plan, dict(sp_items), sp_boxes)
+            to_remove_els.extend(merged_rm_els)
+
         for idx, (sid, sp_el) in enumerate(sp_items):
+            if sid in auto_merged_remove_ids:
+                stats["slots_hidden"] += 1
+                continue
             sp_val = by_key.get(sid)
             if sp_val is None:
                 sp_val = by_key.get(str(idx))
@@ -2540,11 +2675,17 @@ def rewrite_deck_in_place(
                 to_remove_els.append(pic_el)
                 stats["pics_hidden"] += 1
 
-        # In scientific mode, scrub unreplaced donor university corner emblems (<p:pic> or vector SVG <p:grpSp>)
-        if eff_visual_mode == "scientific":
+        # In scientific mode (or when --emblem is supplied), scrub donor crests or replace/stamp user university emblem
+        stamped_emblem_on_slide = False
+        if eff_visual_mode == "scientific" and not is_custom_user_template:
             for pi_e, (pic_el_e, p_box_e) in enumerate(pic_items):
                 if pi_e not in pic_specs and pi_e not in hide_pic_ids and _is_academic_corner_emblem(pic_el_e, p_box_e, slide_size_pt[0], slide_size_pt[1], slide_idx=s_idx):
                     to_remove_els.append(pic_el_e)
+                    if emblem_media_part is not None and not stamped_emblem_on_slide:
+                        max_sp_id += 1
+                        _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, p_box_e, max_sp_id)
+                        stats["emblems_placed"] += 1
+                        stamped_emblem_on_slide = True
             for ch_e in list(sp_tree):
                 if ch_e.tag.split("}")[-1] == "grpSp":
                     xf_e = ch_e.find(f".//{{{A_NS}}}xfrm")
@@ -2558,6 +2699,32 @@ def rewrite_deck_in_place(
                         )
                         if _is_academic_corner_emblem(ch_e, bx_e, slide_size_pt[0], slide_size_pt[1], slide_idx=s_idx):
                             to_remove_els.append(ch_e)
+                            if emblem_media_part is not None and not stamped_emblem_on_slide:
+                                max_sp_id += 1
+                                _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, bx_e, max_sp_id)
+                                stats["emblems_placed"] += 1
+                                stamped_emblem_on_slide = True
+        if emblem_media_part is not None and s_idx == 1 and not stamped_emblem_on_slide:
+            # Stamp crisp user university emblem in a non-overlapping top header corner on cover slide
+            emb_h = 46.0
+            emb_w = min(165.0, max(46.0, emb_h * emblem_aspect))
+            cand_corners = [
+                (slide_size_pt[0] - emb_w - 26.0, 18.0, emb_w, emb_h),
+                (26.0, 18.0, emb_w, emb_h),
+            ]
+            chosen_corner = cand_corners[0]
+            for cbx in cand_corners:
+                overlaps_txt = any(
+                    (min(cbx[0] + cbx[2], kbx[0] + kbx[2]) - max(cbx[0], kbx[0])) > 4.0
+                    and (min(cbx[1] + cbx[3], kbx[1] + kbx[3]) - max(cbx[1], kbx[1])) > 4.0
+                    for _ks, _ke, kbx in kept_slot_items
+                )
+                if not overlaps_txt:
+                    chosen_corner = cbx
+                    break
+            max_sp_id += 1
+            _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, chosen_corner, max_sp_id)
+            stats["emblems_placed"] += 1
 
         hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
         hidden_tables = {int(i) for i in sl_spec.get("hide_tables", [])}
@@ -2914,6 +3081,7 @@ def rewrite_deck_in_place(
     stats["privacy_sanitize"] = sanitize_pptx_zmap(
         zmap,
         title=str(spec.get("title") or "OpenPPT Presentation"),
+        strip_corner_logos=not is_custom_user_template or bool(spec.get("strip_corner_logos", False)),
     )
 
     stats.pop("_defocused_bg_parts", None)
@@ -2922,13 +3090,14 @@ def rewrite_deck_in_place(
         for k, v in zmap.items():
             zout.writestr(k, v)
 
-    audit = audit_faithful_pptx(dest_p, extra_forbidden=merged_extra_forbidden)
     c_for_visual = c_data if isinstance(c_data, dict) else extract_slot_contract(src_p)
+    audit = audit_faithful_pptx(dest_p, extra_forbidden=merged_extra_forbidden, contract=c_for_visual)
     visual_audit = verify_visual_assets(spec, c_for_visual, mode=eff_visual_mode)
     audit["visual_audit"] = visual_audit
     audit["visual_issues"] = int(visual_audit.get("visual_issues", 0))
     audit["chart_issues"] = chart_data_errors
-    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors)
+    audit["cluster_char_issues"] = cluster_char_errors
+    audit["hard_issues"] = int(audit.get("hard_issues", 0)) + len(chart_data_errors) + len(cluster_char_errors)
     if not bool(spec.get("allow_visual_warnings", False)):
         audit["hard_issues"] = int(audit.get("hard_issues", 0)) + audit["visual_issues"]
     return {
@@ -2944,8 +3113,9 @@ def audit_faithful_pptx(
     pptx_path: str | Path,
     *,
     extra_forbidden: Optional[list[str]] = None,
+    contract: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Audit rewritten PPTX for template leaks, middle dots, timing/audio debris, and OOXML health."""
+    """Audit rewritten PPTX for template leaks, middle dots, structural mismatches, blank voids, duplicate charts, and OOXML health."""
     p = Path(pptx_path)
     patterns = list(FORBIDDEN_PATTERNS) + [str(x) for x in (extra_forbidden or []) if str(x).strip()]
     leaks: list[dict[str, Any]] = []
@@ -2954,6 +3124,11 @@ def audit_faithful_pptx(
     audio_parts = 0
     empty_ext_lsts = 0
     unmapped_rids = 0
+    duplicate_charts: list[dict[str, Any]] = []
+    scene_mismatches: list[dict[str, Any]] = []
+    hollow_slides: list[dict[str, Any]] = []
+    layout_warnings: list[dict[str, Any]] = []
+    chart_fingerprints: dict[tuple[Any, ...], tuple[int, str]] = {}
 
     with zipfile.ZipFile(str(p), "r") as z:
         zmap = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
@@ -2964,7 +3139,15 @@ def audit_faithful_pptx(
     unverified_fonts: set[str] = set()
 
     audio_parts = sum(1 for k in zmap if k.lower().endswith((".mp3", ".wav", ".m4a", ".mp4")))
-    slide_parts, _ = _slide_paths_and_size(zmap)
+    slide_parts, (sw_aud, sh_aud) = _slide_paths_and_size(zmap)
+    total_sl_aud = len(slide_parts)
+    slide_area_aud = max(1.0, sw_aud * sh_aud)
+    scene_by_slide_aud = {
+        int(it["slide"]): str(it.get("target_scene") or "")
+        for it in ((contract.get("slide_scenes") if isinstance(contract, dict) else None) or [])
+        if isinstance(it, dict) and "slide" in it
+    }
+    is_custom_tpl_aud = bool(isinstance(contract, dict) and contract.get("custom_user_template"))
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
         root = ET.fromstring(zmap[sp_part])
@@ -2994,6 +3177,107 @@ def audit_faithful_pptx(
             for r_el in ET.fromstring(zmap[rels_p]):
                 if r_el.get("TargetMode") != "External":
                     r_map_aud[r_el.get("Id") or ""] = _resolve_rel(sp_part, r_el.get("Target", ""))
+
+        # Inspect spatial occupancy, overcrowding, scene structure, and chart data fingerprints
+        sp_tree_aud = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        active_boxes: list[tuple[float, float, float, float]] = []
+        nonempty_text_cnt = 0
+        vis_chart_cnt = 0
+        vis_table_cnt = 0
+        vis_content_pic_cnt = 0
+        if sp_tree_aud is not None:
+            for ln_a, el_a, bx_a in _iter_tree_world(sp_tree_aud):
+                ax, ay, aw, ah = bx_a
+                if aw <= 2.0 or ah <= 2.0 or ax >= sw_aud - 2.0 or ay >= sh_aud - 2.0:
+                    continue
+                if ln_a == "sp":
+                    tx_a = "".join(t.text or "" for t in el_a.findall(f".//{{{A_NS}}}t")).strip()
+                    if tx_a:
+                        nonempty_text_cnt += 1
+                        active_boxes.append(bx_a)
+                        # Check severe text overcrowding inside bounded multi-char text boxes
+                        u_a = cjk_units(tx_a)
+                        if u_a >= 8.0 and aw >= 40.0 and ah >= 16.0:
+                            sz_list_a = [
+                                int(r.get("sz", "0")) / 100.0
+                                for r in el_a.findall(f".//{{{A_NS}}}rPr")
+                                if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
+                            ]
+                            pt_a = max(sz_list_a) if sz_list_a else 12.0
+                            est_text_area = u_a * (pt_a * 1.06) * (pt_a * 1.32)
+                            if est_text_area > (aw * ah) * 2.05:
+                                layout_warnings.append({
+                                    "slide": s_idx,
+                                    "type": "overcrowded_textbox",
+                                    "sample": tx_a[:22],
+                                    "detail": f"第 {s_idx} 页文本框内容超出物理框面积约 {est_text_area / max(1.0, aw * ah):.1f} 倍，可能发生拥挤或遮挡",
+                                })
+                elif ln_a == "pic":
+                    p_area = aw * ah
+                    if 1600.0 <= p_area < 0.58 * slide_area_aud:
+                        vis_content_pic_cnt += 1
+                        active_boxes.append(bx_a)
+                elif ln_a == "graphicFrame":
+                    if el_a.find(f".//{{{A_NS}}}tbl") is not None:
+                        vis_table_cnt += 1
+                        active_boxes.append(bx_a)
+                    ch_el_f = el_a.find(f".//{{{C_NS}}}chart")
+                    if ch_el_f is not None:
+                        is_dec_f = aw < 195.0 or ah < 115.0 or s_idx == 1
+                        if not is_dec_f:
+                            vis_chart_cnt += 1
+                        active_boxes.append(bx_a)
+
+        sc_aud = scene_by_slide_aud.get(s_idx, "cover" if s_idx == 1 else ("closing" if s_idx == total_sl_aud else ""))
+        is_content_aud = s_idx not in (1, total_sl_aud) and sc_aud not in ("cover", "toc", "closing", "section_divider")
+        if is_content_aud and not is_custom_tpl_aud:
+            if sc_aud == "comparison_table" and vis_table_cnt == 0 and nonempty_text_cnt < 6:
+                scene_mismatches.append({
+                    "slide": s_idx,
+                    "scene": sc_aud,
+                    "detail": f"第 {s_idx} 页目标场景为 comparison_table，但无表格且仅有 {nonempty_text_cnt} 个文本块（疑似抽到封面/过渡页）",
+                    "action": f"运行 openppt swap-slide --slide {s_idx} --scene comparison_table 更换带真实表格的母版页",
+                })
+            elif nonempty_text_cnt <= 1 and vis_chart_cnt == 0 and vis_table_cnt == 0 and vis_content_pic_cnt == 0:
+                hollow_slides.append({
+                    "slide": s_idx,
+                    "scene": sc_aud,
+                    "detail": f"第 {s_idx} 页内容几乎全空（文本块={nonempty_text_cnt}，图表/表格/配图=0）",
+                    "action": f"补充槽位内容或运行 openppt swap-slide --slide {s_idx} 换页",
+                })
+
+        # Grid occupancy check on content slides (24x14 coarse body grid over y in [16%..90%])
+        if is_content_aud and active_boxes:
+            gx_n, gy_n = 24, 14
+            grid = np.zeros((gy_n, gx_n), dtype=bool)
+            by0_pt, by1_pt = sh_aud * 0.16, sh_aud * 0.90
+            bh_pt = max(1.0, by1_pt - by0_pt)
+            for bx0, by0, bw0, bh0 in active_boxes:
+                ix0 = max(0, min(gx_n - 1, int(((bx0) / max(1.0, sw_aud)) * gx_n)))
+                ix1 = max(0, min(gx_n, int(((bx0 + bw0) / max(1.0, sw_aud)) * gx_n) + 1))
+                iy0 = max(0, min(gy_n - 1, int(((by0 - by0_pt) / bh_pt) * gy_n)))
+                iy1 = max(0, min(gy_n, int(((by0 + bh0 - by0_pt) / bh_pt) * gy_n) + 1))
+                if by0 + bh0 > by0_pt and by0 < by1_pt:
+                    grid[iy0:iy1, ix0:ix1] = True
+            cov_frac = float(grid.mean())
+            left_frac = float(grid[:, : gx_n // 2 - 1].mean())
+            right_frac = float(grid[:, gx_n // 2 + 1 :].mean())
+            if cov_frac < 0.08 and vis_chart_cnt == 0 and vis_table_cnt == 0 and vis_content_pic_cnt == 0:
+                hollow_slides.append({
+                    "slide": s_idx,
+                    "scene": sc_aud,
+                    "coverage_pct": round(cov_frac * 100.0, 1),
+                    "detail": f"第 {s_idx} 页主体有效面积占比仅 {cov_frac * 100.0:.1f}%，存在严重炸页留空",
+                })
+            elif (left_frac == 0.0 and right_frac >= 0.18) or (right_frac == 0.0 and left_frac >= 0.18):
+                empty_half = "左半幅" if left_frac == 0.0 else "右半幅"
+                layout_warnings.append({
+                    "slide": s_idx,
+                    "scene": sc_aud,
+                    "type": "half_slide_empty_void",
+                    "detail": f"第 {s_idx} 页{empty_half}无任何文字、图表或内容配图，建议检查是否漏填图片或用 swap-slide 换页",
+                })
+
         for ch_ref_a in root.findall(f".//{{{C_NS}}}chart"):
             cp_a = r_map_aud.get(ch_ref_a.get(f"{{{R_NS}}}id", ""), "")
             if cp_a and cp_a in zmap:
@@ -3002,13 +3286,39 @@ def audit_faithful_pptx(
                 for t_a in c_rt_a.findall(f".//{{{C_NS}}}title//{{{A_NS}}}t"):
                     if t_a.text:
                         chart_texts.append(t_a.text)
+                cats_fp: list[str] = []
                 for str_c in c_rt_a.findall(f".//{{{C_NS}}}cat//{{{C_NS}}}v"):
                     if str_c.text:
                         chart_texts.append(str_c.text)
+                        cats_fp.append(str_c.text.strip())
                 if has_lg_a:
                     for ser_v in c_rt_a.findall(f".//{{{C_NS}}}ser/{{{C_NS}}}tx//{{{C_NS}}}v"):
                         if ser_v.text:
                             chart_texts.append(ser_v.text)
+                # Fingerprint numeric series values on non-decorative charts to catch duplicate copy-pasted charts
+                if s_idx > 1:
+                    ser_nums: list[tuple[float, ...]] = []
+                    for ser_node in c_rt_a.findall(f".//{{{C_NS}}}ser"):
+                        pts_num: list[float] = []
+                        for nv in ser_node.findall(f"./{{{C_NS}}}val//{{{C_NS}}}pt/{{{C_NS}}}v") + ser_node.findall(f"./{{{C_NS}}}yVal//{{{C_NS}}}pt/{{{C_NS}}}v"):
+                            try:
+                                pts_num.append(round(float(nv.text or "0"), 4))
+                            except Exception:
+                                pass
+                        if len(pts_num) >= 2:
+                            ser_nums.append(tuple(pts_num))
+                    if ser_nums:
+                        fp_key = (tuple(cats_fp[:12]), tuple(ser_nums))
+                        if fp_key in chart_fingerprints:
+                            prev_sl, prev_cp = chart_fingerprints[fp_key]
+                            if prev_cp != cp_a:
+                                duplicate_charts.append({
+                                    "slides": [prev_sl, s_idx],
+                                    "charts": [prev_cp, cp_a],
+                                    "detail": f"第 {prev_sl} 页与第 {s_idx} 页存在数据完全重复的图表，请提供差异化指标或隐藏冗余图表",
+                                })
+                        else:
+                            chart_fingerprints[fp_key] = (s_idx, cp_a)
         full_s = "\n".join(texts + tbl_texts + chart_texts)
         middle_dots += full_s.count("\u00b7") + full_s.count("\u30fb")
         for pat in patterns:
@@ -3053,7 +3363,22 @@ def audit_faithful_pptx(
         "empty_ext_lsts": empty_ext_lsts,
         "unmapped_rids": unmapped_rids,
         "unverified_fonts": sorted_unverified,
+        "duplicate_charts": duplicate_charts,
+        "scene_mismatches": scene_mismatches,
+        "hollow_slides": hollow_slides,
+        "layout_warnings": layout_warnings,
         "privacy": priv,
         "privacy_issues": privacy_issues,
-        "hard_issues": len(leaks) + middle_dots + timing_nodes + audio_parts + unmapped_rids + len(sorted_unverified) + privacy_issues,
+        "hard_issues": (
+            len(leaks)
+            + middle_dots
+            + timing_nodes
+            + audio_parts
+            + unmapped_rids
+            + len(sorted_unverified)
+            + privacy_issues
+            + len(duplicate_charts)
+            + len(scene_mismatches)
+            + len(hollow_slides)
+        ),
     }
