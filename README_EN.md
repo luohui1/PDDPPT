@@ -9,7 +9,8 @@
 ### Corpus-Distilled Native Editable `.pptx` Assembly, Neural Visual Layering & 1-Pass Rewriting Engine for AI Agents
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563EB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-0D9488?style=flat-square)](LICENSE)
+[![Non-Commercial Only](https://img.shields.io/badge/Usage-Non--Commercial%20Only-DC2626?style=flat-square)](NOTICE.md)
+[![Code License](https://img.shields.io/badge/Engine%20Code-MIT%20(Templates%20Restricted)-0D9488?style=flat-square)](LICENSE)
 [![Designer Vaults](https://img.shields.io/badge/Designer%20Templates-371%2B%20(Zero%20Token)-7C3AED?style=flat-square)](#charts-and-vaults)
 [![Native 3D Charts](https://img.shields.io/badge/Native%20.xlsx%20Charts-22%203D%2F2.5D%20Types-EA580C?style=flat-square)](#charts-and-vaults)
 [![Agent Skill & MCP](https://img.shields.io/badge/Agent%20Ready-SKILL.md%20%7C%20CLI%20%7C%20MCP-059669?style=flat-square)](#agent-skill)
@@ -22,14 +23,17 @@
 [Quick Install](#install) |
 [Agent Setup](#agent-skill) |
 [1-Pass Workflows](#workflows) |
-[Charts & Vaults](#charts-and-vaults)
+[Charts & Vaults](#charts-and-vaults) |
+[Copyright & Non-Commercial Notice](#license-and-notice)
 
 </div>
 
 ---
 
-> [!NOTE]
-> **CLI & Package Compatibility**: The official GitHub repository is **`luohui1/PDDPPT`**. Installing the package registers both **`pddppt`** and **`openppt`** as identical CLI entry points (keeping the internal Python module name `openppt` for seamless backward compatibility across existing scripts and AI Agent Skills).
+> [!WARNING]
+> **Non-Commercial Use Only**: This repository and all associated cloud PPTX templates, slide capsules, and display fonts are provided **strictly for personal study and non-commercial academic research**. **Commercial use of any kind** (including commercial presentations, sales/client proposals, paid slide-making services, internal corporate use in for-profit entities, template resale/redistribution, or bundling into paid SaaS / APIs / plugins) is **strictly prohibited**. Copyright of third-party template designs remains with their original authors — see [`NOTICE.md`](NOTICE.md) for full terms.
+
+*Note: Installing from `luohui1/PDDPPT` registers both **`pddppt`** and **`openppt`** as equivalent CLI entry points (retaining the internal Python module name `openppt` for backward compatibility).*
 
 ## 📖 Overview
 
@@ -84,7 +88,7 @@ Includes **22 native OOXML chart types + 5 sky vector overlays** (CAGR jump brid
 | **Anti-Homogenization** | Converges to repetitive blue boxes | Static CSS themes | Frequent template collisions | **Stratified `catalog` across 9+6 color families + cross-run recency cooldown** |
 | **Real Paper Figure Pipeline** | Hallucinates fake diagrams & numbers | Manual screenshot copy-paste | Cannot parse PDF figures | **`paper-figs` extracts 300-DPI arXiv/PDF figures, captions & tables** |
 | **Privacy & Donor Hygiene** | N/A | N/A | Often leaks school crests & watermarks | **7-layer `sanitize` strips crests, corner logos, broken `.rels` & PII** |
-| **Openness & Token Cost** | Tied to proprietary LLM APIs | Frontend coding required | Pay-per-deck cloud upload | **MIT Open Source / Zero-Token public vaults / Runs locally with any Agent** |
+| **Openness & Token Cost** | Tied to proprietary LLM APIs | Frontend coding required | Pay-per-deck cloud upload | **Open Source (Non-Commercial) / Zero-Token vaults / Runs locally with any Agent** |
 
 ---
 
@@ -131,7 +135,7 @@ cd PDDPPT
 pip install -e ".[vault,render]"
 ```
 
-### Optional One-Time Font Pack Sync (24 Free Commercial Display & Calligraphy Fonts)
+### Optional One-Time Font Pack Sync (24 Display & Calligraphy Fonts for Personal Study)
 
 ```bash
 openppt fonts --sync --verify
@@ -288,15 +292,19 @@ openppt rewrite work/custom_assembled.pptx \
 
 ---
 
-## ☁️ Zero-Token Public Cloud Vaults & Font Pack
+## ☁️ Zero-Token Public Cloud Vaults & Font Pack (Non-Commercial Research Only)
 
-Both cloud template vaults are **100% public** and cached on demand under `.cache/openppt/` with **zero API keys required**:
+Both cloud template vaults are publicly accessible and cached on demand under `.cache/openppt/` with **zero API keys required (strictly restricted to personal study and non-commercial academic research)**:
 
-- **3D Flagship Vault (ModelScope)**: `KongFU0/pptx-cool-vault-v12` — `170` full 3D competition/commercial templates (`3,137` slides), `634` single-slide capsules, and `24` free commercial display/calligraphy fonts.
+- **3D Flagship Vault (ModelScope)**: `KongFU0/pptx-cool-vault-v12` — `170` full 3D competition/roadshow templates (`3,137` slides), `634` single-slide capsules, and `24` display/calligraphy fonts.
 - **Academic Scientific Vault (Hugging Face + automatic `hf-mirror.com` failover)**: `Luohui1/scientific-pptx-templates` — `201` scientific, NSFC grant, literature seminar, and thesis defense templates.
 
 ---
 
-## 📄 License
+<a id="license-and-notice"></a>
 
-Released under the [MIT License](LICENSE).
+## ⚠️ Copyright & Non-Commercial License Notice
+
+- **No Ownership of Third-Party Templates**: This repository does **not** hold copyright or commercial licensing rights to third-party PPTX template visual designs. Copyright remains with the original template authors.
+- **Strictly Prohibited Commercial Use & Redistribution**: All cloud-indexed templates and assets are **for personal study and non-commercial academic research only**. Any commercial use, paid service delivery, corporate commercial use, resale, secondary redistribution, or paid SaaS/API bundling is strictly prohibited. For commercial workflows, use only your own legally licensed custom `.pptx` templates via `--template`.
+- **Code vs. Assets**: Original Python engine code and CLI scripts in this repository are released under the MIT License ([`LICENSE`](LICENSE), code only), while all template assets are governed by [`NOTICE.md`](NOTICE.md).

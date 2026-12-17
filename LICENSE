@@ -1,6 +1,6 @@
-MIT License
+MIT License (Original Engine Source Code Only — See Non-Commercial Template Notice Below)
 
-Copyright (c) 2026 OpenPPT Contributors
+Copyright (c) 2026 PDDPPT Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+==============================================================================
+
+IMPORTANT NON-COMMERCIAL RESTRICTION ON TEMPLATES & VISUAL ASSETS:
+
+1. The MIT License above applies ONLY to the original Python engine source code,
+   CLI/MCP scripts, and structured JSON schema definitions under `src/`, `tests/`,
+   and top-level skill configuration files.
+2. This repository does NOT hold copyright or commercial licensing rights to the
+   PowerPoint (.pptx) templates, slide capsules, or third-party display fonts
+   indexed from external cloud vaults.
+3. All built-in / cloud-fetched PPTX templates and outputs derived from them are
+   strictly restricted to PERSONAL STUDY AND NON-COMMERCIAL ACADEMIC RESEARCH.
+   Any commercial use, resale, secondary distribution, or paid SaaS/API bundling
+   is strictly prohibited. See NOTICE.md for full terms.

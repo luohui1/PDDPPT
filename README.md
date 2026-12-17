@@ -9,7 +9,8 @@
 ### 基于 371+ 套真实设计师母版、神经网络分层合成与原生 OOXML 无损改写的 AI 演示文稿引擎
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563EB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-0D9488?style=flat-square)](LICENSE)
+[![Non-Commercial Only](https://img.shields.io/badge/使用限制-仅供个人学习与科研%20%7C%20禁止商用-DC2626?style=flat-square)](NOTICE.md)
+[![Code License](https://img.shields.io/badge/Engine%20Code-MIT%20(Templates%20Restricted)-0D9488?style=flat-square)](LICENSE)
 [![Designer Vaults](https://img.shields.io/badge/真实母版库-371%2B%20套%20(零%20Token)-7C3AED?style=flat-square)](#charts-and-vaults)
 [![Native 3D Charts](https://img.shields.io/badge/原生%20.xlsx%20图表-22%20款%203D%2F2.5D-EA580C?style=flat-square)](#charts-and-vaults)
 [![Agent Skill & MCP](https://img.shields.io/badge/Agent%20生态-SKILL.md%20%7C%20CLI%20%7C%20MCP-059669?style=flat-square)](#agent-skill)
@@ -22,14 +23,17 @@
 [30 秒安装](#install) |
 [Agent 接入](#agent-skill) |
 [一轮直出实战](#workflows) |
-[图表与母版库](#charts-and-vaults)
+[图表与母版库](#charts-and-vaults) |
+[版权与禁商声明](#license-and-notice)
 
 </div>
 
 ---
 
-> [!NOTE]
-> **命令行与包名兼容说明**：本项目 GitHub 仓库已升级为 **`luohui1/PDDPPT`**，安装后同时提供 **`pddppt`** 与 **`openppt`** 两个完全等价的 CLI 命令入口（Python 内部包名保持 `openppt` 兼容现有脚本与 Agent Skill），下方所有命令均可直接复制运行。
+> [!WARNING]
+> **非商业使用声明（禁止商用）**：本仓库及关联云端 PPT 模板、字体与视觉素材**仅供个人学习、高校教学与非营利学术科研使用，严禁用于任何商业用途**（包括但不限于商业产品销售演示、客户提案、付费代做、企业营利性内部使用、转售/二次分发模板，或封装为任何收费 SaaS / 付费 API / 商业插件）。本仓库不持有第三方 PPT 模板版权，详情请务必阅读 [`NOTICE.md`](NOTICE.md)。
+
+*注：安装后同时提供 **`pddppt`** 与 **`openppt`** 两个完全等价的 CLI 命令入口（Python 内部模块名保持 `openppt` 以兼容现有脚本与 Agent Skill），下方指令可直接复制运行。*
 
 ## 📖 项目简介
 
@@ -84,7 +88,7 @@
 | **多轮生成防同质化** | 极易收敛为蓝底白框 | 固定 CSS 主题 | 同行业高频撞模板 | **`catalog` 9+6 色系分层轮转采样 + 跨轮次冷却防撞衫** |
 | **学术论文原图联动** | 编造虚假架构图与虚构数字 | 需手动截图粘贴 | 无法解析 PDF 论文原图 | **`paper-figs` 一键提取 arXiv/PDF 300-DPI 原图与三线表** |
 | **隐私与供体残留清洗** | 无母版概念 | 无 | 经常残留原校徽与赛事水印 | **7 层 `sanitize` 深度脱敏：清校徽、清角标、清作者元数据** |
-| **生态开放与使用成本** | 强绑定特定大模型 API | 需手写前端代码 | 按次收费，文档需上传云端 | **MIT 开源 / 零 Token 公有云母版直连 / 本地运行兼容任意 Agent** |
+| **生态开放与使用成本** | 强绑定特定大模型 API | 需手写前端代码 | 按次收费，文档需上传云端 | **引擎代码开源（禁止商用）/ 零 Token 直连 / 本地运行兼容任意 Agent** |
 
 ### 六大底层工程突破
 
@@ -143,7 +147,7 @@ cd PDDPPT
 pip install -e ".[vault,render]"
 ```
 
-### （可选，首次执行一次）同步 24 款免费商用书法与标题字体
+### （可选，首次执行一次）同步 24 款展示与书法字体（仅限个人学习渲染）
 
 为确保 3D 国赛封面苍劲毛笔书法字与高阶科技标题字在本地渲染时不退化为系统默认黑体，首次安装后建议执行一次字体同步与 SHA-256 完整性校验：
 
@@ -316,15 +320,15 @@ openppt rewrite work/custom_assembled.pptx \
 
 ---
 
-## ☁️ 零 Token 云端母版与免费商用字体库
+## ☁️ 零 Token 云端母版与配套展示字体库（仅供非商业学习研究）
 
-本项目直连两大 **100% 公开免鉴权** 云端资产库，按需拉取并缓存在本地 `.cache/openppt/`，**无需申请任何 API Key 或 Token**：
+本项目直连两大公开免鉴权云端资产库，按需拉取并缓存在本地 `.cache/openppt/`，**无需申请任何 API Key 或 Token（所有模板与字体仅供个人学习与学术科研，严禁商用）**：
 
 | 资产库 | 托管平台与仓库标识 | 规模与内容明细 | 网络高可用保障 |
 | :--- | :--- | :--- | :--- |
-| **3D 旗舰商业与国赛母版库** | ModelScope `KongFU0/pptx-cool-vault-v12` | **170 套**完整 3D 母版（3,137 页）、**634 个**单页原子组件胶囊、9 大明暗色系语义索引 | 国内/海外直连高速拉取，带 SHA 断点缓存复用 |
+| **3D 竞赛与路演母版库** | ModelScope `KongFU0/pptx-cool-vault-v12` | **170 套**完整 3D 母版（3,137 页）、**634 个**单页原子组件胶囊、9 大明暗色系语义索引 | 国内/海外直连高速拉取，带 SHA 断点缓存复用 |
 | **学术科研与答辩母版库** | Hugging Face `Luohui1/scientific-pptx-templates` | **201 套**国自然申报、组会文献精读、开题/毕业答辩、学术评奖母版 | 内置 `huggingface.co` 与 `hf-mirror.com` 自动双活故障切换 |
-| **免费商用展示与书法字体包** | ModelScope `KongFU0/pptx-cool-vault-v12` (`fonts/`) | **24 款**开源/免费商用毛笔书法字、几何科技标题字与无衬线正文字体 | `openppt fonts --sync --verify` 自动校验 TTF/OTF 头与系统注册 |
+| **配套展示与书法字体包** | ModelScope `KongFU0/pptx-cool-vault-v12` (`fonts/`) | **24 款**毛笔书法字、几何科技标题字与无衬线正文字体（仅限个人学习与科研预览） | `openppt fonts --sync --verify` 自动校验 TTF/OTF 头与系统注册 |
 
 ---
 
@@ -343,7 +347,7 @@ openppt rewrite work/custom_assembled.pptx \
 | `openppt render` | 调用 PowerPoint COM（或 LibreOffice 回退）串行渲染 `1920x1080` 单页图与 `overview_grid.png` |
 | `openppt sanitize` | 对单文件或整个模板目录执行 7 层隐私、作者信息、重复机构角标与高校校徽清洗 |
 | `openppt recolor` | 显式将现有 `.pptx` 跨色系无损换肤至指定主题预设（如 `emerald_cyber`、`black_gold`、`crimson_red`） |
-| `openppt fonts` | 下载、校验并向当前操作系统注册 24 款免费商用展示与书法字体 |
+| `openppt fonts` | 下载、校验并向当前操作系统注册 24 款展示与书法字体（仅限非商业学习渲染） |
 | `openppt build` | 纯离线无模板向量构建模式：直接将结构化 `brief.json` 编译为原生 `.pptx` |
 | `openppt audit` / `visual-verify` | 独立执行版面对比度、溢出、配图分辨率、感知哈希判重与隐私泄漏检查 |
 | `openppt mcp` / `schema` | 启动标准 `stdio` MCP Server 或导出完整 `OpenPPTBrief` JSON Schema |
@@ -355,6 +359,8 @@ openppt rewrite work/custom_assembled.pptx \
 ```text
 PDDPPT/
 ├── SKILL.md                      # AI Agent 一轮高水准直出核心技能规范
+├── NOTICE.md                     # 非商业使用限制与第三方模板版权声明（必读）
+├── LICENSE                       # 原创引擎代码许可与模板禁商附加条款
 ├── pyproject.toml                # Python 包构建与可选依赖定义 (vault / render / cutout)
 ├── docs/assets/                  # 明暗自适应 PDDPPT Logo 与 PowerPoint COM 实拍成品展板
 ├── src/openppt/
@@ -373,6 +379,11 @@ PDDPPT/
 
 ---
 
-## 📄 开源协议
+<a id="license-and-notice"></a>
 
-本项目基于 [MIT License](LICENSE) 开源，可自由用于个人学习、学术科研、竞赛路演与商业产品集成。
+## ⚠️ 版权声明与非商业使用许可（重要）
+
+- **本仓库不持有第三方 PPT 模板版权**：云端资产库所索引与引用的 PPTX 模板视觉设计、版式、插画与装饰元素版权均归原作者 / 原设计师所有。
+- **严格禁止任何二次分发与商业使用**：本仓库及关联云端模板资源**仅供个人学习、高校教学与非营利学术科研使用**，严禁用于任何商业销售、客户提案、付费代做、企业营利性活动、模板转售或封装进任何收费 SaaS / API 服务。
+- **代码与模板分立许可**：本仓库中的原创 Python 引擎代码、CLI/MCP 脚本与结构化 Schema 遵循 [LICENSE](LICENSE)（MIT，仅限代码本身）；所有关联 PPT 模板与视觉素材均受 [`NOTICE.md`](NOTICE.md) 非商业条款严格约束。如需在商业场景使用本引擎，请务必通过 `--template` 传入贵司自有版权或已获正规商业授权的 `.pptx` 模板文件。
+- **侵权联系**：若您是相关素材权利人并希望移除对应公开索引，请提交 [Issue](https://github.com/luohui1/PDDPPT/issues)，我们将第一时间下架处理。
