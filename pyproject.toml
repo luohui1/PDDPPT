@@ -7,7 +7,7 @@ name = "openppt"
 version = "0.1.0"
 description = "Corpus-distilled dual-flagship native editable PPTX generation engine"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Non-Commercial (Templates) / MIT (Engine Code Only) - See NOTICE.md" }
 requires-python = ">=3.11"
 keywords = ["pptx", "powerpoint", "ooxml", "ai-agent", "agent-skill", "presentation"]
 dependencies = [
