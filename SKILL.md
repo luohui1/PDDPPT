@@ -1,6 +1,6 @@
 ---
-name: pddpptx
-description: One-pass high-fidelity 3D flagship or real-paper academic .pptx generation from 170+ flagship and 201+ scientific designer templates with anti-homogenization catalog browsing, bespoke scene choreography, automatic spec_template.json, real paper figure extraction, and visual sourcing.
+name: openppt
+description: One-pass high-fidelity 3D flagship or real-paper academic .pptx generation from 170+ flagship and 201+ scientific designer templates with anti-homogenization catalog browsing, bespoke scene choreography, automatic spec_template.json, real paper figure extraction, and u2net neural subject cutout.
 ---
 
 # PDDPPTX (OpenPPT Clean Branch) 1-Pass Creative Execution Guide
