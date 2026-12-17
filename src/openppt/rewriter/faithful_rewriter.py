@@ -36,6 +36,7 @@ from .slot_contract import (
     _slide_paths_and_size,
     cjk_units,
     extract_slot_contract,
+    is_outlined_curve_banner,
     sort_slot_records_visually,
     visual_slot_sort_key,
 )
@@ -620,6 +621,68 @@ def _shift_shape_world_pt(
 
 def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
     _shift_shape_world_pt(sp, dx=dx, dy=dy, dw=dw, dh=dh)
+
+
+def _convert_outlined_curve_banner_to_textbox(
+    sp_el: ET._Element,
+    box: tuple[float, float, float, float],
+    slide_is_dark: bool,
+    primary_hex: str,
+) -> None:
+    """Convert an Illustrator/PPT outlined-curve text `<p:sp>` (`<a:custGeom>`) into a clean native editable text box."""
+    sp_pr = sp_el.find(f"{{{P_NS}}}spPr")
+    if sp_pr is not None:
+        cg = sp_pr.find(f"{{{A_NS}}}custGeom")
+        if cg is not None:
+            pg = ET.Element(f"{{{A_NS}}}prstGeom", prst="rect")
+            ET.SubElement(pg, f"{{{A_NS}}}avLst")
+            sp_pr.replace(cg, pg)
+        for f_tag in ("solidFill", "gradFill", "blipFill", "pattFill", "grpFill"):
+            old_f = sp_pr.find(f"{{{A_NS}}}{f_tag}")
+            if old_f is not None:
+                sp_pr.remove(old_f)
+        if sp_pr.find(f"{{{A_NS}}}noFill") is None:
+            ln_el = sp_pr.find(f"{{{A_NS}}}ln")
+            if ln_el is not None:
+                sp_pr.insert(list(sp_pr).index(ln_el), ET.Element(f"{{{A_NS}}}noFill"))
+            else:
+                sp_pr.append(ET.Element(f"{{{A_NS}}}noFill"))
+    tx_body = sp_el.find(f"{{{P_NS}}}txBody")
+    if tx_body is None:
+        tx_body = ET.SubElement(sp_el, f"{{{P_NS}}}txBody")
+    for ch_tb in list(tx_body):
+        tx_body.remove(ch_tb)
+    ET.SubElement(
+        tx_body,
+        f"{{{A_NS}}}bodyPr",
+        wrap="none",
+        anchor="ctr",
+        lIns="0",
+        rIns="0",
+        tIns="0",
+        bIns="0",
+    )
+    ET.SubElement(tx_body, f"{{{A_NS}}}lstStyle")
+    p_el = ET.SubElement(tx_body, f"{{{A_NS}}}p")
+    ET.SubElement(p_el, f"{{{A_NS}}}pPr", algn="ctr")
+    r_el = ET.SubElement(p_el, f"{{{A_NS}}}r")
+    est_pt = round(min(20.0, max(13.0, box[3] * 0.56)), 1)
+    rpr_el = ET.SubElement(
+        r_el,
+        f"{{{A_NS}}}rPr",
+        lang="zh-CN",
+        sz=str(int(round(est_pt * 100))),
+        b="1",
+        spc="120",
+    )
+    sf_el = ET.SubElement(rpr_el, f"{{{A_NS}}}solidFill")
+    ET.SubElement(
+        sf_el,
+        f"{{{A_NS}}}srgbClr",
+        val="E2F1FF" if slide_is_dark else primary_hex.lstrip("#").upper(),
+    )
+    t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+    t_el.text = "副标题"
 
 
 def apply_slot_spec(
@@ -1887,6 +1950,9 @@ def rewrite_deck_in_place(
                     pic_items.append((el, box))
                     nontext_decor_nodes.append(("pic", el, box))
                     continue
+                if not txt and is_outlined_curve_banner(el, box):
+                    raw_sp_nodes.append((dom_idx, el, box))
+                    continue
                 if not txt:
                     nontext_decor_nodes.append((ln, el, box))
                     continue
@@ -1961,8 +2027,44 @@ def rewrite_deck_in_place(
                 continue
             kept_slot_items.append((sid, sp_el, sp_boxes[sid]))
             if sp_val is not None:
+                cur_tx_b = sp_el.find(f"{{{P_NS}}}txBody")
+                cur_txt = "".join(t.text or "" for t in cur_tx_b.findall(f".//{{{A_NS}}}t")).strip() if cur_tx_b is not None else ""
+                if not cur_txt and is_outlined_curve_banner(sp_el, sp_boxes[sid]):
+                    _convert_outlined_curve_banner_to_textbox(
+                        sp_el,
+                        sp_boxes[sid],
+                        slide_is_dark=slide_is_dark,
+                        primary_hex=str(pal_for_slide.primary),
+                    )
                 if apply_slot_spec(sp_el, sp_val, font_profile):
                     stats["slots_updated"] += 1
+
+        # Fix white top-header text on light-stage donor slides that cover/lack a dark top navigation bar
+        if not slide_is_dark:
+            has_slide_dark_topbar = False
+            for _d_ln_tb, d_el_tb, d_bx_tb in nontext_decor_nodes:
+                if _d_ln_tb == "sp" and d_bx_tb[1] <= 18.0 and d_bx_tb[2] >= 280.0 and d_bx_tb[3] <= 72.0:
+                    sp_pr_tb = d_el_tb.find(f"{{{P_NS}}}spPr")
+                    if sp_pr_tb is not None:
+                        lums_tb = [
+                            lum
+                            for clr in sp_pr_tb.findall(f".//{{{A_NS}}}srgbClr")
+                            if (lum := _hex_luminance(clr.get("val", ""))) is not None
+                        ]
+                        if lums_tb and min(lums_tb) < 0.45:
+                            has_slide_dark_topbar = True
+                            break
+            has_full_height_light_columns = sum(
+                1 for _d_ln_c, _d_el_c, d_bx_c in nontext_decor_nodes
+                if d_bx_c[1] <= 4.0 and d_bx_c[3] >= slide_size_pt[1] * 0.85 and 80.0 <= d_bx_c[2] <= 260.0
+            ) >= 2
+            if has_full_height_light_columns and not has_slide_dark_topbar:
+                prim_hex = str(pal_for_slide.primary).lstrip("#").upper()
+                for _ksid_h, kel_h, (_kx_h, ky_h, _kw_h, kh_h) in kept_slot_items:
+                    if ky_h <= 36.0 and kh_h <= 48.0:
+                        for clr_h in kel_h.findall(f".//{{{A_NS}}}rPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr"):
+                            if (_hex_luminance(clr_h.get("val", "")) or 0.0) > 0.78:
+                                clr_h.set("val", prim_hex)
 
         # Remove orphan backing pill capsules & adjacent left bullet icons belonging exclusively to hidden slots
         if hidden_slot_boxes:

@@ -99,6 +99,16 @@ _GENERIC_SYNC_PLACEHOLDERS: set[str] = {
 }
 
 
+def is_outlined_curve_banner(el: ET._Element, box: tuple[float, float, float, float]) -> bool:
+    """Detect Illustrator/PPT converted-to-curves text strips (<p:sp> with <a:custGeom> and >=35 glyph subpaths)."""
+    w, h = box[2], box[3]
+    if not (14.0 <= h <= 56.0 and w >= 160.0 and (w / max(1.0, h)) >= 5.5):
+        return False
+    if el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}custGeom") is None:
+        return False
+    return len(el.findall(f".//{{{A_NS}}}moveTo")) >= 35
+
+
 def _resolve_rel(owner_part: str, target: str) -> str:
     if target.startswith("/"):
         return target.lstrip("/")
@@ -385,31 +395,35 @@ def extract_slot_contract(
 
     slides_out: list[dict[str, Any]] = []
     label_occurrences: dict[str, list[dict[str, Any]]] = {}
-    media_cache: dict[str, tuple[int, int, float, float]] = {}
+    media_cache: dict[str, tuple[int, int, float, float, float]] = {}
     detected_donor_brands: set[str] = set()
     explicit_brand_re = re.compile(r"(慧灵办公|LOGO\s*HERE|某某科技|某某大学|某某学院)", re.IGNORECASE)
 
-    def _inspect_media(part_name: str) -> tuple[int, int, float, float]:
+    def _inspect_media(part_name: str) -> tuple[int, int, float, float, float]:
         if part_name in media_cache:
             return media_cache[part_name]
         blob = zmap.get(part_name)
         if not blob:
-            media_cache[part_name] = (0, 0, 0.0, 0.0)
-            return (0, 0, 0.0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0)
+            return (0, 0, 0.0, 0.0, 0.0)
         try:
             with Image.open(io.BytesIO(blob)) as im:
                 iw, ih = im.size
                 alpha_frac = 0.0
                 opaque_frac = 1.0
+                hard_of_vis = 1.0
                 if im.mode in ("RGBA", "LA") or "transparency" in im.info:
                     rgba = im.convert("RGBA")
-                    thumb = rgba.resize((min(64, max(1, iw)), min(64, max(1, ih))), Image.Resampling.NEAREST)
+                    thumb = rgba.resize((min(96, max(1, iw)), min(96, max(1, ih))), Image.Resampling.NEAREST)
                     arr = np.asarray(thumb, dtype=np.uint8)
-                    alpha_frac = float((arr[..., 3] < 240).mean())
-                    opaque_frac = float((arr[..., 3] >= 245).mean())
-                media_cache[part_name] = (int(iw), int(ih), round(alpha_frac, 3), round(opaque_frac, 3))
+                    a_ch = arr[..., 3]
+                    alpha_frac = float((a_ch < 240).mean())
+                    opaque_frac = float((a_ch >= 245).mean())
+                    vis_mask = a_ch >= 32
+                    hard_of_vis = float((a_ch[vis_mask] >= 230).mean()) if vis_mask.any() else 0.0
+                media_cache[part_name] = (int(iw), int(ih), round(alpha_frac, 3), round(opaque_frac, 3), round(hard_of_vis, 3))
         except Exception:
-            media_cache[part_name] = (0, 0, 0.0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0)
         return media_cache[part_name]
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
@@ -466,6 +480,20 @@ def extract_slot_contract(
                 sp_blip_fill = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
                 if not text and sp_blip_fill is not None and sp_blip_fill.find(f".//{{{A_NS}}}blip") is not None:
                     ln = "pic"
+                elif not text and is_outlined_curve_banner(el, box):
+                    est_pt = round(min(22.0, max(13.0, box[3] * 0.56)), 1)
+                    est_chars = max(8, min(22, int(round(box[2] / max(14.0, est_pt * 1.15)))))
+                    synth_txt = "转曲副标题" + ("文本" * max(1, (est_chars - 5) // 2))
+                    info = {
+                        "text": synth_txt[:est_chars],
+                        "paragraphs": [synth_txt[:est_chars]],
+                        "max_pt": est_pt,
+                        "bold": True,
+                        "fonts": [],
+                        "colors": ["FFFFFF"],
+                    }
+                    raw_sp_candidates.append((dom_idx, shape_name or "outlined_curve_banner", box, info))
+                    continue
                 else:
                     if not text and not include_empty:
                         continue
@@ -483,23 +511,25 @@ def extract_slot_contract(
                 is_tiled = bf_node is not None and bf_node.find(f"{{{A_NS}}}tile") is not None
                 w, h = box[2], box[3]
                 area = round(w * h, 1)
-                px_w, px_h, alpha_frac, opaque_frac = _inspect_media(media_part)
+                px_w, px_h, alpha_frac, opaque_frac, hard_of_vis = _inspect_media(media_part)
                 aspect_max = max(w, h) / max(1.0, min(w, h))
                 is_hard_cutout_subject = (
                     not has_svg
                     and not is_tiled
                     and alpha_frac >= 0.15
-                    and 0.055 <= opaque_frac <= 0.88
-                    and min(w, h) >= 38.0
-                    and area >= 2200.0
+                    and area >= 1400.0
                     and area < 0.45 * slide_area
-                    and aspect_max <= 2.65
+                    and min(w, h) >= 20.0
+                    and (
+                        (0.055 <= opaque_frac <= 0.88 and min(w, h) >= 38.0 and aspect_max <= 2.65)
+                        or (hard_of_vis >= 0.24 and opaque_frac >= 0.035)
+                    )
                 )
                 if area >= 0.65 * slide_area:
                     p_role = "backdrop_photo"
                 elif is_hard_cutout_subject:
                     p_role = "content_photo"
-                elif not has_svg and not is_tiled and alpha_frac >= 0.45 and (
+                elif not has_svg and not is_tiled and alpha_frac >= 0.45 and hard_of_vis < 0.24 and (
                     min(w, h) >= 54.0
                     or alpha_frac >= 0.75
                     or aspect_max >= 3.2
