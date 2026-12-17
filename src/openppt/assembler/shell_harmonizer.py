@@ -942,9 +942,9 @@ def auto_build_harmonize_spec(
                     elif (
                         need_graft_anchor_header
                         and bx
-                        and -24 <= bx[1] <= 52
-                        and bx[3] <= 76
-                        and (bx[1] + bx[3]) <= 88
+                        and -60 <= bx[1] <= 52
+                        and bx[3] <= 135
+                        and (bx[1] + bx[3]) <= 98
                         and (bx[2] * bx[3]) < sw_pt * sh_pt * 0.22
                     ):
                         remove_paths.append(k_p)
@@ -954,18 +954,28 @@ def auto_build_harmonize_spec(
                     (need_graft_anchor_header or ref_tc is not None)
                     and k_p.count(".") >= 2
                     and k_p not in remove_paths
-                    and v_el.tag.endswith("}sp")
                 ):
                     top_grp = idx_map.get(".".join(k_p.split(".")[:2]))
                     gbx = _shape_box_pt(top_grp) if top_grp is not None else None
                     bx = _shape_box_pt(v_el)
                     tx = "".join(t.text or "" for t in v_el.findall(".//" + qn("a:t"))).strip()
                     if (
-                        tx
+                        v_el.tag.endswith("}sp")
+                        and tx
                         and bx
                         and -24 <= bx[1] <= 44
                         and bx[3] <= 56
                         and (gbx is None or (gbx[1] <= 36 and gbx[3] <= 115))
+                    ):
+                        remove_paths.append(k_p)
+                    elif (
+                        need_graft_anchor_header
+                        and bx
+                        and -60 <= bx[1] <= 36
+                        and 8 < (bx[1] + bx[3]) <= 88
+                        and bx[3] <= 135
+                        and bx[2] >= 180
+                        and (bx[2] * bx[3]) < sw_pt * sh_pt * 0.16
                     ):
                         remove_paths.append(k_p)
             # Check whether scientific donor lacks top header & bottom rule

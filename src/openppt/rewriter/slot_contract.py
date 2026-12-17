@@ -1337,6 +1337,7 @@ def extract_slot_contract(
         suspect_overlays: list[dict[str, Any]] = []
         own_fill_slot_ids: set[str] = set()
         opaque_bg_cards: list[tuple[tuple[float, float, float, float], str]] = []
+        frame_wall_boxes: list[tuple[float, float, float, float]] = []
 
         for ch in sp_tree:
             ch_ln = ch.tag.split("}")[-1]
@@ -1371,6 +1372,9 @@ def extract_slot_contract(
                 sp_fill = _extract_shape_fill_info(el, theme_colors)
                 if sp_fill["has_own_fill"] and sp_fill["fill_alpha"] >= 0.72 and (box[2] * box[3]) < 0.85 * slide_area:
                     opaque_bg_cards.append((box, sp_fill["fill_hex"]))
+                has_ln_border = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln/{{{A_NS}}}solidFill") is not None or el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln/{{{A_NS}}}gradFill") is not None
+                if (sp_fill["has_own_fill"] or has_ln_border) and 2400.0 <= (box[2] * box[3]) < 0.80 * slide_area:
+                    frame_wall_boxes.append(box)
 
                 tx_body = el.find(f"{{{P_NS}}}txBody")
                 if tx_body is None:
@@ -1735,14 +1739,21 @@ def extract_slot_contract(
             sx, sy, sw_s, sh_s = (float(v) for v in sl["box_pt"])
             free_r = max(0.0, (sw - 34.0) - (sx + sw_s))
             free_b = max(0.0, (sh - 24.0) - (sy + sh_s))
+            # Clamp expansion inside any enclosing card/panel frame wall (including translucent bordered glass panels)
+            for fx, fy, fw, fh in frame_wall_boxes:
+                if (fx - 4.0 <= sx) and (sx + sw_s <= fx + fw + 6.0) and (fy - 4.0 <= sy) and (sy + sh_s <= fy + fh + 6.0):
+                    if fw > sw_s + 8.0 or fh > sh_s + 8.0:
+                        free_r = min(free_r, max(0.0, (fx + fw - 10.0) - (sx + sw_s)))
+                        free_b = min(free_b, max(0.0, (fy + fh - 8.0) - (sy + sh_s)))
+            eff_sh_band = max(sh_s * 1.75, 34.0)
             for oid, (ox, oy, ow, oh) in obstacle_boxes:
                 if oid == sl["slot_id"]:
                     continue
                 if ox <= sx <= ox + ow and oy <= sy and sx + sw_s <= ox + ow and sy + sh_s <= oy + oh:
                     continue
-                v_ov = min(sy + sh_s, oy + oh) - max(sy, oy)
-                if v_ov > min(sh_s, oh) * 0.25 and ox >= sx + sw_s - 4.0:
-                    free_r = min(free_r, max(0.0, ox - (sx + sw_s) - 8.0))
+                v_ov = min(sy + eff_sh_band, oy + oh) - max(sy - 6.0, oy)
+                if v_ov > 4.0 and ox >= sx + sw_s - 6.0:
+                    free_r = min(free_r, max(0.0, ox - (sx + sw_s) - 10.0))
                 h_ov = min(sx + sw_s, ox + ow) - max(sx, ox)
                 if h_ov > min(sw_s, ow) * 0.25 and oy >= sy + sh_s - 4.0:
                     free_b = min(free_b, max(0.0, oy - (sy + sh_s) - 6.0))

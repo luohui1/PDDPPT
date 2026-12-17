@@ -825,9 +825,19 @@ def _structural_requirement_delta(slide: dict[str, Any], req: dict[str, Any]) ->
 
     if max_items is not None:
         if info["explicit_n"] is not None and info["explicit_n"] > max_items + 1:
-            delta -= 14.0
+            delta -= 18.0
         elif info["est_min"] > max_items + 2:
-            delta -= 10.0
+            delta -= 14.0
+        n_t_slide = int(slide.get("n_t", 0) or 0)
+        if max_items <= 4 and n_t_slide > max_items * 3 + 7:
+            delta -= min(28.0, (n_t_slide - (max_items * 3 + 7)) * 2.5)
+
+    target_charts = int(req["target_charts"]) if req.get("target_charts") is not None else None
+    if target_charts is not None and target_charts >= 1:
+        if info["n_charts"] >= target_charts + 2:
+            delta -= 32.0
+        elif info["n_charts"] == target_charts:
+            delta += 12.0
 
     eff_no_chart = (needs_chart is False) or (has_real_data is False)
     eff_yes_data = (has_real_data is True) or (needs_chart is True)

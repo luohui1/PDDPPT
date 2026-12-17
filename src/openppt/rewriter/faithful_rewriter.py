@@ -934,6 +934,14 @@ def apply_slot_spec(
         if nf is not None and opts.get("clear_autofit", True):
             bodyPr.remove(nf)
 
+    # Enable wrapping automatically if a single-line nowrap box receives a long sentence (>15u)
+    if bodyPr is not None and "wrap" not in opts and bodyPr.get("wrap") == "none" and t_val is not None:
+        cand_txt_wrap = str(t_val) if isinstance(t_val, str) else ""
+        r0_chk = txBody.find(f".//{{{A_NS}}}r/{{{A_NS}}}rPr")
+        pt_chk = (int(r0_chk.get("sz", "1400")) / 100.0) if (r0_chk is not None and (r0_chk.get("sz") or "").isdigit()) else 14.0
+        if cjk_units(cand_txt_wrap) >= 15.0 and pt_chk <= 18.5:
+            bodyPr.set("wrap", "square")
+
     if t_val is None:
         return True
 
@@ -1458,6 +1466,7 @@ def update_chart_in_place(
     is_dark_stage: bool = False,
     palette_name: Optional[str] = None,
     ct_defaults: Optional[dict[str, str]] = None,
+    chart_box_pt: Optional[tuple[float, float, float, float]] = None,
 ) -> bool:
     """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place as pure 3D."""
     if chart_part not in zmap:
@@ -1518,6 +1527,7 @@ def update_chart_in_place(
             chart_font,
             xlsx_rel_id="rId1",
             include_internal_title=inc_title,
+            chart_box_pt=chart_box_pt,
         )
 
         target_xlsx = xlsx_part
@@ -3639,12 +3649,14 @@ def _rewrite_deck_in_place_with_tmp(
 
         sp_items: list[tuple[str, ET._Element]] = []
         sp_meta: dict[str, tuple[ET._Element, tuple[float, float, float, float], int]] = {}
+        nontext_sp_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
         pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
         pic_world_indices: list[int] = []
         chart_items: list[tuple[str, Optional[str]]] = []
         chart_frames: list[ET._Element] = []
         chart_boxes: list[tuple[float, float, float, float]] = []
         table_items: list[ET._Element] = []
+        table_boxes: list[tuple[float, float, float, float]] = []
         mask_remove_els = _collect_dark_mask_shapes(sp_tree, theme_colors) if slide_is_dark else []
 
         slot_i = 0
@@ -3653,6 +3665,7 @@ def _rewrite_deck_in_place_with_tmp(
                 tx_body = el.find(f"{{{P_NS}}}txBody")
                 txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
                 if not txt:
+                    nontext_sp_items.append((el, box))
                     continue
                 sid = f"s{s_idx:02d}_t{slot_i:02d}"
                 sp_items.append((sid, el))
@@ -3677,6 +3690,7 @@ def _rewrite_deck_in_place_with_tmp(
                     chart_boxes.append(box)
                 if el.find(f".//{{{A_NS}}}tbl") is not None:
                     table_items.append(el)
+                    table_boxes.append(box)
 
         # 1. Hide specified slots/pics cleanly BEFORE slot edits, or collect to remove after
         hide_slot_ids = {str(x) for x in sl_spec.get("hide_slots", [])} | {
@@ -3976,6 +3990,87 @@ def _rewrite_deck_in_place_with_tmp(
                     stats["pics_hidden"] += len(ghost_pics)
                     stats["ghost_overlays_removed"] = stats.get("ghost_overlays_removed", 0) + len(ghost_pics)
 
+        # Prune orphaned empty badge/pill/speech-bubble/circle backing shapes and orphan mini vector icons
+        if hide_slot_ids or hidden_charts or hidden_tables:
+            removed_set_now = {id(x) for x in to_remove_els}
+            hidden_boxes_all: list[tuple[float, float, float, float]] = [
+                sp_meta[sid][1]
+                for idx_h, (sid, _) in enumerate(sp_items)
+                if (sid in hide_slot_ids or str(idx_h) in hide_slot_ids) and sid in sp_meta
+            ]
+            hidden_boxes_all.extend(chart_boxes[ci] for ci in hidden_charts if 0 <= ci < len(chart_boxes))
+            hidden_boxes_all.extend(table_boxes[ti] for ti in hidden_tables if 0 <= ti < len(table_boxes))
+
+            kept_boxes_all: list[tuple[float, float, float, float]] = [
+                sp_meta[sid][1]
+                for idx_k, (sid, _) in enumerate(sp_items)
+                if sid not in hide_slot_ids and str(idx_k) not in hide_slot_ids and sid in sp_meta
+            ]
+            kept_boxes_all.extend(chart_boxes[ci] for ci in range(len(chart_boxes)) if ci not in hidden_charts)
+            kept_boxes_all.extend(table_boxes[ti] for ti in range(len(table_boxes)) if ti not in hidden_tables)
+
+            def _ov_area(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+                ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+                iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+                return ix * iy
+
+            if hidden_boxes_all:
+                for nt_el, nt_box in nontext_sp_items:
+                    if id(nt_el) in removed_set_now:
+                        continue
+                    bx, by, bw, bh = nt_box
+                    b_area = bw * bh
+                    if b_area < 140.0 or b_area >= 0.16 * slide_area or by <= 52.0:
+                        continue
+                    backs_hidden = any(
+                        ((bx - 8.0 <= hx + hw * 0.5 <= bx + bw + 8.0) and (by - 8.0 <= hy + hh * 0.5 <= by + bh + 8.0))
+                        or (_ov_area(nt_box, (hx, hy, hw, hh)) >= 0.45 * max(1.0, min(b_area, hw * hh)))
+                        for hx, hy, hw, hh in hidden_boxes_all
+                    )
+                    if not backs_hidden:
+                        continue
+                    touches_kept = any(
+                        ((bx - 4.0 <= kx + kw * 0.5 <= bx + bw + 4.0) and (by - 4.0 <= ky + kh * 0.5 <= by + bh + 4.0))
+                        or (_ov_area(nt_box, (kx, ky, kw, kh)) >= 0.12 * max(1.0, min(b_area, kw * kh)))
+                        for kx, ky, kw, kh in kept_boxes_all
+                    )
+                    if not touches_kept:
+                        to_remove_els.append(nt_el)
+                        removed_set_now.add(id(nt_el))
+
+                for ch_top in list(sp_tree):
+                    if not ch_top.tag.endswith("}grpSp") or id(ch_top) in removed_set_now:
+                        continue
+                    if any("".join(t.text or "" for t in ch_top.findall(f".//{{{A_NS}}}t")).strip() for _ in (0,)):
+                        continue
+                    gxf = ch_top.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+                    goff = gxf.find(f"{{{A_NS}}}off") if gxf is not None else None
+                    gext = gxf.find(f"{{{A_NS}}}ext") if gxf is not None else None
+                    if goff is None or gext is None:
+                        continue
+                    gbx = (
+                        float(goff.get("x", "0") or 0) / EMU_PER_PT,
+                        float(goff.get("y", "0") or 0) / EMU_PER_PT,
+                        float(gext.get("cx", "0") or 0) / EMU_PER_PT,
+                        float(gext.get("cy", "0") or 0) / EMU_PER_PT,
+                    )
+                    gx, gy, gw, gh = gbx
+                    if not (80.0 <= gw * gh <= 3800.0 and max(gw, gh) <= 68.0 and gy > 60.0):
+                        continue
+                    gcx, gcy = gx + gw * 0.5, gy + gh * 0.5
+                    paired_hid = any(
+                        (-10.0 <= hx - (gx + gw) <= 44.0 and hy - 14.0 <= gcy <= hy + hh + 24.0)
+                        for hx, hy, hw, hh in hidden_boxes_all
+                    )
+                    paired_kept = any(
+                        (-14.0 <= kx - (gx + gw) <= 56.0 and ky - 18.0 <= gcy <= ky + kh + 28.0)
+                        or (_ov_area(gbx, (kx, ky, kw, kh)) > 10.0)
+                        for kx, ky, kw, kh in kept_boxes_all
+                    )
+                    if paired_hid and not paired_kept:
+                        to_remove_els.append(ch_top)
+                        removed_set_now.add(id(ch_top))
+
         # Release only relationships owned exclusively by deleted shapes. The
         # package reachability pass then prunes their charts, XLSX and images.
         _remove_elements_and_prune(sl_root, sl_rels, to_remove_els)
@@ -4008,6 +4103,7 @@ def _rewrite_deck_in_place_with_tmp(
                         chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
                         continue
             has_ext_chart_title = False
+            overlaps_internal_chart_title = False
             inc_internal_title = True
             if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
                 cx_pt_chk, cy_pt_chk, cw_pt_chk, ch_pt_chk = chart_boxes[ci]
@@ -4016,12 +4112,14 @@ def _rewrite_deck_in_place_with_tmp(
                         continue
                     sx0, sy0, sw0, sh0 = chk_box
                     h_ov = max(0.0, min(cx_pt_chk + cw_pt_chk, sx0 + sw0) - max(cx_pt_chk, sx0))
-                    if h_ov >= 0.30 * min(cw_pt_chk, sw0) and (cy_pt_chk - 38.0) <= (sy0 + sh0) <= (cy_pt_chk + 30.0):
-                        has_ext_chart_title = True
-                        break
+                    if h_ov >= 0.30 * min(cw_pt_chk, sw0):
+                        if (cy_pt_chk - 38.0) <= (sy0 + sh0) <= (cy_pt_chk + 30.0):
+                            has_ext_chart_title = True
+                        if (sy0 + sh0) > (cy_pt_chk + 10.0) and sy0 < (cy_pt_chk + 34.0):
+                            overlaps_internal_chart_title = True
                 if "include_internal_title" in c_spec_i:
                     inc_internal_title = bool(c_spec_i.get("include_internal_title"))
-                elif (
+                elif overlaps_internal_chart_title or (
                     has_ext_chart_title
                     and not str(c_spec_i.get("title") or "").strip()
                     and not str(c_spec_i.get("unit") or "").strip()
@@ -4029,6 +4127,7 @@ def _rewrite_deck_in_place_with_tmp(
                     inc_internal_title = False
                     c_spec_i["include_internal_title"] = False
             donor_chart_bytes = zmap.get(c_part, b"")
+            c_box_cur = chart_boxes[ci] if ci < len(chart_boxes) else None
             if update_chart_in_place(
                 zmap,
                 c_part,
@@ -4038,6 +4137,7 @@ def _rewrite_deck_in_place_with_tmp(
                 is_dark_stage=slide_is_dark,
                 palette_name=resolved_style_hint,
                 ct_defaults=ct_defaults,
+                chart_box_pt=c_box_cur,
             ):
                 stats["charts_updated"] += 1
                 if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
@@ -4071,8 +4171,11 @@ def _rewrite_deck_in_place_with_tmp(
                         eff_ct in VIEW3D_CHART_TYPES
                         and slide_is_dark
                         and bool(c_spec_i.get("show_pedestal", True))
+                        and cw_in >= 1.5
+                        and ch_in >= 1.0
                     )
-                    if (show_ped or trend_info) and cw_in >= 1.5 and ch_in >= 1.0:
+                    eff_trend_info = trend_info if (cw_in >= 2.8 and ch_in >= 1.65) else None
+                    if (show_ped or eff_trend_info) and cw_in >= 1.5 and ch_in >= 1.0:
                         max_sp_id = mount_chart_visual_overlays(
                             sp_tree,
                             sl_rels,
@@ -4085,7 +4188,7 @@ def _rewrite_deck_in_place_with_tmp(
                             gf_box_in=(cx_in, cy_in, cw_in, ch_in),
                             container_box_in=(cx_in, cy_in, cw_in, ch_in),
                             show_pedestal=show_ped,
-                            trend_info=trend_info,
+                            trend_info=eff_trend_info,
                             name_prefix=f"openppt_chart_{ci}",
                             pedestal_name=f"openppt_chart_pedestal_{ci}",
                         ) - 1

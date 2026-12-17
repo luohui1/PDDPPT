@@ -65,15 +65,22 @@ def _strip_md(s: str) -> str:
 
 def _truncate_to_budget(text: str, max_u: float) -> str:
     s = _strip_md(text)
-    if not s or cjk_units(s) <= max_u * 1.1:
+    if not s or cjk_units(s) <= max_u * 1.12:
         return s
+    # Prefer cutting cleanly at natural clause separators before hard slicing
+    for sep in ("：", ":", " | ", " / ", "，", ",", "、", " "):
+        if sep in s:
+            head = s.split(sep)[0].strip()
+            if 3.0 <= cjk_units(head) <= max_u * 1.12:
+                return head
     acc = ""
     for ch in s:
         cand = acc + ch
-        if cjk_units(cand) > max_u * 1.05:
+        if cjk_units(cand) > max_u * 1.08:
             break
         acc = cand
-    return acc.rstrip(" ,;:.、，；：-") or s[: max(1, int(max_u))]
+    cleaned = acc.rstrip(" ,;:.、，；：-的与和及在向从对为")
+    return cleaned if cjk_units(cleaned) >= 2.0 else (acc.rstrip(" ,;:.、，；：-") or s[: max(1, int(max_u))])
 
 
 def _content_units(slide, chapters):
@@ -144,8 +151,6 @@ def _bind_data_frames(contract, slide, entry):
                     "series": series,
                     "chart_type": "column_2d" if (is_mini_chart and eff_ct.endswith("_3d") and "chart_type" not in chart) else eff_ct,
                 }
-                if is_mini_chart:
-                    bound_chart["compact_labels"] = True
                 if chart_obj.unit:
                     bound_chart["unit"] = chart_obj.unit
                 if "peak_callout" in chart:
@@ -280,8 +285,10 @@ def _unit_destinations(row, slot_by_id: dict[str, dict[str, Any]] | None = None,
     if b_id is None and t_id is not None and strict_badge_guard and slot_by_id is not None and t_id in slot_by_id:
         tsl = slot_by_id[t_id]
         b_hi = float((tsl.get("budget_u") or [2.0, 10.0])[1])
+        t_pt = float(tsl.get("max_pt") or 14.0)
         max_w = float((tsl.get("box_pt") or [0, 0, 100, 30])[2]) + float(tsl.get("free_right_pt") or 0.0)
-        if b_hi >= 7.5 or max_w >= 210.0:
+        is_large_short_heading = t_pt >= 18.0 and b_hi <= 8.5
+        if not is_large_short_heading and (b_hi >= 7.5 or max_w >= 210.0):
             b_id = t_id
     elif b_id is None:
         b_id = t_id
@@ -346,16 +353,20 @@ def _apply_elastic_slot_reflow(
 
         dw = 0.0
         role_cur = sl.get("role_hint")
+        is_toc_slide = str(contract.get("slide_communicative_role") or "") == "toc"
+        allow_widen = is_toc_slide or role_cur in ("slide_title", "chapter_pill", "cover_title", "cover_subtitle", "closing_title", "closing_subtitle", "kpi_value", "card_title")
         is_ctr_hdr_role = role_cur in ("slide_title", "chapter_pill", "cover_title", "cover_subtitle", "closing_title", "closing_subtitle")
         is_kpi_pedestal = role_cur == "kpi_value" and cur_w <= 92.0
         is_sym_center = (is_ctr_hdr_role and abs((float(bx[0]) + cur_w * 0.5) - 480.0) <= 95.0) or is_kpi_pedestal
         min_free = min(free_r, max(0.0, float(bx[0]) - 24.0)) if is_sym_center else free_r
         eff_room = (min_free * 2.0) if is_sym_center else free_r
         kpi_tight = is_kpi_pedestal and cur_w < (val_u * pt * 1.25 + 28.0)
-        if (val_u > b_hi * 1.04 or kpi_tight) and eff_room >= 16.0:
-            needed_w = val_u * max(13.0, min(32.0, pt * (1.25 if kpi_tight else 0.96))) + (28.0 if kpi_tight else 20.0)
-            if needed_w > cur_w + 6.0:
-                dw = round(min(eff_room, needed_w - cur_w), 1)
+        # Never dw-expand multi-sentence paragraphs wrapped onto card_title/card_body across multi-column interiors
+        if allow_widen and (is_toc_slide or is_ctr_hdr_role or is_kpi_pedestal or val_u <= 16.0):
+            if (val_u > b_hi * 1.04 or kpi_tight) and eff_room >= 16.0:
+                needed_w = val_u * max(13.0, min(32.0, pt * (1.25 if kpi_tight else 0.96))) + (28.0 if kpi_tight else 20.0)
+                if needed_w > cur_w + 6.0:
+                    dw = round(min(eff_room, needed_w - cur_w), 1)
 
         opts: dict[str, Any] = {}
         if dw >= 6.0:
@@ -363,11 +374,29 @@ def _apply_elastic_slot_reflow(
             if is_sym_center:
                 opts["dx"] = round(-dw * 0.5, 1)
                 opts["algn"] = "ctr"
+
+        eff_w = cur_w + dw
+        is_single_line_role = (
+            is_toc_slide
+            or role_cur in ("closing_title", "closing_subtitle", "slide_title", "chapter_pill")
+            or (role_cur == "card_title" and val_u <= 15.0 and pt >= 15.0)
+        )
+        if is_single_line_role and (val_u * pt * 1.10) > max(12.0, eff_w - 6.0):
+            min_sl_pt = 22.0 if role_cur == "closing_title" and pt >= 36.0 else 11.5
+            fit_pt = round(max(min_sl_pt, min(pt, (eff_w - 8.0) / max(1.0, val_u * 1.10))), 1)
+            if fit_pt < pt - 0.4:
+                opts["sz"] = fit_pt
+        elif pt >= 18.0 and val_u > 15.0:
+            # Donor heading box forced to carry multi-clause summary: size cleanly to 2-line caption
+            fit_multi_pt = round(max(12.0, min(14.5, (eff_w * 2.05) / max(16.0, val_u * 1.12))), 1)
+            opts["sz"] = fit_multi_pt
+
         if (
             sparse_card_mode
             and sl.get("role_hint") in ("card_title", "card_body")
             and free_b >= 95.0
             and cur_w >= 110.0
+            and "sz" not in opts
         ):
             opts["dy"] = round(min(24.0, free_b * 0.18), 1)
             opts["dh"] = round(min(44.0, free_b * 0.35), 1)
@@ -424,7 +453,7 @@ def _bind_units(contract, slide, units, entry, photo_pack):
             src_u = units[min(len(units) - 1, ui * max(1, len(units) // len(unused_rows)))]
             cand_txt = src_u.get("title") or slide.get("subtitle") or ""
             if cand_txt and b_hi_rem >= 4.5:
-                slots[sid_rem] = _truncate_to_budget(cand_txt, b_hi_rem * 1.1)
+                slots[sid_rem] = _truncate_to_budget(cand_txt, max(b_hi_rem * 1.25, 10.0))
 
     if not units and rows and "body" in rows[0]:
         summary = _strip_md(slide.get("subtitle") or slide.get("takeaway"))
@@ -561,9 +590,18 @@ def _build_slide_rewrite_entries(
     is_cover_slide = slide_spec.get("archetype") == "cover" or s_num == 1
     is_toc_slide = slide_spec.get("archetype") == "toc" or str(sl_contract.get("slide_communicative_role") or "") == "toc"
     is_closing_slide = slide_spec.get("archetype") == "closing" or (s_num == total_slides and total_slides >= 3)
-    closing_cjk = [ch for ch in (pools["title"] or "") if "\u4e00" <= ch <= "\u9fff"]
-    if len(closing_cjk) < 4:
-        closing_cjk = ["感", "谢", "指", "正"]
+    closing_cjk: list[str] = []
+    for cand_src in (pools["title"], pools["subtitle"], _strip_md(brief.get("topic") or "")):
+        for seg in re.split(r"[|｜/\s—\-:：]+", cand_src or ""):
+            seg_cjk = [ch for ch in seg if "\u4e00" <= ch <= "\u9fff"]
+            if len(seg_cjk) == 4:
+                closing_cjk = seg_cjk
+                break
+        if closing_cjk:
+            break
+    if not closing_cjk:
+        raw_t_cjk = [ch for ch in (pools["title"] or "") if "\u4e00" <= ch <= "\u9fff"]
+        closing_cjk = raw_t_cjk[:4] if 4 <= len(raw_t_cjk) <= 6 else ["感", "谢", "指", "正"]
     closing_char_i = 0
 
     slots_out: dict[str, Any] = {}
@@ -644,6 +682,12 @@ def _build_slide_rewrite_entries(
         for ci_pos, c_sl in enumerate(cjk_sc):
             closing_sc_map[c_sl["slot_id"]] = closing_cjk[ci_pos] if ci_pos < len(closing_cjk) else None
 
+    cluster_sc_ids = {
+        str(cid)
+        for cl in (sl_contract.get("char_clusters") or [])
+        if len(cl.get("slot_ids") or []) >= 3
+        for cid in (cl.get("slot_ids") or [])
+    }
     has_dedicated_slide_title = any(sl.get("role_hint") == "slide_title" for sl in sorted_slots)
     primary_cover_hero_sid = next(iter(cover), None) if is_cover_slide and cover else None
 
@@ -677,7 +721,7 @@ def _build_slide_rewrite_entries(
                     slots_out[sid] = ch_mapped
                 else:
                     hidden.append(sid)
-            elif is_cover_slide:
+            elif is_cover_slide or sl.get("semantic_role") == "unit_or_symbol" or (sid not in cluster_sc_ids and any("free_right_pt" in x for x in sorted_slots)):
                 hidden.append(sid)
             else:
                 if num_idx <= len(units) and units[num_idx - 1]["title"]:
@@ -710,27 +754,29 @@ def _build_slide_rewrite_entries(
             else:
                 hidden.append(sid)
         elif role == "closing_title":
-            slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 12.0))
+            slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 18.0))
         elif role == "closing_subtitle":
-            slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
+            slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 18.0))
         elif role == "chapter_pill":
             if has_dedicated_slide_title:
                 ch_idx = min(max(0, len(pools["chapters"]) - 1), max(0, (s_num - 2) * max(1, len(pools["chapters"])) // max(1, total_slides - 2)))
                 pill_txt = pools["chapters"][ch_idx] if pools["chapters"] else (pools["kicker"] or orig_text or pools["title"])
                 slots_out[sid] = _truncate_to_budget(pill_txt, max(b_hi, 4.5))
             else:
-                # Top centered HUD banner is the sole header on this slide: widen & tune sz so title stays single-line
+                # Top centered HUD banner is the sole header on this slide: widen & tune sz so full un-chopped title stays single-line
                 bx_p = sl.get("box_pt") or [380.0, 28.0, 200.0, 38.0]
-                short_hdr = _truncate_to_budget(pools["title"], 10.5)
-                if cjk_units(short_hdr) <= b_hi * 1.08:
-                    slots_out[sid] = short_hdr
+                full_hdr = _truncate_to_budget(pools["title"], 20.0)
+                hdr_u = cjk_units(full_hdr)
+                if hdr_u <= b_hi * 1.08:
+                    slots_out[sid] = full_hdr
                 else:
-                    new_w = min(420.0, max(float(bx_p[2]), cjk_units(short_hdr) * 23.0 + 36.0))
+                    fit_sz = round(max(16.5, min(22.0, 340.0 / max(10.0, hdr_u))), 1)
+                    new_w = min(560.0, max(float(bx_p[2]), hdr_u * (fit_sz * 1.08) + 36.0))
                     cx_p = float(bx_p[0]) + float(bx_p[2]) * 0.5
                     slots_out[sid] = {
-                        "t": short_hdr,
+                        "t": full_hdr,
                         "box_pt": [round(cx_p - new_w * 0.5, 1), round(float(bx_p[1]), 1), round(new_w, 1), round(float(bx_p[3]), 1)],
-                        "sz": 22.0,
+                        "sz": fit_sz,
                         "algn": "ctr",
                     }
                 title_assigned = True
@@ -740,17 +786,19 @@ def _build_slide_rewrite_entries(
                 bx_t = sl.get("box_pt") or [40.0, 36.0, 360.0, 38.0]
                 is_ctr_hdr = abs((float(bx_t[0]) + float(bx_t[2]) * 0.5) - 480.0) <= 95.0
                 sym_room = min(free_r_t, max(0.0, float(bx_t[0]) - 36.0)) * 2.0 if is_ctr_hdr else free_r_t
-                eff_title_cap = 11.5 if (is_ctr_hdr and float(bx_t[2]) <= 240.0) else max(b_hi * (1.0 + min(1.2, sym_room / max(80.0, float(bx_t[2])))), 14.0)
+                eff_title_cap = 20.0 if is_ctr_hdr else max(b_hi * (1.0 + min(1.4, sym_room / max(80.0, float(bx_t[2])))), 16.0)
                 t_clean = _truncate_to_budget(pools["title"], eff_title_cap)
-                if cjk_units(t_clean) > b_hi * 1.06 and sym_room >= 24.0:
-                    need_dw = min(sym_room, (cjk_units(t_clean) - b_hi) * max(18.0, float(sl.get("max_pt") or 22.0) * 0.90) + 24.0)
+                t_u = cjk_units(t_clean)
+                if t_u > b_hi * 1.06 and sym_room >= 24.0:
+                    fit_sz_t = round(max(16.5, min(22.0, 350.0 / max(10.0, t_u))), 1) if is_ctr_hdr else float(sl.get("max_pt") or 22.0)
+                    need_dw = min(sym_room, max(12.0, t_u * (fit_sz_t * 1.08) + 32.0 - float(bx_t[2])))
                     dw_v = round(max(12.0, need_dw), 1)
                     if is_ctr_hdr:
                         slots_out[sid] = {
                             "t": t_clean,
                             "dx": round(-dw_v * 0.5, 1),
                             "dw": dw_v,
-                            "sz": min(22.0, float(sl.get("max_pt") or 24.0)),
+                            "sz": fit_sz_t,
                             "algn": "ctr",
                         }
                     else:
@@ -886,11 +934,15 @@ def compile_brief_via_templates(
         n_u = len(s.get("units") or [])
         if arch in ("process", "process_flow", "process_workflow") and n_u >= 3:
             req["min_items"] = n_u
+            req["max_items"] = n_u
             req["relation"] = "sequential_flow"
-        elif n_u >= 3 and sc not in ("cover", "toc", "closing"):
+        elif n_u >= 2 and sc not in ("cover", "toc", "closing"):
             req["min_items"] = n_u
+            req["max_items"] = n_u
         if sc not in ("cover", "toc", "closing"):
             req["needs_chart"] = bool(s.get("chart"))
+            if s.get("chart"):
+                req["target_charts"] = 1
         scene_reqs.append(req)
     if not scenes:
         scenes = ["cover", "toc", "pain_points", "tech_architecture", "closing"]

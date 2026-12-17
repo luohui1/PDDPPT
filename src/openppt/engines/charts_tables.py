@@ -577,6 +577,8 @@ def _append_dlbls_block(
     palette: Palette,
     font_family: str,
     chart: ChartSpec,
+    *,
+    is_mini_box: bool = False,
 ) -> None:
     dlbls = ET.SubElement(plot_tag, C + "dLbls")
     if chart.hide_data_labels:
@@ -587,7 +589,8 @@ def _append_dlbls_block(
     is_2d = ct in _CHART_TYPES_2D
     multi_col = (ct in _BAR3D_SHAPES or ct in _BAR2D_TYPES) and ct not in ("stacked_column_3d", "percent_stacked_column_3d", "stacked_column_2d") and len(chart.series) > 1
     lbl_clr = harmonious_text_color_on(palette.card_bg, palette, min_ratio=4.5) if is_2d else None
-    _append_dlbls_txpr(dlbls, palette, font_family, color_hex=lbl_clr, sz="900" if (is_2d or multi_col) else "1150")
+    dlbl_sz = "700" if is_mini_box else ("900" if (is_2d or multi_col) else "1150")
+    _append_dlbls_txpr(dlbls, palette, font_family, color_hex=lbl_clr, sz=dlbl_sz)
     compact = chart.compact_labels if chart.compact_labels is not None else (ct in _CIRCULAR_TYPES)
     if ct in _CIRCULAR_TYPES:
         ET.SubElement(dlbls, C + "showLegendKey", val="0")
@@ -624,11 +627,16 @@ def _build_chart_xml(
     xlsx_rel_id: str,
     *,
     include_internal_title: bool = True,
+    chart_box_pt: tuple[float, float, float, float] | None = None,
 ) -> bytes:
     """Build schema-clean native DrawingML ``<c:chartSpace>`` XML for 9 3D + 6 2D chart types."""
     issues = validate_chart_data(chart)
     if issues:
         raise ValueError("; ".join(item["detail"] for item in issues))
+
+    is_mini_box = bool(
+        chart_box_pt is not None and (float(chart_box_pt[2]) < 255.0 or float(chart_box_pt[3]) < 155.0)
+    )
 
     ct = resolve_chart_type(chart, palette)
     is_2d = ct in _CHART_TYPES_2D
@@ -652,20 +660,29 @@ def _build_chart_xml(
     title_raw = _scrub_dots((chart.title or "").strip())
     unit_raw = _scrub_dots((chart.unit or "").strip())
     if include_internal_title and (title_raw or unit_raw):
-        t_text = title_raw or "核心数据趋势"
-        if unit_raw and f"({unit_raw.lower()})" not in t_text.lower() and unit_raw.lower() not in t_text.lower():
-            t_text = f"{t_text} ({unit_raw})" if title_raw else f"单位: {unit_raw}"
+        if is_mini_box:
+            short_t = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", title_raw).strip()
+            if len(short_t) > 10:
+                short_t = f"单位: {unit_raw}" if unit_raw else short_t[:10]
+            elif unit_raw and unit_raw.lower() not in short_t.lower() and len(short_t) <= 10:
+                short_t = f"{short_t} ({unit_raw})"
+            t_text = short_t or (f"单位: {unit_raw}" if unit_raw else "核心指标")
+        else:
+            t_text = title_raw or "核心数据趋势"
+            if unit_raw and f"({unit_raw.lower()})" not in t_text.lower() and unit_raw.lower() not in t_text.lower():
+                t_text = f"{t_text} ({unit_raw})" if title_raw else f"单位: {unit_raw}"
         t_el = ET.SubElement(ch_el, C + "title")
         tx = ET.SubElement(t_el, C + "tx")
         rich = ET.SubElement(tx, C + "rich")
         ET.SubElement(rich, A + "bodyPr")
         ET.SubElement(rich, A + "lstStyle")
         p = ET.SubElement(rich, A + "p")
-        has_top_callout = bool(chart.peak_callout)
+        has_top_callout = bool(chart.peak_callout) and not is_mini_box
         if has_top_callout:
             ET.SubElement(p, A + "pPr", algn="l")
         r = ET.SubElement(p, A + "r")
-        rpr = ET.SubElement(r, A + "rPr", lang="zh-CN", sz="1150" if has_top_callout else "1300", b="1")
+        title_sz = "850" if is_mini_box else ("1150" if has_top_callout else "1300")
+        rpr = ET.SubElement(r, A + "rPr", lang="zh-CN", sz=title_sz, b="1")
         t_clr = "FFFFFF" if palette.is_dark_stage else clamp_hex(palette.primary)
         ET.SubElement(ET.SubElement(rpr, A + "solidFill"), A + "srgbClr", val=t_clr)
         ET.SubElement(rpr, A + "latin", typeface=font_family)
@@ -765,7 +782,7 @@ def _build_chart_xml(
             peak_highlight=single_bar_peak,
         )
 
-    _append_dlbls_block(plot_tag, ct, palette, font_family, chart)
+    _append_dlbls_block(plot_tag, ct, palette, font_family, chart, is_mini_box=is_mini_box)
 
     if ct in _BAR2D_TYPES:
         gap_w = "115" if ct == "stacked_column_2d" else ("125" if len(series_list) == 1 else "120")
@@ -810,7 +827,8 @@ def _build_chart_xml(
         ET.SubElement(cat_ax, C + "tickLblPos", val="nextTo")
         ca_sp = ET.SubElement(cat_ax, C + "spPr")
         ET.SubElement(ET.SubElement(ET.SubElement(ca_sp, A + "ln", w="9525"), A + "solidFill"), A + "srgbClr", val=clamp_hex(palette.card_border))
-        _append_axis_txpr(cat_ax, font_family, "1000" if is_2d else "1050", ax_lbl_clr, bold=not is_2d)
+        cat_ax_sz = "700" if is_mini_box else ("1000" if is_2d else "1050")
+        _append_axis_txpr(cat_ax, font_family, cat_ax_sz, ax_lbl_clr, bold=(not is_2d and not is_mini_box))
         ET.SubElement(cat_ax, C + "crossAx", val="1002")
 
         val_ax = ET.SubElement(pa, C + "valAx")
@@ -831,7 +849,8 @@ def _build_chart_xml(
         ET.SubElement(val_ax, C + "tickLblPos", val="nextTo")
         va_sp = ET.SubElement(val_ax, C + "spPr")
         ET.SubElement(ET.SubElement(va_sp, A + "ln"), A + "noFill")
-        _append_axis_txpr(val_ax, font_family, "950" if is_2d else "1000", ax_lbl_clr)
+        val_ax_sz = "700" if is_mini_box else ("950" if is_2d else "1000")
+        _append_axis_txpr(val_ax, font_family, val_ax_sz, ax_lbl_clr)
         ET.SubElement(val_ax, C + "crossAx", val="1001")
         ET.SubElement(val_ax, C + "crossBetween", val="midCat" if ct in ("line_2d", "area_2d") else "between")
 
@@ -842,7 +861,9 @@ def _build_chart_xml(
     ET.SubElement(cs_sp, A + "noFill")
     ET.SubElement(ET.SubElement(cs_sp, A + "ln"), A + "noFill")
 
-    show_legend = (len(series_list) > 1) or (ct in _CIRCULAR_TYPES)
+    show_legend = (not is_mini_box or (len(series_list) > 1 and float(chart_box_pt[3]) >= 132.0)) and (
+        (len(series_list) > 1) or (ct in _CIRCULAR_TYPES and not is_mini_box)
+    )
     if show_legend:
         leg = ET.SubElement(ch_el, C + "legend")
         ET.SubElement(leg, C + "legendPos", val="b" if ct in _CIRCULAR_TYPES else "t")
@@ -850,7 +871,7 @@ def _build_chart_xml(
         leg_tx = ET.SubElement(leg, C + "txPr")
         ET.SubElement(leg_tx, A + "bodyPr")
         ET.SubElement(leg_tx, A + "lstStyle")
-        leg_rpr = ET.SubElement(ET.SubElement(ET.SubElement(leg_tx, A + "p"), A + "pPr"), A + "defRPr", sz="1000", b="1")
+        leg_rpr = ET.SubElement(ET.SubElement(ET.SubElement(leg_tx, A + "p"), A + "pPr"), A + "defRPr", sz="750" if is_mini_box else "1000", b="1")
         ET.SubElement(ET.SubElement(leg_rpr, A + "solidFill"), A + "srgbClr", val=clamp_hex(palette.text_main))
         ET.SubElement(leg_rpr, A + "latin", typeface=font_family)
         ET.SubElement(leg_rpr, A + "ea", typeface=font_family)
@@ -868,6 +889,7 @@ def build_standalone_chart_parts(
     xlsx_rel_id: str = "rId1",
     *,
     include_internal_title: bool = True,
+    chart_box_pt: tuple[float, float, float, float] | None = None,
 ) -> tuple[bytes, bytes]:
     """Compile a standalone native ``<c:chartSpace>`` XML and backing ``.xlsx`` workbook."""
     issues = validate_chart_data(chart_spec)
@@ -875,7 +897,14 @@ def build_standalone_chart_parts(
         raise ValueError("; ".join(item["detail"] for item in issues))
     spec = ChartSpec.model_validate(chart_spec) if isinstance(chart_spec, dict) else chart_spec
     return (
-        _build_chart_xml(spec, palette, font_family, xlsx_rel_id, include_internal_title=include_internal_title),
+        _build_chart_xml(
+            spec,
+            palette,
+            font_family,
+            xlsx_rel_id,
+            include_internal_title=include_internal_title,
+            chart_box_pt=chart_box_pt,
+        ),
         _build_chart_xlsx_bytes(spec, palette=palette),
     )
 
