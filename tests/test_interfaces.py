@@ -15,7 +15,6 @@ from openppt.engines.composer import build_deck
 from openppt.mcp_server import handle_rpc_request
 from openppt.ooxml.package import Package
 from openppt.palettes import PALETTES
-from openppt.studio import create_studio_server
 from openppt.vault.credentials import get_secret
 
 
@@ -53,7 +52,7 @@ def test_mcp_rpc_roundtrip(tmp_path: Path) -> None:
 
     list_resp = handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 22
+    assert len(tool_names) == 17
     assert set(tool_names) == {
         "openppt_schema",
         "openppt_build",
@@ -72,11 +71,6 @@ def test_mcp_rpc_roundtrip(tmp_path: Path) -> None:
         "openppt_plan_recipe",
         "openppt_compose_recipe",
         "openppt_swap_slide",
-        "openppt_studio_get_session",
-        "openppt_studio_progress",
-        "openppt_studio_pull_requests",
-        "openppt_studio_push_state",
-        "openppt_studio_complete_request",
     }
 
     comp_resp = handle_rpc_request({
@@ -283,44 +277,6 @@ def test_cli_controllable_catalog_plan_compose_swap_and_inspect(tmp_path: Path, 
                     "--scenes", "cover,closing", "--anchor-query", "lab_fixture", *assembly_args)
     assert automatic["slide_count"] == 2 and "lab_fixture" in automatic["anchor_deck"]
     assert Package(output.read_bytes()).validate() == []
-
-
-def test_studio_http_endpoints() -> None:
-    srv = create_studio_server("127.0.0.1", 0)
-    port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/info", timeout=5) as r:
-            info = json.loads(r.read().decode("utf-8"))
-            assert len(info["palettes"]) == len(PALETTES)
-            for sci_name in (
-                "nsfc_navy",
-                "crimson_award",
-                "teal_lab",
-                "academic_purple",
-                "warm_academic",
-                "slate_minimal",
-            ):
-                assert sci_name in info["palettes"]
-
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/export",
-            data=json.dumps({
-                "brief": {
-                    "topic": "Studio Export Test",
-                    "slides": [{"archetype": "cover", "title": "Studio Test"}],
-                }
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=10) as r:
-            blob = r.read()
-            assert blob[:2] == b"PK"
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 def test_cli_component_validate_and_mask_cleanup(tmp_path: Path, capsys) -> None:

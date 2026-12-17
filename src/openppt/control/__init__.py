@@ -1,14 +1,4 @@
 """User-controlled template catalog, BYOT onboarding, instant SVG previews, and Pin-or-Auto recipe composition."""
-from .agent_bridge import (
-    complete_agent_request,
-    detect_local_cli_agents,
-    enqueue_agent_request,
-    load_studio_session,
-    pull_agent_inbox,
-    push_agent_state,
-    resolve_session_dir,
-    sync_browser_session,
-)
 from .catalog import (
     list_catalog_decks,
     list_catalog_fonts,
@@ -26,14 +16,6 @@ from .recipe_composer import (
 )
 
 __all__ = [
-    "complete_agent_request",
-    "detect_local_cli_agents",
-    "enqueue_agent_request",
-    "load_studio_session",
-    "pull_agent_inbox",
-    "push_agent_state",
-    "resolve_session_dir",
-    "sync_browser_session",
     "list_catalog_decks",
     "search_catalog_slides",
     "list_catalog_fonts",

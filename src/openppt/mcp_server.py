@@ -134,53 +134,6 @@ def _control_tools() -> list[dict[str, Any]]:
             },
             "pptx_path", "slide_number", "new_slide_ref",
         ),
-        tool(
-            "openppt_studio_get_session",
-            "Read the live shared OpenPPT Studio Workbench session (recipe, locked_slots, current pptx path, pending requests).",
-            {"session_id": text, "include_pptx": {"type": "boolean", "default": False}},
-        ),
-        tool(
-            "openppt_studio_progress",
-            "Report real work for 30 seconds. Set actor to your client name (e.g. Codex or Claude Code), stable across calls. Optional cursor: one-based page and x,y fractions from top left. Empty message clears only this actor.",
-            {"session_id": text, "message": text, "actor": text,
-             "page": {"type": "integer", "minimum": 1},
-             "x": {"type": "number", "minimum": 0, "maximum": 1},
-             "y": {"type": "number", "minimum": 0, "maximum": 1}},
-            "message",
-        ),
-        tool(
-            "openppt_studio_pull_requests",
-            "Pull pending user requests from the Studio Workbench Agent Co-Pilot queue without any external API key.",
-            {"session_id": text},
-        ),
-        tool(
-            "openppt_studio_push_state",
-            "Push an updated PPTX, recipe, or slot overrides from the Agent live onto the open Studio 16:9 canvas.",
-            {
-                "session_id": text,
-                "actor": text,
-                "pptx_path": text,
-                "recipe": {"oneOf": [{"type": "object"}, text]},
-                "slot_overrides": {"oneOf": [{"type": "object"}, text]},
-                "message": text,
-                "complete_request_id": text,
-            },
-        ),
-        tool(
-            "openppt_studio_complete_request",
-            "Complete a pending Studio Workbench Agent request and refresh the user's browser canvas live.",
-            {
-                "session_id": text,
-                "actor": text,
-                "request_id": text,
-                "status": {"type": "string", "enum": ["completed", "failed"], "default": "completed"},
-                "reply": text,
-                "pptx_path": text,
-                "recipe": {"oneOf": [{"type": "object"}, text]},
-                "slot_overrides": {"oneOf": [{"type": "object"}, text]},
-            },
-            "request_id",
-        ),
     ]
 
 
@@ -613,52 +566,6 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                     out_pptx=args.get("output_path"), contract_out=args.get("contract_path"),
                     mode=args.get("mode", "auto"), style=args.get("style", "auto"),
                     chapters=args.get("chapters"), cache_dir=args.get("cache_dir"),
-                )
-            elif name == "openppt_studio_get_session":
-                from . import control
-
-                out = control.load_studio_session(
-                    args.get("session_id", "active"),
-                    include_pptx=bool(args.get("include_pptx", False)),
-                    cache_dir=args.get("cache_dir"),
-                )
-            elif name == "openppt_studio_progress":
-                from .control.agent_bridge import report_studio_progress
-
-                out = report_studio_progress(
-                    args.get("session_id", "active"), message=args["message"], actor=args.get("actor", "Agent"),
-                    page=args.get("page"), x=args.get("x"), y=args.get("y"), cache_dir=args.get("cache_dir"),
-                )
-            elif name == "openppt_studio_pull_requests":
-                from . import control
-
-                out = control.pull_agent_inbox(args.get("session_id", "active"), cache_dir=args.get("cache_dir"))
-            elif name == "openppt_studio_push_state":
-                from . import control
-
-                out = control.push_agent_state(
-                    args.get("session_id", "active"),
-                    pptx_path=args.get("pptx_path"),
-                    recipe=args.get("recipe"),
-                    slot_overrides=args.get("slot_overrides"),
-                    actor=args.get("actor") or "openppt-mcp-agent",
-                    message=str(args.get("message") or "MCP Agent 已推送更新到画布"),
-                    complete_request_id=args.get("complete_request_id"),
-                    cache_dir=args.get("cache_dir"),
-                )
-            elif name == "openppt_studio_complete_request":
-                from . import control
-
-                out = control.complete_agent_request(
-                    args.get("session_id", "active"),
-                    args["request_id"],
-                    status=str(args.get("status") or "completed"),
-                    reply=str(args.get("reply") or "MCP Agent 已完成画布任务"),
-                    pptx_path=args.get("pptx_path"),
-                    recipe=args.get("recipe"),
-                    slot_overrides=args.get("slot_overrides"),
-                    actor=args.get("actor") or "openppt-mcp-agent",
-                    cache_dir=args.get("cache_dir"),
                 )
             else:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown tool: {name}"}}

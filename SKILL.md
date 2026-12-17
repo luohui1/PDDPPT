@@ -74,14 +74,7 @@ Use `--scene-requirements` (JSON string or file path) whenever a slide has speci
 
 ## Track 2 | Full User-Controlled Mode
 
-Offer the three-pane `openppt studio` workbench for visual selection, outline editing and style controls. For a repeatable CLI workflow, browse the catalog and draft a recipe. Replace example references with actual search results.
-
-When the user asks to edit a Studio document or process its comments, stay in the current conversation. Use the session in the Studio URL (`?session=ID`, default `active`). Read `openppt studio-inbox --session ID` and `openppt studio-session --session ID`. Check the selected page (zero-based), focused object, pinned layouts and locked text before editing. Return the revised deck with `openppt studio-reply --session ID --request-id REQUEST --pptx FILE --reply "Changes made"`. For an unsolicited-by-the-queue revision explicitly requested in this conversation, use `openppt studio-push --session ID --pptx FILE`. Studio will offer that revision for review. No second model or API credentials are needed.
-
-During Studio work, report real milestones with `openppt studio-progress --session ID --actor NAME --message "Updating the chart" --page 3 --x 0.65 --y 0.42` or `openppt_studio_progress` (MCP). Use one-based page numbers here and normalized coordinates from the top left. Omit both coordinates when there is no specific target. The indicator expires after 30 seconds or on a revision change. If only file exchange is available, return an editable PPTX in the same conversation for manual import.
-Studio is a live preview of the current Agent’s work. Keep generation automatic and report your own real actions with a consistent client name in `--actor` (MCP `actor`). Use the same session ID throughout. Never ask the viewer to advance, confirm a step, or choose another Agent.
-
-When generating a new deck for a linked Studio session, send the selected template pages and meaningful intermediate PPTX snapshots via `openppt studio-push --session ID --actor NAME --pptx FILE --recipe RECIPE.json` or `openppt_studio_push_state`. Set the intermediate recipe’s top-level `studio_preview` to `true`, preserving the topic and actual `slides[].slide_ref` values. After each push, report the page and action using `studio-progress` so the preview follows the work. Avoid placeholder snapshots if source material is private. Never replace an existing user draft for a preview. Push the validated final file with the same recipe and `studio_preview` explicitly set to `false` to release the download. For a file-only client, deliver the completed PPTX directly.
+For a controllable CLI workflow, browse the catalog, preview candidate slides as SVG wireframes, and draft an editable recipe:
 
 ```bash
 openppt catalog decks --mode flagship_3d
@@ -96,7 +89,7 @@ openppt plan --topic "Optical interconnects" --style auto --scenes cover,market_
 
 1. In `recipe.json`, pin approved pages with `"pin": true` and a concrete `slide_ref` from the catalog or `alternatives`. To request a fresh match, set `"pin": false` and `"slide_ref": "auto"` with optional `filters` such as `{"has_chart": true}`. A concrete reference can still be used when unpinned.
 2. Set top-level `custom_palette` to `"#0EA5E9"` or `{"primary": "#0F3D7A", "accent": "#0EA5E9"}`. Use available font names for `font_profile.display_ea`, `body_ea` and `body_latin`.
-3. Use `openppt component list --category chart_3d`, `openppt component list --category chart_2d`, `openppt component list --category visual_card`, and `openppt component list --category craft_motif` to choose among 9 pure 3D charts, 6 publication-grade 2D charts, 4 adaptive visual cards, and real template-distilled OOXML Craft Motifs. Save choices in `component_bindings` or map directly to `pics`, `charts`, and `craft_motifs` in `rewrite_spec.json`.
+3. Use `openppt component list --category chart_3d`, `openppt component list --category chart_2d`, `openppt component list --category visual_card`, and `openppt component list --category craft_motif` to choose among 11 pure 3D charts, 11 volumetric 2.5D & ring/capsule charts, 4 adaptive visual cards, and real template-distilled OOXML Craft Motifs. Save choices in `component_bindings` or map directly to `pics`, `charts`, and `craft_motifs` in `rewrite_spec.json`.
 
 ```bash
 openppt compose recipe.json -o assembled.pptx --contract contract.json
@@ -108,7 +101,7 @@ openppt swap-slide assembled.pptx --slide 1 --to "ms_cool:D048#p01" -o revised.p
 
 ## Track 3 | User-Uploaded PPTX Template Processing
 
-Register the user's `.pptx` or use Studio's browser upload (`POST /api/vault/upload`). Keep school or company logos with `keep_branding: true` (default). For third-party cleanup, use `--scrub-branding` on registration and inspection or set `keep_branding` to `false` on upload. Inspection records the policy without modifying the source. Use the returned deck ID or inspect a local path directly.
+Register the user's `.pptx` into the local catalog. Keep school or company logos with `keep_branding: true` (default). For third-party cleanup, use `--scrub-branding` on registration and inspection. Inspection records the policy without modifying the source. Use the returned deck ID or inspect a local path directly.
 
 ```bash
 openppt catalog add-template school.pptx --name school --keep-branding
@@ -126,7 +119,7 @@ Read `contract.json` carefully before writing copy. Notice these key fields:
 - **`slide_scenes[]`** lists the chosen `target_scene` and donor source for each slide.
 - **`slides[].slots[]`**: Every slot carries `slot_id`, `box_pt`, `free_right_pt`, `free_bottom_pt`, optional `companion_pics`, `role_hint` (`chapter_pill`, `slide_title`, `card_title`, `card_body`, `kpi_value`, etc.), `semantic_role`, `single_char`, `budget_u`, `max_pt`, `fonts`, `has_grad_fill`, `preserve_style_recommended`, optional `paired_unit_slot` / `split_unit_runs`, and original `text`. Pass a plain string when donor geometry fits, or pass a layout-adapted object `{"t": "...", "dw": 90, "dy": 12, "sz": 18, "font_ea": "优设标题黑", "algn": "l", "line_pct": 132}` (or `"box_pt": [x, y, w, h]`, group-scale aware) whenever content length or item count changes. Keep donor gradients by avoiding `"col"` overrides on `has_grad_fill: true` unless contrast fails.
 - **`slides[].char_clusters[]` & `kv_pairs[]`**: `char_clusters` groups split single-char display boxes; fill every box with a cohesive N-char abbreviation or hide trailing boxes via `hide_slots` (never slice a brand word mid-name). `kv_pairs` marks adjacent cover/closing metadata labels and values.
-- **`slides[].charts[]`**: Native `<c:chart>` elements backed by real `.xlsx` data. If `is_decorative: true` (or on `toc` / `cover` slides), do **NOT** overwrite with business data (omit or add chart index to `hide_charts`). For data charts, rewrite BOTH categories and series values, keeping length synchronized and preserving real `0` values, with any of the **9 pure 3D volumetric chart types** (`"auto"` resolves to `"cylinder_3d"`), plus `"unit"`, `"peak_callout"`, `"show_pedestal"`, `"show_trend_arrow"`, `"colors"`, and `"num_fmt"`.
+- **`slides[].charts[]`**: Native `<c:chart>` elements backed by real `.xlsx` data. If `is_decorative: true` (or on `toc` / `cover` slides), do **NOT** overwrite with business data (omit or add chart index to `hide_charts`). For data charts, rewrite BOTH categories and series values, keeping length synchronized and preserving real `0` values, with any of the **22 native 3D / 2.5D chart types** (`"auto"` resolves to `"cylinder_3d"`), plus `"unit"`, `"peak_callout"`, `"show_pedestal"`, `"show_trend_arrow"`, `"overlay_style"`, `"target_value"`, `"colors"`, and `"num_fmt"`.
 - **`slides[].tables[]` & `table_overlay_hints[]`**: Native `<a:tbl>` matrices. Use `"tables": {"0": {"cells": [[...]], "trim_rows": 5}}` to trim surplus donor rows and prevent table overflow. Check `table_overlay_hints`: if text slots overlap a table (`overlapping_slots`), update them consistently OR put them in `hide_slots` if redundant!
 - **`slides[].replaceable_pics[]`, `slide_bg_media`, `suspect_donor_overlays[]` & `visual_prompts[]`**: Images are tagged by `role`:
   - `content_photo` and `cutout_subject_photo`: Opaque donor photos, logos, banners, or extracted subject cutouts (`is_donor_subject_risk: true`). Every required picture slot MUST be replaced via `"component"` / `"src"`, displaced via `"craft_motifs"` in a free picture zone, or explicitly listed in `"hide_pics"`. When `sanitize_donor_residue` is active (default when `keep_branding` is false), unreplaced `cutout_subject_photo` shapes, photographic lower/edge band textures (`domain_edge_band_bg`), and mismatched `domain_scene_bg` photographic backdrops are automatically neutralized.
@@ -245,29 +238,12 @@ Before running `openppt rewrite`, inspect `contract["visual_prompts"]` (compiled
 
 ---
 
-## 15 Native Editable Charts (9 Volumetric 3D + 6 Publication 2D)
+## 22 Native Editable 3D / 2.5D Charts & Non-Occluding Overlays
 
-Both `rewrite_spec.json` (`slides[s].charts[idx]`) and `brief.json` (`slides[s].chart`) compile native OOXML `<c:chart>` parts backed by `.xlsx` workbooks with strict zero-fabrication validation and OKLab-enforced pairwise color distinction (`"auto"` chooses `"line_2d"` / `"column_2d"` on scientific & light multi-series slides, and `"cylinder_3d"` on dark flagship 3D decks):
-- **9 Volumetric 3D Flagship Charts (`chart_3d`)**: `cylinder_3d`, `column_3d`, `bar_3d` (horizontal 3D bar with glowing left spine and TOP 1 pill), `stacked_column_3d`, `percent_stacked_column_3d`, `cone_3d`, `pyramid_3d`, `pie_3d`, `area_3d`
-- **6 Publication-Grade 2D Statistical Charts (`chart_2d`)**: `column_2d`, `bar_2d`, `line_2d`, `stacked_column_2d`, `area_2d`, `doughnut_2d` (crisp markers/hairlines, zero 3D glowing pedestals or cyber flares)
-- **Callout, Pedestal & Trend Arrow Options**:
-  - `"peak_callout"`: accepts `true` (auto-formats the real series maximum, e.g. `"峰值 6.4 Tbps"`), `false`, OR a custom label string such as `"+310% 峰值跃升"`.
-  - `"show_pedestal"`: `true` mounts 3D holographic stage platforms beneath 3D charts on dark stage slides (automatically disabled on 2D charts and light academic/SaaS surfaces).
-  - `"show_trend_arrow"`: `"auto"` (default in vector builder; defaults to `false` on donor template slides unless explicitly `true`), `true`, or `false` pairs rising vertical 3D charts (`cylinder_3d`, `column_3d`, `stacked_column_3d`, `cone_3d`, `pyramid_3d`, `area_3d`) with a sweeping 3D growth arrow and growth pill.
-  - **Strict Data Integrity**: Never omit categories or supply ragged/null values; genuine `0` values are preserved, while missing data fails loudly instead of fabricating fallback numbers.
-
----
-
-## Agent-Coupled Studio Session Bridge (Zero API Key)
-
-OpenPPT shares a live persistent session (`<cache_dir>/studio_sessions/active/`) over CLI and MCP so Agents can inspect user-pinned recipes, respect `locked_slots`, fulfill queued requests, and push live PPTX decks without configuring any external LLM API key:
-```bash
-openppt studio-session --session active
-openppt studio-inbox --session active
-openppt studio-push --session active --pptx final.pptx --message "已生成并同步成稿"
-openppt assemble --topic "..." --sync-studio -o assembled.pptx --contract contract.json
-```
-MCP tools exposed (`openppt mcp`): `openppt_studio_get_session`, `openppt_studio_pull_requests`, `openppt_studio_push_state`, `openppt_studio_complete_request`.
+Both `rewrite_spec.json` (`slides[s].charts[idx]`) and `brief.json` (`slides[s].chart`) compile native OOXML `<c:chart>` parts backed by `.xlsx` workbooks with strict zero-fabrication validation and OKLab-enforced pairwise color distinction:
+- **11 Volumetric 3D Flagship Charts (`chart_3d`)**: `cylinder_3d`, `cylinder_target_3d` (frosted glass target sleeve + inner neon bar), `column_3d`, `bar_3d` (horizontal 3D bar with glowing ranking rail and `TOP 1` leader badge), `matrix_3d` (true X-Y-Z 3-axis `<c:serAx>` matrix), `stacked_column_3d`, `percent_stacked_column_3d`, `cone_3d`, `pyramid_3d`, `pie_3d`, `area_3d`
+- **8 Volumetric 2.5D & Advanced Charts + 3 Retained Ring/Capsule Charts (`chart_2d`)**: `gauge_half_25d` (180-degree semi-ring gauge arch), `butterfly_25d` (symmetric bi-directional PK wings), `funnel_25d` (3D conical conversion tiers), `glow_area_2d`, `combo_column_line`, `waterfall_2d`, `bubble_2d`, `radar_2d`, plus `doughnut_kpi`, `progress_bar_2d`, `doughnut_2d` (legacy flat 2D aliases upgrade automatically)
+- **Companion Non-Occluding Overlays (`overlay_style`)**: `"auto"`, `"ribbon_3d"` (4x falcon-wing 3D glass ribbon arrow), `"cagr_bridge"` (vector milestone sky-arch), `"peak_crown"` (vector peak spotlight leader), `"ranking_rail"`, `"funnel_steps"`, or `"none"`, plus `"peak_callout"`, `"show_pedestal"`, `"show_trend_arrow"`, and `"target_value"`.
 
 ```json
 {
@@ -279,7 +255,8 @@ MCP tools exposed (`openppt mcp`): `openppt_studio_get_session`, `openppt_studio
     "unit": "万元",
     "peak_callout": true,
     "show_pedestal": true,
-    "show_trend_arrow": "auto",
+    "show_trend_arrow": true,
+    "overlay_style": "ribbon_3d",
     "categories": ["2024", "2025", "2026", "2027E"],
     "series": [{"name": "订阅净收入", "values": [180, 420, 860, 1580]}]
   }

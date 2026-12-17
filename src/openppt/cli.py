@@ -44,7 +44,6 @@ from .scene_bank import (
     plan_flagship_deck,
     plan_scientific_deck,
 )
-from .studio import create_studio_server
 from .visuals import compile_visual_constraints, verify_visual_assets
 from .vault.fonts import (
     ensure_profile_fonts_ready,
@@ -164,18 +163,6 @@ def _cmd_compose(args: argparse.Namespace) -> int:
     result = control.compose_from_controllable_recipe(
         args.recipe, args.output, contract_out=args.contract, cache_dir=cache_dir,
     )
-    if getattr(args, "sync_studio", None):
-        rec_obj = json.loads(Path(args.recipe).read_text(encoding="utf-8"))
-        sync_snap = control.push_agent_state(
-            args.sync_studio,
-            pptx_path=args.output,
-            recipe=rec_obj,
-            contract=result.get("contract"),
-            actor="openppt-cli",
-            message=f"compose 同步演示稿到 Studio ({Path(args.output).name})",
-            cache_dir=cache_dir,
-        )
-        result["studio_revision"] = sync_snap.get("revision")
     result.pop("contract", None)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -186,78 +173,7 @@ def _cmd_swap_slide(args: argparse.Namespace) -> int:
         args.pptx, args.slide, args.to, out_pptx=args.output, contract_out=args.contract,
         mode=args.mode, style=args.style, chapters=_csv(args.chapters), cache_dir=args.cache_dir,
     )
-    if getattr(args, "sync_studio", None):
-        target_pptx = args.output or args.pptx
-        sync_snap = control.push_agent_state(
-            args.sync_studio,
-            pptx_path=target_pptx,
-            contract=args.contract,
-            actor="openppt-cli",
-            message=f"swap-slide 替换第 {args.slide} 页并同步 Studio",
-            cache_dir=args.cache_dir,
-        )
-        result["studio_revision"] = sync_snap.get("revision")
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_studio_session(args: argparse.Namespace) -> int:
-    snap = control.load_studio_session(
-        args.session,
-        include_pptx=bool(getattr(args, "include_pptx", False)),
-        cache_dir=args.cache_dir,
-    )
-    print(json.dumps(snap, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_studio_progress(args: argparse.Namespace) -> int:
-    from .control.agent_bridge import report_studio_progress
-
-    result = report_studio_progress(args.session, message=args.message, actor=args.actor,
-                                    page=args.page, x=args.x, y=args.y, cache_dir=args.cache_dir)
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
-
-
-def _cmd_studio_inbox(args: argparse.Namespace) -> int:
-    inbox = control.pull_agent_inbox(args.session, cache_dir=args.cache_dir)
-    print(json.dumps(inbox, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_studio_push(args: argparse.Namespace) -> int:
-    snap = control.push_agent_state(
-        args.session,
-        pptx_path=args.pptx,
-        recipe=args.recipe,
-        slot_overrides=args.overrides,
-        contract=args.contract,
-        actor=args.actor,
-        message=args.message,
-        complete_request_id=args.complete_request,
-        cache_dir=args.cache_dir,
-    )
-    snap.pop("contract", None)
-    print(json.dumps(snap, ensure_ascii=False, indent=2))
-    return 0
-
-
-def _cmd_studio_reply(args: argparse.Namespace) -> int:
-    snap = control.complete_agent_request(
-        args.session,
-        args.request_id,
-        status=args.status,
-        reply=args.reply,
-        pptx_path=args.pptx,
-        recipe=args.recipe,
-        slot_overrides=args.overrides,
-        contract=args.contract,
-        actor=args.actor,
-        cache_dir=args.cache_dir,
-    )
-    snap.pop("contract", None)
-    print(json.dumps(snap, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -398,38 +314,6 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         for pic in sl.get("replaceable_pics", [])
         if pic.get("role") == "content_photo"
     )
-    sync_rev: int | None = None
-    if getattr(args, "sync_studio", None):
-        studio_recipe = {
-            "topic": args.topic,
-            "mode": args.mode,
-            "style": args.style,
-            "resolved_style": resolved_style,
-            "anchor_ref": (plan.get("anchor_deck") or {}).get("deck_id") or (plan.get("anchor_deck") or {}).get("name"),
-            "harmonize_shell": True,
-            "keep_branding": False,
-            "slides": [
-                {
-                    "out_slide": int(s["out_slide"]),
-                    "target_scene": s["target_scene"],
-                    "orig_p": int(s["orig_p"]),
-                    "deck_name": s.get("deck_name") or s.get("deck_title", ""),
-                    "slide_ref": f"{(plan.get('anchor_deck') or {}).get('deck_id') or 'cool:auto'}#p{int(s['orig_p']):02d}",
-                }
-                for s in plan.get("slides") or []
-            ],
-        }
-        snap = control.push_agent_state(
-            args.sync_studio,
-            pptx_path=out_p,
-            recipe=studio_recipe,
-            contract=contract,
-            actor="openppt-cli",
-            message=f"assemble 拼装完成并同步 Studio ({args.topic})",
-            cache_dir=cache_dir,
-        )
-        sync_rev = snap.get("revision")
-
     print(json.dumps({
         "out_pptx": str(out_p.resolve()),
         "contract": str(c_path.resolve()),
@@ -444,7 +328,6 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "tables_total": tables_total,
         "content_photos_total": photos_total,
         "visual_prompts_count": len(contract["visual_prompts"]),
-        "studio_revision": sync_rev,
         "compose": comp_stats,
         "harmonize": harm_stats,
         "hue_align": hue_stats,
@@ -468,14 +351,6 @@ def _cmd_rewrite(args: argparse.Namespace) -> int:
             spec_obj["stage_trace_dir"] = trace_dir
         spec_input = spec_obj
     res = rewrite_deck_in_place(args.pptx, spec_input, args.output)
-    if getattr(args, "sync_studio", None) and res["audit"]["hard_issues"] == 0:
-        snap = control.push_agent_state(
-            args.sync_studio,
-            pptx_path=args.output,
-            actor="openppt-cli",
-            message=f"rewrite 成稿完成并同步 Studio ({Path(args.output).name})",
-        )
-        res["studio_revision"] = snap.get("revision")
     if args.report:
         rp = Path(args.report)
         rp.parent.mkdir(parents=True, exist_ok=True)
@@ -747,19 +622,6 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
     return 0 if int(au.get("privacy_issues", 0)) == 0 else 2
 
 
-def _cmd_studio(args: argparse.Namespace) -> int:
-    hot_reload = bool(getattr(args, "reload", True))
-    srv = create_studio_server(host=args.host, port=args.port, hot_reload=hot_reload, prefer_web_dist=True)
-    print(f"OpenPPT Studio listening on http://{args.host}:{args.port} (hot_reload={hot_reload})", flush=True)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
-    return 0
-
-
 def _add_control_parsers(sub: argparse._SubParsersAction) -> None:
     modes = ("flagship_3d", "scientific")
     cache = argparse.ArgumentParser(add_help=False)
@@ -818,7 +680,6 @@ def _add_control_parsers(sub: argparse._SubParsersAction) -> None:
     compose.add_argument("recipe", help="Recipe JSON path")
     compose.add_argument("-o", "--output", required=True, help="Output PPTX path")
     compose.add_argument("--contract", help="Save the slot contract as JSON")
-    compose.add_argument("--sync-studio", nargs="?", const="active", default=None, help="Push composed deck to live Studio session")
     compose.set_defaults(func=_cmd_compose)
 
     swap = sub.add_parser("swap-slide", parents=[cache], help="Replace one slide in a deck")
@@ -830,49 +691,7 @@ def _add_control_parsers(sub: argparse._SubParsersAction) -> None:
     swap.add_argument("--mode", choices=("auto", *modes), default="auto")
     swap.add_argument("--style", default="auto")
     swap.add_argument("--chapters", help="Comma-separated navigation labels")
-    swap.add_argument("--sync-studio", nargs="?", const="active", default=None, help="Push swapped deck to live Studio session")
     swap.set_defaults(func=_cmd_swap_slide)
-
-    st_sess = sub.add_parser("studio-session", parents=[cache], help="Inspect shared live Studio Agent session")
-    st_sess.add_argument("--session", default="active")
-    st_sess.add_argument("--include-pptx", action="store_true")
-    st_sess.set_defaults(func=_cmd_studio_session)
-
-    progress = sub.add_parser("studio-progress", parents=[cache], help="Show a temporary Agent status or cursor in Studio")
-    progress.add_argument("--session", default="active")
-    progress.add_argument("--message", required=True, help="Current action, empty to clear")
-    progress.add_argument("--actor", default="Agent")
-    progress.add_argument("--page", type=int, help="One-based slide number")
-    progress.add_argument("--x", type=float, help="Horizontal fraction from left, 0 to 1")
-    progress.add_argument("--y", type=float, help="Vertical fraction from top, 0 to 1")
-    progress.set_defaults(func=_cmd_studio_progress)
-
-    st_inbox = sub.add_parser("studio-inbox", parents=[cache], help="Pull pending user requests & locked slots from open Studio")
-    st_inbox.add_argument("--session", default="active")
-    st_inbox.set_defaults(func=_cmd_studio_inbox)
-
-    st_push = sub.add_parser("studio-push", parents=[cache], help="Push Agent-built PPTX/recipe/overrides live into open Studio canvas")
-    st_push.add_argument("--session", default="active")
-    st_push.add_argument("--pptx", default=None)
-    st_push.add_argument("--recipe", default=None)
-    st_push.add_argument("--overrides", default=None)
-    st_push.add_argument("--contract", default=None)
-    st_push.add_argument("--complete-request", default=None)
-    st_push.add_argument("--actor", default="openppt-agent")
-    st_push.add_argument("--message", default="Agent 已推送最新演示稿")
-    st_push.set_defaults(func=_cmd_studio_push)
-
-    st_reply = sub.add_parser("studio-reply", parents=[cache], help="Complete a queued Studio request and push live updates")
-    st_reply.add_argument("--session", default="active")
-    st_reply.add_argument("--request-id", required=True)
-    st_reply.add_argument("--status", choices=("completed", "failed"), default="completed")
-    st_reply.add_argument("--reply", default="")
-    st_reply.add_argument("--pptx", default=None)
-    st_reply.add_argument("--recipe", default=None)
-    st_reply.add_argument("--overrides", default=None)
-    st_reply.add_argument("--contract", default=None)
-    st_reply.add_argument("--actor", default="openppt-agent")
-    st_reply.set_defaults(func=_cmd_studio_reply)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -904,7 +723,6 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--contract", required=True, help="Output slot_contract.json path")
     p_assemble.add_argument("--plan-out", default=None, help="Optional path to save selected plan & recipe JSON")
     p_assemble.add_argument("--skip-fonts", action="store_true", help="Skip automatic missing-font pack check")
-    p_assemble.add_argument("--sync-studio", nargs="?", const="active", default=None, help="Push assembled deck to live Studio session")
     p_assemble.set_defaults(func=_cmd_assemble, usage_error=p_assemble.error)
 
     _add_control_parsers(sub)
@@ -917,7 +735,6 @@ def main(argv: list[str] | None = None) -> int:
     p_rewrite.add_argument("--report", default=None, help="Optional rewrite audit report JSON")
     p_rewrite.add_argument("--skip-visual-verify", action="store_true", help="Keep visual audit in report without failing hard_issues")
     p_rewrite.add_argument("--trace-stages-dir", default=None, help="Save pre-cleanup stage PPTX snapshot for 4-stage visual causality trace")
-    p_rewrite.add_argument("--sync-studio", nargs="?", const="active", default=None, help="Push rewritten deck to live Studio session")
     p_rewrite.set_defaults(func=_cmd_rewrite)
 
     p_vv = sub.add_parser("visual-verify", help="Audit replacement AI images for resolution, duplicate dHash reuse, and background polarity")
@@ -1001,14 +818,6 @@ def main(argv: list[str] | None = None) -> int:
     p_san.add_argument("--embedded-fonts", default="unused", choices=["unused", "none", "all"], help="Prune unused donor embedded fonts (default), keep all (none), or strip all (all)")
     p_san.add_argument("--keep-embedded-fonts", action="store_true", help="Preserve all embedded .fntdata fonts untouched")
     p_san.set_defaults(func=_cmd_sanitize)
-
-    p_studio = sub.add_parser("studio", help="Start OpenPPT Studio HTTP workbench")
-    p_studio.add_argument("--host", default="127.0.0.1")
-    p_studio.add_argument("--port", type=int, default=8788)
-    reload_grp = p_studio.add_mutually_exclusive_group()
-    reload_grp.add_argument("--reload", dest="reload", action="store_true", help="Enable AST-guarded live hot reload (default)")
-    reload_grp.add_argument("--no-reload", dest="reload", action="store_false", help="Disable live module hot reload")
-    p_studio.set_defaults(reload=True, func=_cmd_studio)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())
