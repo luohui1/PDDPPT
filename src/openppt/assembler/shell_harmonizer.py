@@ -364,15 +364,69 @@ def auto_build_harmonize_spec(
     inactive_col = "CBD5E1" if is_light else "DCEBFF"
     tabs = [c.strip()[:6] for c in (chapters or []) if c.strip()][:6] or ["背景", "痛点", "架构", "实测", "规划"]
 
+    def _slide_bg_luminance(slide_obj: Any) -> Optional[float]:
+        c_sld = slide_obj._element.find(qn("p:cSld"))
+        bg_el = c_sld.find(qn("p:bg")) if c_sld is not None else None
+        if bg_el is None:
+            return None
+        srgb = bg_el.find(".//" + qn("a:srgbClr"))
+        hx = (srgb.get("val") or "").strip() if srgb is not None else ""
+        if len(hx) != 6:
+            return None
+        try:
+            r, g, b = int(hx[0:2], 16) / 255.0, int(hx[2:4], 16) / 255.0, int(hx[4:6], 16) / 255.0
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        except ValueError:
+            return None
+
+    ref_slide_obj = prs.slides[anchor_ref - 1]
+    ref_bd_els, _ = auto_detect_anchor_shell(ref_slide_obj, sw_pt, sh_pt)
+    ref_bg_lum = _slide_bg_luminance(ref_slide_obj)
+
     slides_cfg: dict[int, dict[str, Any]] = {}
     for i, meta in enumerate(sequence, start=1):
         sc_type = meta.get("target_scene", "")
-        if sc_type in ("cover", "toc", "section_divider", "closing"):
+        if sc_type == "cover":
             continue
         sl = prs.slides[i - 1]
         sp_tree = sl.shapes._spTree
         idx_map = _build_local_idx(sp_tree, f"p{i}")
         role = meta.get("source_role", "anchor")
+
+        if sc_type in ("toc", "section_divider", "closing"):
+            don_bd, _ = auto_detect_anchor_shell(sl, sw_pt, sh_pt)
+            sl_bg_lum = _slide_bg_luminance(sl)
+            is_black_outlier = (
+                not is_light
+                and sl_bg_lum is not None
+                and sl_bg_lum < 0.018
+                and len(don_bd) == 0
+                and (len(ref_bd_els) > 0 or (ref_bg_lum is not None and ref_bg_lum >= 0.025))
+            )
+            if role == "donor" or is_black_outlier:
+                rm_bg_paths: list[str] = []
+                for el_rm in don_bd:
+                    for k_p, v_el in idx_map.items():
+                        if v_el is el_rm:
+                            rm_bg_paths.append(k_p)
+                if role == "donor":
+                    for k_p, v_el in idx_map.items():
+                        if "." in k_p and k_p.count(".") == 1 and k_p not in rm_bg_paths:
+                            bx = _shape_box_pt(v_el)
+                            tx = "".join(t.text or "" for t in v_el.findall(".//" + qn("a:t"))).strip()
+                            if bx and not tx and bx[2] >= sw_pt * 0.88 and bx[3] >= 150.0 and (bx[1] >= sh_pt - bx[3] - 8.0 or bx[1] <= 4.0):
+                                rm_bg_paths.append(k_p)
+                slides_cfg[i] = {
+                    "replace_backdrop": True,
+                    "graft_top_chrome": False,
+                    "graft_anchor_header": False,
+                    "graft_sci_header": False,
+                    "section_title": "",
+                    "active_tab": None,
+                    "remove_paths": rm_bg_paths,
+                }
+            continue
+
         ch_idx = min(len(tabs) - 1, max(0, (i - 2) * len(tabs) // max(1, len(sequence) - 2)))
         sec_title = meta.get("section_title") or ""
 

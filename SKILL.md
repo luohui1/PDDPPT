@@ -9,14 +9,18 @@ NEVER compute raw XML coordinates or slap synthetic boxes over real designer tem
 
 ## Core Iron Rules (Always Enforce)
 1. **Zero Middle Dots**: NEVER output middle-dot characters (U+00B7 or U+30FB) anywhere. Use `" | "` or `" / "` instead.
-2. **100% Slot Accounting (Zero Donor Leaks)**: Every `slot_id` in `contract.json` MUST be mapped in `rewrite_spec.json` (under `"slots"`, `"hide_slots"`, or `"sync_groups"`). Add donor brands, universities, and presenter names into `"extra_forbidden": [...]`.
+2. **100% Slot Accounting & Symmetric Filling**:
+   - Every `slot_id` in `contract.json` MUST be mapped in `rewrite_spec.json` (under `"slots"`, `"hide_slots"`, or `"sync_groups"`). Add donor brands, universities, and presenter names into `"extra_forbidden": [...]`.
+   - `slots` on each slide are sorted in visual reading order (`box_pt` top-to-bottom, left-to-right). When a slide has `N` symmetric cards, pills, or process steps, fill ALL `N` sibling headers and descriptions evenly — NEVER fill 1 card pill and hide the other 2!
+   - When hiding surplus slots (e.g. 6 chapters in a 7-item TOC), list the unused `slot_id`s in `"hide_slots"` (the engine automatically removes orphan empty capsules and bullet icons).
 3. **1:1 Equal-Length Copy (`budget_u: [min_u, max_u]`)**: Keep text concise inside `budget_u` (`1 CJK char = 1.0u`, `1 ASCII char = 0.55u`) without manually shifting coordinates (`dx/dy`). For `single_char: true` badges, write strictly 1 character (`"智"`, `"核"`) or 1-2 digits (`"01"`). Split number+unit KPI boxes (e.g. `32pt` number + `14pt` `%`) automatically preserve their dual font-size ratio.
-4. **No Empty Black-Hole Pedestals**:
-   - Real hero `content_photo` frames MUST be replaced with topic-matched visuals (or `"kind": "ui_screenshot"` for real software UI) — do NOT blindly hide hero photo frames and leave empty glowing pedestals.
-   - Corner donor mascot cutouts (`"is_cutout_sticker": true`, e.g. small donor robots, trophies, or unrelated stickers) SHOULD be listed in `"hide_pics"` if not replaced.
-5. **Tables & Decorative Mini-Charts**:
+4. **100% `content_photo` Accounting (Zero Donor Photo Leaks)**:
+   - Every `replaceable_pics` entry with `"role": "content_photo"` in `contract.json` MUST be accounted for on its slide — either replaced via `"pics": {"<pic_idx>": "path/to/img.png"}` (use `{"src": "...", "kind": "ui_screenshot"}` for real software UI) OR hidden via `"hide_pics": [<pic_idx>]`. Omitting a `content_photo` fails the audit (`omitted_content_photo`).
+   - Always list `"is_cutout_sticker": true` donor mascots/trophies and any unreplaced `content_photo` frames in `"hide_pics"` (when interior card photos are hidden without replacement, the engine automatically reflows and vertically centers the card text so cards never sit half-empty).
+   - NEVER hide `"lighting_overlay"`, `"decor_or_icon"`, or `"backdrop_photo"` shapes.
+5. **Charts & Tables**:
+   - Rewrite every non-decorative chart (`"is_decorative": false`) on a slide with real topic-coherent `categories` and `series` (never leave main charts showing donor numbers, and never fabricate placeholder numbers). Charts tagged `"is_decorative": true` (tiny sparklines or cover chrome) can be left alone.
    - Always pass `"tables": {"0": {"cells": [[...]], "trim_rows": true}}` so surplus donor rows are trimmed cleanly.
-   - Charts tagged `"is_decorative": true` (tiny sparklines or cover chrome) should be left alone or updated with data-only values without verbose titles.
 6. **Mandatory Visual Check Before Delivery**: Always run `openppt render final.pptx -o render_dir` (serially on Windows, never concurrent) and visually inspect `overview_grid.png` before delivering.
 
 ---

@@ -29,7 +29,15 @@ from ..privacy.sanitizer import _prune_embedded_fonts_in_zmap, audit_pptx_privac
 from ..visuals.domain_artists import render_hud_edge_flare_rgba
 from ..visuals.visual_compositor import composite_replacement_image
 from ..visuals.visual_constraints import verify_visual_assets
-from .slot_contract import _iter_tree_world, _rels_path, _resolve_rel, _slide_paths_and_size, cjk_units, extract_slot_contract
+from .slot_contract import (
+    _iter_tree_world,
+    _rels_path,
+    _resolve_rel,
+    _slide_paths_and_size,
+    cjk_units,
+    extract_slot_contract,
+    visual_slot_sort_key,
+)
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
@@ -571,18 +579,46 @@ def _set_paragraph_text_preserve_style(
             insert_idx += 1
 
 
-def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
+def _shift_shape_world_pt(
+    sp: ET._Element,
+    *,
+    dx: float = 0.0,
+    dy: float = 0.0,
+    dw: float = 0.0,
+    dh: float = 0.0,
+) -> None:
+    """Shift/resize `<p:sp>` in slide-world points, accounting for ancestor `<p:grpSp>` child-space scaling."""
     xf = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
     if xf is None:
         return
+    sx, sy = 1.0, 1.0
+    cur = sp.getparent()
+    while cur is not None:
+        if cur.tag.split("}")[-1] == "grpSp":
+            gxf = cur.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+            if gxf is not None:
+                ext = gxf.find(f"{{{A_NS}}}ext")
+                cext = gxf.find(f"{{{A_NS}}}chExt")
+                if ext is not None and cext is not None:
+                    gw, gh = float(ext.get("cx", "0") or 0), float(ext.get("cy", "0") or 0)
+                    cw, ch = float(cext.get("cx", "0") or 0), float(cext.get("cy", "0") or 0)
+                    if gw > 0 and cw > 0:
+                        sx *= cw / gw
+                    if gh > 0 and ch > 0:
+                        sy *= ch / gh
+        cur = cur.getparent()
     off = xf.find(f"{{{A_NS}}}off")
     ext = xf.find(f"{{{A_NS}}}ext")
     if off is not None:
-        off.set("x", str(int(round(int(off.get("x", "0")) + dx * EMU_PER_PT))))
-        off.set("y", str(int(round(int(off.get("y", "0")) + dy * EMU_PER_PT))))
-    if ext is not None:
-        ext.set("cx", str(max(int(EMU_PER_PT), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT)))))
-        ext.set("cy", str(max(int(EMU_PER_PT), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT)))))
+        off.set("x", str(int(round(int(off.get("x", "0")) + dx * EMU_PER_PT * sx))))
+        off.set("y", str(int(round(int(off.get("y", "0")) + dy * EMU_PER_PT * sy))))
+    if ext is not None and (dw or dh):
+        ext.set("cx", str(max(int(EMU_PER_PT), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT * sx)))))
+        ext.set("cy", str(max(int(EMU_PER_PT), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT * sy)))))
+
+
+def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
+    _shift_shape_world_pt(sp, dx=dx, dy=dy, dw=dw, dh=dh)
 
 
 def apply_slot_spec(
@@ -1727,6 +1763,8 @@ def rewrite_deck_in_place(
         sl_rels = ET.fromstring(zmap[rels_p]) if rels_p in zmap else ET.Element(f"{{{REL_NS}}}Relationships")
         r_map = {r.get("Id") or "": _resolve_rel(sp_part, r.get("Target", "")) for r in sl_rels if r.get("TargetMode") != "External"}
 
+        raw_sp_nodes: list[tuple[int, ET._Element, tuple[float, float, float, float]]] = []
+        nontext_decor_nodes: list[tuple[str, ET._Element, tuple[float, float, float, float]]] = []
         sp_items: list[tuple[str, ET._Element]] = []
         sp_boxes: dict[str, tuple[float, float, float, float]] = {}
         pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
@@ -1736,21 +1774,17 @@ def rewrite_deck_in_place(
         table_items: list[ET._Element] = []
         table_boxes: list[tuple[float, float, float, float]] = []
 
-        slot_i = 0
-        for ln, el, box in _iter_tree_world(sp_tree):
+        for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
-                if tx_body is None:
-                    continue
-                txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip()
+                txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
                 if not txt:
+                    nontext_decor_nodes.append((ln, el, box))
                     continue
-                sid = f"s{s_idx:02d}_t{slot_i:02d}"
-                sp_items.append((sid, el))
-                sp_boxes[sid] = box
-                slot_i += 1
+                raw_sp_nodes.append((dom_idx, el, box))
             elif ln == "pic":
                 pic_items.append((el, box))
+                nontext_decor_nodes.append((ln, el, box))
             elif ln == "graphicFrame":
                 ch_ref = el.find(f".//{{{C_NS}}}chart")
                 if ch_ref is not None:
@@ -1769,35 +1803,136 @@ def rewrite_deck_in_place(
                     table_items.append(el)
                     table_boxes.append(box)
 
+        raw_sp_nodes.sort(key=lambda item: visual_slot_sort_key(item[2], item[0]))
+        for slot_i, (_dom_idx, el, box) in enumerate(raw_sp_nodes):
+            sid = f"s{s_idx:02d}_t{slot_i:02d}"
+            sp_items.append((sid, el))
+            sp_boxes[sid] = box
+
+        # Lift dead pure-black (#000000) UI pill/card fills on dark blue/cyan/violet/emerald flagship slides
+        if slide_is_dark and str(pal_for_slide.name) != "black_gold":
+            sapphire_pill_hex = str(pal_for_slide.card_bg or "0D1F44").lstrip("#").upper()
+            for _d_ln, d_el, d_box in nontext_decor_nodes + [("sp", el, sp_boxes[sid]) for sid, el in sp_items]:
+                if d_el.tag.split("}")[-1] != "sp":
+                    continue
+                if d_box[2] < 480.0 and d_box[3] < 145.0 and (d_box[2] * d_box[3]) >= 600.0:
+                    sp_pr = d_el.find(f"{{{P_NS}}}spPr")
+                    if sp_pr is not None:
+                        for fill_tag in ("solidFill", "gradFill"):
+                            f_node = sp_pr.find(f"{{{A_NS}}}{fill_tag}")
+                            if f_node is not None:
+                                for srgb_el in f_node.findall(f".//{{{A_NS}}}srgbClr"):
+                                    if (srgb_el.get("val") or "").upper() == "000000":
+                                        a_el = srgb_el.find(f"{{{A_NS}}}alpha")
+                                        a_val = int(a_el.get("val", "100000")) if a_el is not None and (a_el.get("val") or "").isdigit() else 100000
+                                        if a_val >= 35000:
+                                            srgb_el.set("val", sapphire_pill_hex)
+
         # 1. Hide specified slots/pics cleanly BEFORE slot edits, or collect to remove after
         hide_slot_ids = {str(x) for x in sl_spec.get("hide_slots", [])}
         to_remove_els: list[ET._Element] = []
+        hidden_slot_boxes: list[tuple[float, float, float, float]] = []
+        kept_slot_items: list[tuple[str, ET._Element, tuple[float, float, float, float]]] = []
 
         slot_specs_raw = sl_spec.get("slots", {})
         by_key: dict[str, Any] = {str(k): v for k, v in slot_specs_raw.items()}
         for idx, (sid, sp_el) in enumerate(sp_items):
-            if sid in hide_slot_ids or str(idx) in hide_slot_ids:
-                to_remove_els.append(sp_el)
-                stats["slots_hidden"] += 1
-                continue
             sp_val = by_key.get(sid)
             if sp_val is None:
                 sp_val = by_key.get(str(idx))
+            is_dict_hide = isinstance(sp_val, dict) and bool(sp_val.get("hide"))
+            if sid in hide_slot_ids or str(idx) in hide_slot_ids or is_dict_hide or sp_val == "":
+                to_remove_els.append(sp_el)
+                hidden_slot_boxes.append(sp_boxes[sid])
+                stats["slots_hidden"] += 1
+                continue
+            kept_slot_items.append((sid, sp_el, sp_boxes[sid]))
             if sp_val is not None:
                 if apply_slot_spec(sp_el, sp_val, font_profile):
                     stats["slots_updated"] += 1
 
-        # 2. Pictures replace & hide
+        # Remove orphan backing pill capsules & adjacent left bullet icons belonging exclusively to hidden slots
+        if hidden_slot_boxes:
+            def _overlaps_kept(cand_box: tuple[float, float, float, float]) -> bool:
+                cx0, cy0, cw_c, ch_c = cand_box
+                cx1, cy1 = cx0 + cw_c, cy0 + ch_c
+                for _ksid, _kel, (kx0, ky0, kw_k, kh_k) in kept_slot_items:
+                    ix = min(cx1, kx0 + kw_k) - max(cx0, kx0)
+                    iy = min(cy1, ky0 + kh_k) - max(cy0, ky0)
+                    if ix >= 4.0 and iy >= 4.0:
+                        return True
+                return False
+
+            for hbx in hidden_slot_boxes:
+                hx, hy, hw, hh = hbx
+                hcx, hcy = hx + hw * 0.5, hy + hh * 0.5
+                for _d_ln, d_el, dbx in nontext_decor_nodes:
+                    if d_el in to_remove_els:
+                        continue
+                    dx0, dy0, dw_d, dh_d = dbx
+                    area_d = dw_d * dh_d
+                    if area_d <= 0.0 or area_d > 28000.0:
+                        continue
+                    dcx, dcy = dx0 + dw_d * 0.5, dy0 + dh_d * 0.5
+                    is_backing_capsule = (
+                        dw_d <= hw * 2.6 + 52.0
+                        and dh_d <= hh * 4.6 + 32.0
+                        and abs(dcx - hcx) <= hw * 0.52 + 22.0
+                        and abs(dcy - hcy) <= hh * 1.15 + 26.0
+                        and not _overlaps_kept(dbx)
+                    )
+                    gap_left = hx - (dx0 + dw_d)
+                    is_left_bullet_icon = (
+                        dw_d <= 70.0
+                        and dh_d <= 70.0
+                        and -14.0 <= gap_left <= 36.0
+                        and abs(dcy - hcy) <= 19.0
+                        and not any(
+                            -14.0 <= (kx0 - (dx0 + dw_d)) <= 36.0 and abs(dcy - (ky0 + kh_k * 0.5)) <= 19.0
+                            for _ksid, _kel, (kx0, ky0, _kw_k, kh_k) in kept_slot_items
+                        )
+                    )
+                    if is_backing_capsule or is_left_bullet_icon:
+                        to_remove_els.append(d_el)
+
+        # 2. Pictures replace & hide (+ track hidden opaque rectangular card photo frames for vertical reflow)
         hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])}
-        pic_specs = {int(k): v for k, v in sl_spec.get("pics", {}).items()}
+        raw_pic_map = sl_spec.get("pics") or sl_spec.get("pictures") or {}
+        pic_specs = {int(k): v for k, v in raw_pic_map.items()} if isinstance(raw_pic_map, dict) else {}
+        hidden_opaque_card_pics: list[tuple[float, float, float, float]] = []
+
+        def _is_opaque_card_photo(pic_node: ET._Element, pbx: tuple[float, float, float, float]) -> bool:
+            pw_p, ph_p = pbx[2], pbx[3]
+            s_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+            if pw_p < 130.0 or ph_p < 78.0 or (pw_p * ph_p) >= 0.34 * s_area:
+                return False
+            bl = pic_node.find(f".//{{{A_NS}}}blip")
+            mp = r_map.get(bl.get(f"{{{R_NS}}}embed", ""), "") if bl is not None else ""
+            blob = zmap.get(mp)
+            if not blob:
+                return False
+            try:
+                with Image.open(io.BytesIO(blob)) as im:
+                    if im.mode not in ("RGBA", "LA") and "transparency" not in im.info:
+                        return True
+                    rgba = im.convert("RGBA").resize((32, 32), Image.Resampling.NEAREST)
+                    alpha_min_frac = sum(1 for a in rgba.getdata(3) if a < 235) / 1024.0
+                    return alpha_min_frac < 0.12
+            except Exception:
+                return False
+
         for pi, (pic_el, p_box) in enumerate(pic_items):
             if pi in hide_pic_ids:
+                if _is_opaque_card_photo(pic_el, p_box):
+                    hidden_opaque_card_pics.append(p_box)
                 to_remove_els.append(pic_el)
                 stats["pics_hidden"] += 1
                 continue
             if pi in pic_specs:
                 pv = pic_specs[pi]
                 if isinstance(pv, dict) and pv.get("hide"):
+                    if _is_opaque_card_photo(pic_el, p_box):
+                        hidden_opaque_card_pics.append(p_box)
                     to_remove_els.append(pic_el)
                     stats["pics_hidden"] += 1
                 else:
@@ -1851,6 +1986,113 @@ def rewrite_deck_in_place(
             for rel in list(sl_rels):
                 if rel.get("Id") in removed_ids:
                     sl_rels.remove(rel)
+
+        # 2b. Card Photo-Void Vertical Reflow: when interior card photos are hidden without replacement,
+        # re-center below-card column text straight into the vacated glowing card frames so cards never sit blank.
+        if hidden_opaque_card_pics and kept_slot_items:
+            unfilled_pics = [
+                pb for pb in hidden_opaque_card_pics
+                if not any(
+                    (pb[0] - 8.0 <= kx0 + kw_k * 0.5 <= pb[0] + pb[2] + 8.0)
+                    and (pb[1] - 6.0 <= ky0 + kh_k * 0.5 <= pb[1] + pb[3] + 6.0)
+                    for _ks, _ke, (kx0, ky0, kw_k, kh_k) in kept_slot_items
+                )
+            ]
+            moved_sids: set[str] = set()
+            # Mode A: Directly horizontally-aligned vertical stack beneath each hidden photo (e.g. S05 3 cards)
+            for px0, py0, pw_p, ph_p in sorted(unfilled_pics, key=lambda b: b[0]):
+                py1 = py0 + ph_p
+                col_slots = [
+                    (ksid, kel, kbx)
+                    for ksid, kel, kbx in kept_slot_items
+                    if ksid not in moved_sids
+                    and kbx[2] < 400.0
+                    and (px0 - 18.0 <= (kbx[0] + kbx[2] * 0.5) <= px0 + pw_p + 18.0)
+                    and (py1 - 22.0 <= kbx[1] <= py1 + 175.0)
+                    and (
+                        kel.getparent() is None
+                        or kel.getparent().tag.split("}")[-1] != "grpSp"
+                        or kel.getparent().find(f"{{{P_NS}}}cxnSp") is None
+                    )
+                ]
+                if col_slots:
+                    grp_y0 = min(b[1] for _, _, b in col_slots)
+                    grp_y1 = max(b[1] + b[3] for _, _, b in col_slots)
+                    grp_h = max(18.0, grp_y1 - grp_y0)
+                    total_span = max(grp_h, grp_y1 - py0)
+                    target_y0 = py0 + (total_span - grp_h) * 0.42
+                    dy_shift = round(target_y0 - grp_y0, 1)
+                    if dy_shift <= -18.0:
+                        for ksid, kel, kbx in col_slots:
+                            _shift_shape_world_pt(kel, dy=dy_shift)
+                            sp_boxes[ksid] = (kbx[0], kbx[1] + dy_shift, kbx[2], kbx[3])
+                            moved_sids.add(ksid)
+
+            # Mode B: Row of N>=2 hidden card photos paired 1:1 with N below-card caption clusters (e.g. S04)
+            rem_pics = sorted(
+                [
+                    pb for pb in unfilled_pics
+                    if not any(
+                        (pb[0] - 8.0 <= sp_boxes[ks][0] + sp_boxes[ks][2] * 0.5 <= pb[0] + pb[2] + 8.0)
+                        and (pb[1] - 6.0 <= sp_boxes[ks][1] + sp_boxes[ks][3] * 0.5 <= pb[1] + pb[3] + 30.0)
+                        for ks, _, _ in kept_slot_items
+                    )
+                ],
+                key=lambda b: b[0],
+            )
+            if len(rem_pics) >= 2 and (max(b[1] for b in rem_pics) - min(b[1] for b in rem_pics)) <= 28.0:
+                row_py1 = max(b[1] + b[3] for b in rem_pics)
+                below_cands = sorted(
+                    [
+                        (ksid, kel, kbx)
+                        for ksid, kel, kbx in kept_slot_items
+                        if ksid not in moved_sids
+                        and kbx[2] < 360.0
+                        and (row_py1 + 10.0 <= kbx[1] <= row_py1 + 165.0)
+                    ],
+                    key=lambda it: it[2][0],
+                )
+                clusters: list[list[tuple[str, ET._Element, tuple[float, float, float, float]]]] = []
+                for item_c in below_cands:
+                    icx = item_c[2][0] + item_c[2][2] * 0.5
+                    if clusters and abs(icx - (clusters[-1][0][2][0] + clusters[-1][0][2][2] * 0.5)) <= 95.0:
+                        clusters[-1].append(item_c)
+                    else:
+                        clusters.append([item_c])
+                if len(clusters) == len(rem_pics):
+                    orphan_connector_els: list[ET._Element] = []
+                    for (px0, py0, pw_p, ph_p), cl_items in zip(rem_pics, clusters):
+                        gx0 = min(b[0] for _, _, b in cl_items)
+                        gx1 = max(b[0] + b[2] for _, _, b in cl_items)
+                        gy0 = min(b[1] for _, _, b in cl_items)
+                        gy1 = max(b[1] + b[3] for _, _, b in cl_items)
+                        dx_s = round((px0 + pw_p * 0.5) - (gx0 + gx1) * 0.5, 1)
+                        dy_s = round((py0 + ph_p * 0.5) - (gy0 + gy1) * 0.5, 1)
+                        parent_grps: set[ET._Element] = set()
+                        for ksid, kel, kbx in cl_items:
+                            _shift_shape_world_pt(kel, dx=dx_s, dy=dy_s)
+                            sp_boxes[ksid] = (kbx[0] + dx_s, kbx[1] + dy_s, kbx[2], kbx[3])
+                            moved_sids.add(ksid)
+                            for p_node in kel.findall(f".//{{{A_NS}}}p"):
+                                ppr = p_node.find(f"{{{A_NS}}}pPr")
+                                if ppr is None:
+                                    ppr = ET.Element(f"{{{A_NS}}}pPr")
+                                    p_node.insert(0, ppr)
+                                ppr.set("algn", "ctr")
+                            if kel.getparent() is not None and kel.getparent().tag.split("}")[-1] == "grpSp":
+                                parent_grps.add(kel.getparent())
+                        for pgrp in parent_grps:
+                            for ch_g in list(pgrp):
+                                ln_g = ch_g.tag.split("}")[-1]
+                                if ln_g == "cxnSp":
+                                    orphan_connector_els.append(ch_g)
+                                elif ln_g == "sp":
+                                    tx_g = "".join(t.text or "" for t in ch_g.findall(f".//{{{A_NS}}}t")).strip()
+                                    if not tx_g:
+                                        orphan_connector_els.append(ch_g)
+                    for oc_el in orphan_connector_els:
+                        if oc_el.getparent() is not None:
+                            oc_el.getparent().remove(oc_el)
 
         # 3. Native tables (+ auto-remove floating overlay text shapes colliding onto non-empty rewritten table cells)
         tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}

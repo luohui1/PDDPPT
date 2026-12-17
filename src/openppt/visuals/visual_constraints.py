@@ -1325,7 +1325,7 @@ def verify_visual_assets(
         visited_keys.add((s_no, p_idx))
         sl_spec = slide_entry_map.get(s_no) or {}
         hide_pics = {int(x) for x in (sl_spec.get("hide_pics") or [])}
-        pics_raw = sl_spec.get("pics") or {}
+        pics_raw = sl_spec.get("pics") or sl_spec.get("pictures") or {}
         pics_norm = {int(k): v for k, v in pics_raw.items()} if isinstance(pics_raw, dict) else {}
 
         if p_idx in hide_pics:
@@ -1353,7 +1353,7 @@ def verify_visual_assets(
     for s_no in sorted(slide_entry_map):
         sl_spec = slide_entry_map[s_no]
         hide_pics = {int(x) for x in (sl_spec.get("hide_pics") or [])}
-        pics_raw = sl_spec.get("pics") or {}
+        pics_raw = sl_spec.get("pics") or sl_spec.get("pictures") or {}
         if not isinstance(pics_raw, dict):
             continue
         for pk, pv in sorted(pics_raw.items(), key=lambda kv: int(kv[0])):

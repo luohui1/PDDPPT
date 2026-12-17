@@ -301,6 +301,18 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     sc = slide.get("scene", "")
     tags = set(slide.get("tags", []))
     base = float(slide.get("cool_score", 50.0))
+    n_pic = int(slide.get("pic", 0))
+    n_vec = int(slide.get("vec", 0))
+    hdr_txt = str(slide.get("hdr", ""))
+    vec_purity_delta = 0.0
+    if target_scene not in ("cover", "closing", "toc", "team_org", "patents_awards", "china_or_world_map"):
+        if n_pic <= 6 and n_vec >= 18:
+            vec_purity_delta += 11.0
+        elif n_pic >= 9 and n_vec <= 12:
+            vec_purity_delta -= 22.0
+        if target_scene == "process_workflow" and "政策" in hdr_txt:
+            vec_purity_delta -= 20.0
+    base = max(5.0, base + vec_purity_delta)
 
     if target_scene == "cover":
         return (base + 30.0) if int(slide.get("p", 0)) == 1 else 0.0

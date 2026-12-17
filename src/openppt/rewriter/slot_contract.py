@@ -47,6 +47,12 @@ def norm_key(text: str) -> str:
     return s.lower()
 
 
+def visual_slot_sort_key(box: tuple[float, float, float, float], dom_idx: int) -> tuple[int, float, float, int]:
+    """Deterministic top-to-bottom, left-to-right visual reading order for text slots."""
+    band_y = int((box[1] + min(box[3], 36.0) * 0.25) // 28.0)
+    return (band_y, round(box[0], 1), round(box[1], 1), dom_idx)
+
+
 def _resolve_rel(owner_part: str, target: str) -> str:
     if target.startswith("/"):
         return target.lstrip("/")
@@ -399,12 +405,12 @@ def extract_slot_contract(
                     if nv_name and CORNER_LOGO_NAME_RE.search(nv_name):
                         detected_donor_brands.add(f"logo:{nv_name}")
 
-        slot_i = 0
+        raw_sp_candidates: list[tuple[int, str, tuple[float, float, float, float], dict[str, Any]]] = []
         pic_i = 0
         chart_i = 0
         tbl_i = 0
 
-        for ln, el, box in _iter_tree_world(sp_tree):
+        for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
             nv_pr = el.find(f".//{{{P_NS}}}cNvPr")
             shape_name = nv_pr.get("name", "") if nv_pr is not None else ""
             if ln == "sp":
@@ -415,48 +421,7 @@ def extract_slot_contract(
                 text = info["text"]
                 if not text and not include_empty:
                     continue
-                orig_u = cjk_units(text)
-                b_lo = round(max(1.0, orig_u * 0.72), 1)
-                b_hi = round(max(1.5, orig_u * 1.06), 1)
-                role_hint, single_char = _infer_role_hint(
-                    text, box, s_idx, total_slides, info["max_pt"], orig_u, sh
-                )
-                if single_char:
-                    b_lo = 1.0
-                    b_hi = round(max(1.2, orig_u), 1)
-                slot_id = f"s{s_idx:02d}_t{slot_i:02d}"
-                slot_rec: dict[str, Any] = {
-                    "slot_id": slot_id,
-                    "shape_idx": slot_i,
-                    "shape_name": shape_name,
-                    "box_pt": list(box),
-                    "role_hint": role_hint,
-                    "single_char": single_char,
-                    "orig_u": orig_u,
-                    "budget_u": [b_lo, b_hi],
-                    "max_pt": info["max_pt"],
-                    "bold": info["bold"],
-                    "fonts": info["fonts"],
-                    "colors": info["colors"],
-                    "para_count": len(info["paragraphs"]),
-                    "text": text,
-                }
-                if len(info["paragraphs"]) > 1:
-                    slot_rec["paragraphs"] = info["paragraphs"]
-                slots.append(slot_rec)
-                slot_i += 1
-
-                for rx in (CORNER_BRAND_RE, INSTITUTION_RE, PERSON_ROLE_RE, MASTER_WATERMARK_RE, explicit_brand_re):
-                    for m in rx.finditer(text):
-                        hit = m.group(0).strip()
-                        if hit:
-                            detected_donor_brands.add(hit)
-
-                nk = norm_key(text)
-                if nk and not single_char and 1.2 <= orig_u <= 24.0 and not nk.isdigit():
-                    label_occurrences.setdefault(nk, []).append(
-                        {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
-                    )
+                raw_sp_candidates.append((dom_idx, shape_name, box, info))
 
             elif ln == "pic":
                 blip = el.find(f".//{{{A_NS}}}blip")
@@ -533,6 +498,51 @@ def extract_slot_contract(
                 if tbl_el is not None:
                     tables.append(_extract_table_summary(tbl_el, tbl_i, box))
                     tbl_i += 1
+
+        raw_sp_candidates.sort(key=lambda item: visual_slot_sort_key(item[2], item[0]))
+        for slot_i, (_dom_idx, shape_name, box, info) in enumerate(raw_sp_candidates):
+            text = info["text"]
+            orig_u = cjk_units(text)
+            b_lo = round(max(1.0, orig_u * 0.72), 1)
+            b_hi = round(max(1.5, orig_u * 1.06), 1)
+            role_hint, single_char = _infer_role_hint(
+                text, box, s_idx, total_slides, info["max_pt"], orig_u, sh
+            )
+            if single_char:
+                b_lo = 1.0
+                b_hi = round(max(1.2, orig_u), 1)
+            slot_id = f"s{s_idx:02d}_t{slot_i:02d}"
+            slot_rec: dict[str, Any] = {
+                "slot_id": slot_id,
+                "shape_idx": slot_i,
+                "shape_name": shape_name,
+                "box_pt": list(box),
+                "role_hint": role_hint,
+                "single_char": single_char,
+                "orig_u": orig_u,
+                "budget_u": [b_lo, b_hi],
+                "max_pt": info["max_pt"],
+                "bold": info["bold"],
+                "fonts": info["fonts"],
+                "colors": info["colors"],
+                "para_count": len(info["paragraphs"]),
+                "text": text,
+            }
+            if len(info["paragraphs"]) > 1:
+                slot_rec["paragraphs"] = info["paragraphs"]
+            slots.append(slot_rec)
+
+            for rx in (CORNER_BRAND_RE, INSTITUTION_RE, PERSON_ROLE_RE, MASTER_WATERMARK_RE, explicit_brand_re):
+                for m in rx.finditer(text):
+                    hit = m.group(0).strip()
+                    if hit:
+                        detected_donor_brands.add(hit)
+
+            nk = norm_key(text)
+            if nk and not single_char and 1.2 <= orig_u <= 24.0 and not nk.isdigit():
+                label_occurrences.setdefault(nk, []).append(
+                    {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
+                )
 
         # Detect overlay/adjacent text slots over native tables
         overlay_hints: list[dict[str, Any]] = []
