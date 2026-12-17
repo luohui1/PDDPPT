@@ -846,10 +846,7 @@ def build_spec_template(
             p_idx = int(p["pic_idx"])
             area_p = float(p.get("area_pt2") or 0.0)
             asp_p = float(p.get("aspect") or 1.0)
-            is_small_sticker_or_banner = bool(
-                p.get("is_cutout_sticker")
-                and (area_p < 26000.0 or asp_p >= 3.3 or asp_p <= 0.31)
-            )
+            is_small_sticker_or_banner = bool(p.get("is_cutout_sticker"))
             if is_small_sticker_or_banner:
                 default_hide_pics.append(p_idx)
             else:

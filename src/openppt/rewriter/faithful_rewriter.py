@@ -925,6 +925,57 @@ def update_table_in_place(
                     if val is not None:
                         cell_map[(ri, ci)] = val
 
+    # Auto-unmerge a full-row merged Row-0 title banner when caller passes >=2 distinct column header strings in Row 0
+    if rows:
+        r0_tcs = rows[0].findall(f"{{{A_NS}}}tc")
+        r0_has_span = any(
+            tc.get("hMerge") in ("1", "true") or ((tc.get("gridSpan") or "1").isdigit() and int(tc.get("gridSpan", "1")) > 1)
+            for tc in r0_tcs
+        )
+        r0_non_empty = sum(
+            1 for ci_chk in range(len(r0_tcs))
+            if str((cell_map.get((0, ci_chk)) or {}).get("t") if isinstance(cell_map.get((0, ci_chk)), dict) else (cell_map.get((0, ci_chk)) or "")).strip()
+        )
+        if r0_has_span and r0_non_empty >= 2 and r0_tcs:
+            ref_tc0 = r0_tcs[0]
+            ref_tcpr = ref_tc0.find(f"{{{A_NS}}}tcPr")
+            ref_rpr = ref_tc0.find(f".//{{{A_NS}}}rPr")
+            for tc_u in r0_tcs:
+                tc_u.attrib.pop("gridSpan", None)
+                tc_u.attrib.pop("hMerge", None)
+                if tc_u is not ref_tc0:
+                    old_pr = tc_u.find(f"{{{A_NS}}}tcPr")
+                    if ref_tcpr is not None:
+                        if old_pr is not None:
+                            tc_u.replace(old_pr, copy.deepcopy(ref_tcpr))
+                        else:
+                            tc_u.append(copy.deepcopy(ref_tcpr))
+                    if ref_rpr is not None:
+                        tb_u = tc_u.find(f"{{{A_NS}}}txBody")
+                        if tb_u is not None:
+                            p_u = tb_u.find(f"{{{A_NS}}}p")
+                            if p_u is not None and p_u.find(f"{{{A_NS}}}r") is None:
+                                r_new = ET.SubElement(p_u, f"{{{A_NS}}}r")
+                                r_new.append(copy.deepcopy(ref_rpr))
+                                ET.SubElement(r_new, f"{{{A_NS}}}t").text = ""
+            # Normalize Row 1 data cells if Row 1 previously acted as sub-header above Row 2 data rows
+            if len(rows) >= 3:
+                r1_tcs = rows[1].findall(f"{{{A_NS}}}tc")
+                r2_tcs = rows[2].findall(f"{{{A_NS}}}tc")
+                for tc1, tc2 in zip(r1_tcs, r2_tcs):
+                    pr1, pr2 = tc1.find(f"{{{A_NS}}}tcPr"), tc2.find(f"{{{A_NS}}}tcPr")
+                    if pr2 is not None:
+                        if pr1 is not None:
+                            tc1.replace(pr1, copy.deepcopy(pr2))
+                        else:
+                            tc1.append(copy.deepcopy(pr2))
+                    rpr2 = tc2.find(f".//{{{A_NS}}}rPr")
+                    if rpr2 is not None:
+                        for r1_el in tc1.findall(f".//{{{A_NS}}}r"):
+                            old_rpr1 = r1_el.find(f"{{{A_NS}}}rPr")
+                            if old_rpr1 is not None:
+                                r1_el.replace(old_rpr1, copy.deepcopy(rpr2))
+
     # Trim surplus donor columns cleanly and rescale remaining column widths proportionally when unmerged
     has_h_merge = any(
         tc.get("hMerge") in ("1", "true") or int(tc.get("gridSpan", "1")) > 1
@@ -947,6 +998,34 @@ def update_table_in_place(
             for tc_rm in r_tcs[trim_cols:]:
                 r_el.remove(tc_rm)
         grid_cols = tbl.findall(f"./{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol")
+
+    # Auto-rebalance narrow index columns when unmerged content demand severely exceeds a narrow donor column
+    if not has_h_merge and len(grid_cols) >= 2 and cell_map:
+        cur_ws = [max(127000, int(gc.get("w", "1270000"))) for gc in grid_cols]
+        tot_w_emu = sum(cur_ws)
+        act_rows = trim_rows if (trim_rows is not None and 1 <= trim_rows <= len(rows)) else len(rows)
+        col_max_u: list[float] = []
+        needs_rebalance = False
+        for ci_g in range(len(grid_cols)):
+            mx_u = 1.8
+            for ri_g in range(act_rows):
+                cv = cell_map.get((ri_g, ci_g))
+                cs = str(cv.get("t") if isinstance(cv, dict) else (cv or "")).strip()
+                if cs:
+                    mx_u = max(mx_u, max((cjk_units(seg) for seg in cs.split("\n")), default=1.8))
+            col_max_u.append(mx_u)
+            w_pt_g = cur_ws[ci_g] / EMU_PER_PT
+            if (w_pt_g < 56.0 and mx_u >= 4.2) or (mx_u * 10.2 > w_pt_g * 1.45):
+                needs_rebalance = True
+        if needs_rebalance and sum(col_max_u) > 0:
+            sum_u = sum(col_max_u)
+            weights = [
+                0.72 * (col_max_u[i] / sum_u) + 0.28 * (cur_ws[i] / float(tot_w_emu))
+                for i in range(len(grid_cols))
+            ]
+            w_sum = sum(weights)
+            for gc_i, wt in zip(grid_cols, weights):
+                gc_i.set("w", str(max(381000, int(round(tot_w_emu * (wt / w_sum))))))
 
     col_widths_pt = [int(gc.get("w", "1270000")) / EMU_PER_PT for gc in grid_cols]
 
@@ -1503,7 +1582,8 @@ def replace_picture_in_place(
     if blend_mode != "raw":
         pic_xf = pic_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
         if pic_xf is not None:
-            for attr_k in ("rot", "flipH", "flipV"):
+            drop_attrs = ("rot", "flipH", "flipV") if pic_el.tag.split("}")[-1] == "pic" else ("flipH", "flipV")
+            for attr_k in drop_attrs:
                 pic_xf.attrib.pop(attr_k, None)
     ln_el = pic_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln")
     has_visible_frame = bool(
