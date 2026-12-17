@@ -56,7 +56,7 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
    - **Auto-Merged Split-Char Titles**: When a template splits its calligraphy cover/closing title into 3-6 single-char boxes, `spec_template.json` automatically collapses them into **ONE merged lead slot**. Write your full natural title (e.g. 4 chars `"智航低空"` OR 8-10 chars `"低空物流智能调度"`) directly into that single lead slot — the engine distributes `K` chars 1-per-box OR merges & expands the union bounding box automatically! **NEVER fill repeated single characters (`"空"`, `"空"`, `"空"`, `"空"`).**
    - **Pre-Filled Fixed TOC & Numbering Tokens**: Literal values without `[...]` brackets in `spec_template.json` (such as `"目"`, `"录"`, `"CONTENTS"`, `"01"`, `"02"`, `"一"`, `"二"`) are fixed navigation tokens — **leave them as-is** so `"目录"` never turns into `"空空"`.
    - **Full-Contrast `toc` vs Chapter `section_divider` & Monotonic Numbering**: Never use a partial-highlight transition slide (where only `01` is bright and `02..05` are faint washed-out gray) as a standalone `toc` slide — swap it to a full-contrast `toc` or omit `toc`. Keep chapter/section numbers (`01 -> 02 -> 03` or `1.1 -> 2.1 -> 3.1`) strictly monotonic across slides without backwards jumps or accidental duplicate headers.
-   - **Display vs Body Separation**: Never stuff long body sentences into `>=28pt` display or `封底致谢主标语` slots; strip the `[...]` prefix when writing your final copy.
+   - **Display vs Body Separation & Natural 4-Char Headings (`严禁生硬截断三字残词`)**: Never stuff long body sentences into `>=28pt` display or `封底致谢主标语` slots; for `3-4字` heading slots, write natural complete 4-character phrases (`"硬核对标"`, `"核心壁垒"`, `"全域部署"`), **never** chop words into awkward 3-char fragments like `"硬核比"`; strip the `[...]` prefix when writing your final copy.
 
 5. **Zero Middle Dots**:
    - NEVER output middle-dot characters (U+00B7 or U+30FB) anywhere in `rewrite_spec.json`. Use `" | "` or `" / "` instead.
@@ -64,7 +64,7 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
 6. **Visual Sourcing (`required_visuals`) & Expressive 3D/2.5D Charts**:
    - Fill every `"required_visuals"` entry with real topic visuals:
      - `"layer_role": "paper_figure"` -> extracted `paper_figs/fig_*.png` (`"fit": "contain"`).
-     - `"layer_role": "floating_cutout"` -> centered 3D product/subject on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`, **never pitch-black smoke**); `u2net` neural cutout automatically isolates the subject onto the 3D stage.
+     - `"layer_role": "floating_cutout"` -> centered 3D product/subject on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`, **never pitch-black smoke**); `u2net` neural cutout automatically isolates the subject onto the 3D stage. **Keep `"blend": "cutout"` and `"fit": "contain"` whenever pre-filled in `spec_template.json` — never change a cutout slot to `"fit": "cover"`** (which would paste a rectangular box over 3D pedestals or cards).
      - `"layer_role": "framed_card"` -> luminous AI illustration or `openppt fetch-images --query "..." --dark-stage -o <workdir>/assets`.
    - **Sibling Card Groups & Partner Badges**: When a slide has aligned sibling image slots (`sibling_group_id`), replace or hide ALL siblings consistently (never replace only the middle card and leave donor screenshots on the sides). For donor partner/client logo badges (`brand_or_badge`), add them to `hide_pics` unless replacing with real user partner logos.
    - **Z-Order Over-Text Warning**: If a picture carries a `z_order_note` warning that it originally sat above text slots, either hide it (`hide_pics`), supply a clean cutout, or verify after rewrite that the engine's auto-demotion kept foreground text 100% legible.
@@ -88,8 +88,8 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
    - **Visually inspect `<workdir>/renders/overview_grid.png`** (plus every `slide_00X.png` listed in `delivery_status.flagged_slides`, `rendered_visual_qa.flagged_slides`, or `audit.layout_warnings`) with your file-reading/vision tool!
    - Check every slide for:
      1. **Wrong slide structure** (e.g., a cover/divider/table-less page pulled for a comparison or data page);
-     2. **Blank half-slide or hollow voids**;
-     3. **Text crowding, clipping, or low contrast**;
+     2. **Blank half-slide voids, left/right column vertical asymmetry, or off-center banner headlines**;
+     3. **Text crowding, clipping, low contrast, or unnatural chopped headings**;
      4. **Leftover donor imagery or redundant charts**.
    - **Hot-Swap Any Flawed Slide in 1 Second (`openppt swap-slide`)**:
      If Slide `K` has a bad layout, blank void, or crowding, do NOT rebuild the whole deck — swap ONLY Slide `K`:
