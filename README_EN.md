@@ -23,7 +23,8 @@
 [Agent Setup](#agent-skill) |
 [Workflows](#workflows) |
 [Charts & Vaults](#charts-and-vaults) |
-[Usage Policy](#copyright-policy)
+[Usage Policy](#copyright-policy) |
+[Star History](#star-history)
 
 </div>
 
@@ -176,6 +177,53 @@ Add the stdio server to your MCP client config to expose `openppt_assemble`, `op
 }
 ```
 
+### 3. Copy-Paste Agent Prompt Templates
+
+Click the top-right copy button on any block below, replace `[...]` with your topic or file path, and send it straight to Claude Code, Codex, Cursor, or Antigravity:
+
+- **1) Zero-Config First-Time Bootstrap (Auto-Install Skill + Build Deck)**
+
+```text
+Please install and load the presentation skill from https://github.com/luohui1/PDDPPT (pip install "openppt[vault,render]" and read SKILL.md in full).
+Then create an 8-slide, 100% native editable PowerPoint (.pptx) deck for: [INSERT YOUR TOPIC OR LOCAL .md / .docx / .pdf PATH].
+1. Browse stratified template families via catalog and preserve the designer's native palette (--style auto) instead of defaulting to a repetitive blue deck;
+2. Compile real metrics into embedded-.xlsx 3D/2.5D charts and native OOXML tables without fabricating placeholder numbers;
+3. Render the 1080p overview_grid.png and visually inspect every slide — hot-swap any sparse, overcrowded, or structurally mismatched slide via swap-slide before delivering the final .pptx.
+```
+
+- **2) 3D Hard-Tech / Startup Pitch & Competition Roadshow**
+
+```text
+Use the PDDPPT (openppt) skill to build an [8]-slide 3D flagship pitch deck for "[NeuroGuide — Flexible Magnetic-Navigation Bronchoscopic Surgical Robot]".
+Requirements:
+1. Run catalog (--mode flagship_3d) to select a high-craft, non-repeating 3D template and keep its native lighting and palette (--style auto);
+2. Place transparent foreground product cutouts floating cleanly over the 3D glowing pedestals while stripping any leftover donor background photos;
+3. Include native .xlsx-backed 3D volumetric charts for clinical/market growth and a multi-column comparison table;
+4. Render overview_grid.png for closed-loop visual QA (zero text overlap, zero hollow slides, zero split-character glitches) and deliver both the editable .pptx and preview grid.
+```
+
+- **3) Real `arXiv` / Local PDF Academic Seminar & Grant Defense (300-DPI Figures + University Crest)**
+
+```text
+Use the PDDPPT (openppt) skill to create an [8]-slide academic seminar presentation for paper [arXiv:2501.12948 (or local .pdf path)].
+Presenter affiliation: [Tsinghua University (or "none" for a clean crest-free deck)].
+Requirements:
+1. Extract 300-DPI original paper architecture diagrams, curves, and captions via paper-figs, and fetch our official transparent university emblem via fetch-emblem (while stripping all leftover donor school logos);
+2. Select a clean, distinctive academic master from catalog --mode scientific;
+3. Populate method and experiment slides strictly with the extracted original paper figures and real benchmark numbers;
+4. Render 1080p previews to verify visual balance and readability before delivering the final editable .pptx.
+```
+
+- **4) Deconstruct & Reuse My Own Local `.pptx` Template (100% Non-Destructive)**
+
+```text
+Use the PDDPPT (openppt) skill to deconstruct my local template "[D:/templates/my_organization_template.pptx]" without modifying the original file, and build an [8]-slide presentation on "[2026 Core R&D Milestones & Product Roadmap]" in my template's exact visual style.
+Requirements:
+1. Run inspect-template to map every slide's role, automatically skip vendor promo / copyright / icon-dump pages, and preserve my template's native logos and master palette;
+2. Select and sequence the best-fitting layouts for my content (reusing strong content layouts as needed) and automatically merge any split single-character cover title boxes;
+3. Rewrite in place and render overview_grid.png for final visual QA before delivering the finished .pptx.
+```
+
 ---
 
 <a id="workflows"></a>
@@ -308,3 +356,19 @@ Both cloud template vaults are publicly accessible and cached on demand under `.
 | **User-Owned Local Templates** (`--template`) | User or user's organization | Governed by the user's own template license | Deconstructed 100% locally offline; zero upload |
 
 > Rights holders wishing to remove any public index reference may open an issue at [GitHub Issues](https://github.com/luohui1/PDDPPT/issues) for prompt removal.
+
+---
+
+<a id="star-history"></a>
+
+## ⭐ Star History
+
+<div align="center">
+  <a href="https://www.star-history.com/#luohui1/PDDPPT&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date" width="88%" />
+    </picture>
+  </a>
+</div>
