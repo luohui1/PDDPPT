@@ -129,17 +129,34 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=args.mode)
     harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
 
-    hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
-
     resolved_style = plan.get("resolved_style") or (pal if args.mode != "flagship_3d" else args.style)
-    anchor_fam = recipe.get("anchor_color_family") or ""
-    recol_stats = None
-    from_band = resolve_recolor_from_band(
-        resolved_style,
-        anchor_fam if args.style != "auto" else None,
-        (hue_stats or {}).get("anchor_hue"),
+    anchor_fam = recipe.get("anchor_color_family") or plan.get("anchor_deck", {}).get("color_family") or ""
+    has_cross_family_donor = any(
+        s.get("source_role") == "donor"
+        and s.get("color_family")
+        and anchor_fam
+        and s.get("color_family") != anchor_fam
+        for s in (plan.get("slides") or [])
     )
-    if resolved_style in ALL_RECOLOR_PRESETS and from_band is not None:
+    if args.mode == "scientific" or has_cross_family_donor:
+        hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
+    else:
+        hue_stats = {"anchor_hue": None, "aligned_slides": [], "recolored_slides": []}
+
+    recol_stats = None
+    # Preserve native designer template colors: never full-stack recolor in auto mode or when anchor already matches target family
+    need_explicit_recolor = (
+        args.style != "auto"
+        and resolved_style in ALL_RECOLOR_PRESETS
+        and bool(anchor_fam)
+        and anchor_fam != resolved_style
+    )
+    from_band = (
+        resolve_recolor_from_band(resolved_style, anchor_fam, (hue_stats or {}).get("anchor_hue"))
+        if need_explicit_recolor
+        else None
+    )
+    if need_explicit_recolor and from_band is not None:
         tmp_recol = out_p.with_name(f"{out_p.stem}.recol_tmp{out_p.suffix}")
         try:
             recol_stats = recolor_pptx_full_stack(

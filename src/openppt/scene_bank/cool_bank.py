@@ -36,7 +36,7 @@ SCENE_ALIASES: dict[str, str] = {
 }
 
 COMPATIBLE_FAMILIES: dict[str, list[str]] = {
-    "neon_blue": ["neon_blue", "cyan_biotech", "violet_cyber"],
+    "neon_blue": ["neon_blue", "cyan_biotech"],
     "cyan_biotech": ["cyan_biotech", "neon_blue"],
     "violet_cyber": ["violet_cyber", "neon_blue"],
     "emerald_cyber": ["emerald_cyber"],
@@ -235,13 +235,23 @@ def infer_flagship_style(topic: str, style_hint: str | None = "auto", prefer_dar
         return "cyan_biotech" if prefer_dark else "cobalt_light"
     if any(k in t for k in ("星空", "航天", "卫星", "量子", "元宇宙", "星际", "agi")):
         return "violet_cyber"
-    if any(k in t for k in ("绿", "低碳", "双碳", "氢能", "碳中和", "环保", "净水", "隧道", "地下", "生态", "农", "植保", "光伏", "风电")):
+    if any(k in t for k in ("绿", "低碳", "双碳", "氢能", "碳中和", "环保", "净水", "生态", "农", "林业", "植保", "光伏", "风电")):
         return "emerald_cyber" if prefer_dark else "emerald_fresh"
     if any(k in t for k in ("红旅", "红色", "党建", "筑梦", "志愿", "公益", "扶贫", "助残", "急救", "尊严")):
         return "crimson_red"
     if any(k in t for k in ("非遗", "古籍", "古建", "文创", "陶瓷", "瓷", "漆器", "茶", "戏曲", "国潮", "汉服", "中药", "本草", "敦煌", "文旅")):
         return "warm_heritage"
     return "neon_blue" if prefer_dark else "cobalt_light"
+
+
+def _effective_deck_polarity(deck: dict[str, Any]) -> str:
+    """Distinguish true dark-stage decks from mixed light-interior decks mis-tagged in v11 catalog."""
+    raw_pol = str(deck.get("polarity") or "dark")
+    if raw_pol == "light":
+        return "light"
+    if float(deck.get("light_text_ratio", 1.0)) < 0.80:
+        return "mixed_light"
+    return "dark"
 
 
 def _is_portrait_or_cert_wall(slide: dict[str, Any]) -> bool:
@@ -259,17 +269,24 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     delta = 0.0
     t = str(topic or "")
     ident = f"{deck.get('name', '')} {deck.get('rel', '')}"
-    if not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业")):
-        if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保")):
-            delta -= 22.0
+    if not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "柑橘", "荔枝", "芒果", "泡菜")):
+        if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保", "绿果", "柑橘", "南橘", "泡菜", "神草", "乡遇", "潮上农起")):
+            delta -= 28.0
     if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "养老", "康养", "颐康", "中医", "丹参", "本草")):
-        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参")):
-            delta -= 22.0
+        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参", "慈慧")):
+            delta -= 24.0
+    if not any(k in t for k in ("戏剧", "儿童", "教育", "美育", "校园", "戏曲", "舞台")):
+        if any(k in ident for k in ("戏剧", "爱达", "美育", "童")):
+            delta -= 32.0
+    if not any(k in t for k in ("海带", "藻", "海洋生物", "水产", "保鲜", "食品", "咖啡")):
+        if any(k in ident for k in ("海带", "藻", "保鲜膜", "咖啡")):
+            delta -= 26.0
 
     corpus = f"{deck.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in deck.get('slides', []))}"
     kw_pool = (
         "机器", "具身", "巡检", "抓取", "导航", "双臂", "工业", "智能", "无人",
         "感知", "视觉", "控制", "通信", "卫星", "芯片", "算力", "激光", "雷达",
+        "电力", "电网", "电缆", "光纤", "声学", "传感器", "监测",
     )
     hits = sum(1 for kw in kw_pool if kw in t and kw in corpus)
     delta += min(14.0, hits * 3.5)
@@ -494,7 +511,10 @@ def plan_flagship_deck(
         else:
             if d.get("color_family") not in compat_fams:
                 continue
-            if prefer_dark and resolved_style not in ("cobalt_light", "emerald_fresh") and d.get("polarity") != "dark":
+            eff_pol = _effective_deck_polarity(d)
+            if prefer_dark and resolved_style not in ("cobalt_light", "emerald_fresh") and eff_pol != "dark":
+                continue
+            if (not prefer_dark or resolved_style in ("cobalt_light", "emerald_fresh")) and eff_pol == "dark":
                 continue
 
         # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
@@ -596,6 +616,7 @@ def plan_flagship_deck(
             and (
                 best_s is None
                 or best_adj_a < 78.0
+                or (sc in ("market_charts", "experimental_results") and not best_s.get("charts"))
                 or (sc == "comparison_table" and not best_s.get("tables"))
                 or (sc == "china_or_world_map" and "china_or_world_map" not in best_s.get("tags", []))
             )
@@ -609,14 +630,14 @@ def plan_flagship_deck(
                     continue
                 if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
                     continue
-                if dd.get("color_family") not in compat_fams or dd.get("polarity") != anchor.get("polarity"):
+                if dd.get("color_family") not in compat_fams or _effective_deck_polarity(dd) != _effective_deck_polarity(anchor):
                     continue
                 if tuple(round(x) for x in dd.get("size_pt", [0, 0])) != anchor_size:
                     continue
                 if dd["rel"] not in donor_decks_used and len(donor_decks_used) >= max_donors:
                     continue
                 reuse_bonus = 10.0 if dd["rel"] in donor_decks_used else 0.0
-                exact_fam_bonus = 12.0 if dd["color_family"] == anchor["color_family"] else 0.0
+                exact_fam_bonus = 24.0 if dd["color_family"] == anchor["color_family"] else 0.0
                 donor_dom = _domain_affinity_delta(topic, dd) * 0.6
                 for ds in dd.get("slides", []):
                     if sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(ds):

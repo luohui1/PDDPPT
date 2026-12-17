@@ -199,7 +199,7 @@ def _classify_scientific_slide(
     if n_charts >= 1:
         tags.append("has_chart")
         tags.append("market_charts")
-    if n_tables >= 1:
+    if n_tables >= 1 and scene != "timeline_roadmap":
         tags.append("has_table")
         tags.append("comparison_table")
     if n_pics >= 2:
@@ -394,9 +394,11 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str) -> float:
     if target_scene == "toc":
         return (base + 25.0) if sc == "toc" else 0.0
     if target_scene == "comparison_table":
+        hdr_s = str(s.get("hdr") or "")
+        is_gantt_sched = sc == "timeline_roadmap" or any(k in hdr_s for k in ("进度", "年度计划", "实施计划", "时间安排", "日程"))
         if s.get("tables", 0) >= 1:
-            return base + 28.0
-        return (base + 12.0) if sc == "comparison_table" else 0.0
+            return (base * 0.45) if is_gantt_sched else (base + 28.0)
+        return (base + 12.0) if (sc == "comparison_table" and not is_gantt_sched) else 0.0
     if target_scene in ("market_charts", "experimental_results"):
         if s.get("charts", 0) >= 1:
             return base + 28.0

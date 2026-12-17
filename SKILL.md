@@ -19,9 +19,11 @@ NEVER compute raw XML coordinates or slap synthetic boxes over real designer tem
    - Always list `"is_cutout_sticker": true` donor mascots/trophies and any unreplaced `content_photo` frames in `"hide_pics"` (when interior card photos are hidden without replacement, the engine automatically reflows and vertically centers the card text so cards never sit half-empty).
    - NEVER hide `"lighting_overlay"`, `"decor_or_icon"`, or `"backdrop_photo"` shapes.
 5. **Charts & Tables**:
-   - Rewrite every non-decorative chart (`"is_decorative": false`) on a slide with real topic-coherent `categories` and `series` (never leave main charts showing donor numbers, and never fabricate placeholder numbers). Charts tagged `"is_decorative": true` (tiny sparklines or cover chrome) can be left alone.
-   - Always pass `"tables": {"0": {"cells": [[...]], "trim_rows": true}}` so surplus donor rows are trimmed cleanly.
-6. **Mandatory Visual Check Before Delivery**: Always run `openppt render final.pptx -o render_dir` (serially on Windows, never concurrent) and visually inspect `overview_grid.png` before delivering.
+   - Rewrite every non-decorative chart (`"is_decorative": false`) on a slide with real topic-coherent `categories` and `series` (never leave main charts showing donor numbers, and never fabricate placeholder numbers). If the slide already has a text slot directly above a chart box acting as the chart title, keep `"title": ""` on that chart to avoid overlapping text.
+   - Always pass `"tables": {"0": {"cells": [[...]], "trim_rows": true}}` — `trim_rows: true` automatically trims both surplus donor rows AND surplus donor columns while rescaling column widths cleanly.
+6. **Preserve Native Designer Colors & Mandatory Visual Check**:
+   - Prefer `--style auto` so `openppt assemble` picks a native template in its original designer color scheme without destructive full-stack recoloring.
+   - Always run `openppt render final.pptx -o render_dir` (serially on Windows, never concurrent) and visually inspect `overview_grid.png` before delivering.
 
 ---
 

@@ -429,18 +429,9 @@ def resolve_recolor_from_band(
     anchor_fam: str | None,
     measured_hue: float | None,
 ) -> str | None:
-    """Return source color band when anchor hue or family mismatches `resolved_style`."""
-    if measured_hue is not None and resolved_style in _EXPECTED_STYLE_HUE_BAND:
-        lo, hi = _EXPECTED_STYLE_HUE_BAND[resolved_style]
-        mh = float(measured_hue)
-        if not (lo <= mh <= hi):
-            if 90.0 <= mh < 180.0:
-                return "green"
-            if 248.0 < mh <= 330.0:
-                return "violet"
-            if mh < 90.0 or mh > 330.0:
-                return "all_cool"
-            return infer_source_band(anchor_fam or "")
+    """Return source color band ONLY when anchor family genuinely differs from `resolved_style`."""
+    if anchor_fam and anchor_fam == resolved_style:
+        return None
     if anchor_fam and resolved_style != anchor_fam:
         return infer_source_band(anchor_fam)
     return None
@@ -529,16 +520,20 @@ def compile_brief_via_templates(
 
         h_spec = auto_build_harmonize_spec(assembled_p, recipe["sequence"], chapters=chapters or None, mode=eff_mode)
         harmonize_assembled_shell(assembled_p, harmonized_p, h_spec)
+        anc_fam = recipe.get("anchor_color_family") or plan.get("anchor_deck", {}).get("color_family") or ""
+        has_cross_fam_donor = any(
+            s.get("source_role") == "donor" and s.get("color_family") and anc_fam and s.get("color_family") != anc_fam
+            for s in (plan.get("slides") or [])
+        )
         hue_stats = None
-        if eff_mode == "flagship_3d":
+        if eff_mode == "scientific" or has_cross_fam_donor:
             hue_stats = align_donor_slides_to_anchor_hue(harmonized_p, harmonized_p, recipe["sequence"])
 
-        # Recolor when anchor family mismatches or measured anchor hue lies outside target style band
-        anc_fam = recipe.get("anchor_color_family")
+        # Preserve native template colors unless anchor family explicitly differs from requested style
         work_p = harmonized_p
         from_band = (
             resolve_recolor_from_band(eff_style, anc_fam, (hue_stats or {}).get("anchor_hue"))
-            if eff_mode == "flagship_3d" and eff_style in _MODE_COLOR_TO_STYLE.values()
+            if eff_mode == "flagship_3d" and eff_style in _MODE_COLOR_TO_STYLE.values() and bool(anc_fam) and anc_fam != eff_style
             else None
         )
         if from_band is not None:

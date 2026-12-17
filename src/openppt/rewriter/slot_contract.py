@@ -48,9 +48,55 @@ def norm_key(text: str) -> str:
 
 
 def visual_slot_sort_key(box: tuple[float, float, float, float], dom_idx: int) -> tuple[int, float, float, int]:
-    """Deterministic top-to-bottom, left-to-right visual reading order for text slots."""
+    """Fallback single-box visual sort key."""
     band_y = int((box[1] + min(box[3], 36.0) * 0.25) // 28.0)
     return (band_y, round(box[0], 1), round(box[1], 1), dom_idx)
+
+
+def sort_slot_records_visually(records: list[Any], box_getter: Any, dom_idx_getter: Any) -> list[Any]:
+    """Cluster text boxes into horizontal reading rows by vertical overlap, then sort left-to-right within each row.
+
+    Handles both normal card/pill grids and staggered giant 200pt+ cover calligraphy glyphs without row-boundary cliffs.
+    """
+    if len(records) <= 1:
+        return list(records)
+    by_cy = sorted(
+        records,
+        key=lambda r: (
+            box_getter(r)[1] + min(box_getter(r)[3], 260.0) * 0.45,
+            box_getter(r)[0],
+            dom_idx_getter(r),
+        ),
+    )
+    rows: list[tuple[float, float, list[Any]]] = []
+    for rec in by_cy:
+        bx = box_getter(rec)
+        cy = bx[1] + min(bx[3], 260.0) * 0.45
+        h = max(8.0, min(bx[3], 260.0))
+        placed = False
+        for r_idx, (row_cy, row_max_h, row_items) in enumerate(rows):
+            tol = max(22.0, 0.45 * max(h, row_max_h))
+            if abs(cy - row_cy) <= tol:
+                new_n = len(row_items) + 1
+                new_cy = (row_cy * len(row_items) + cy) / new_n
+                rows[r_idx] = (new_cy, max(row_max_h, h), row_items + [rec])
+                placed = True
+                break
+        if not placed:
+            rows.append((cy, h, [rec]))
+    rows.sort(key=lambda r: r[0])
+    ordered: list[Any] = []
+    for _rcy, _rmh, row_items in rows:
+        row_items.sort(key=lambda r: (round(box_getter(r)[0], 1), round(box_getter(r)[1], 1), dom_idx_getter(r)))
+        ordered.extend(row_items)
+    return ordered
+
+
+_GENERIC_SYNC_PLACEHOLDERS: set[str] = {
+    "输入内容", "请输入内容", "请输入", "点击输入", "点击添加", "添加文本", "添加标题",
+    "添加内容", "在此输入", "请输入文本", "请输入标题", "标题文本", "正文内容",
+    "title", "text", "content", "subtitle",
+}
 
 
 def _resolve_rel(owner_part: str, target: str) -> str:
@@ -415,20 +461,26 @@ def extract_slot_contract(
             shape_name = nv_pr.get("name", "") if nv_pr is not None else ""
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
-                if tx_body is None:
-                    continue
-                info = _extract_txbody_info(tx_body)
+                info = _extract_txbody_info(tx_body) if tx_body is not None else {"text": "", "paragraphs": [], "max_pt": 12.0, "bold": False, "fonts": [], "colors": []}
                 text = info["text"]
-                if not text and not include_empty:
+                sp_blip_fill = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
+                if not text and sp_blip_fill is not None and sp_blip_fill.find(f".//{{{A_NS}}}blip") is not None:
+                    ln = "pic"
+                else:
+                    if not text and not include_empty:
+                        continue
+                    raw_sp_candidates.append((dom_idx, shape_name, box, info))
                     continue
-                raw_sp_candidates.append((dom_idx, shape_name, box, info))
 
-            elif ln == "pic":
+            if ln == "pic":
                 blip = el.find(f".//{{{A_NS}}}blip")
                 rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
                 media_part = r_map.get(rid, "")
                 has_svg = blip is not None and blip.find(f".//{{{ASVG_NS}}}svgBlip") is not None
-                is_tiled = el.find(f"{{{P_NS}}}blipFill/{{{A_NS}}}tile") is not None
+                bf_node = el.find(f"{{{P_NS}}}blipFill")
+                if bf_node is None:
+                    bf_node = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
+                is_tiled = bf_node is not None and bf_node.find(f"{{{A_NS}}}tile") is not None
                 w, h = box[2], box[3]
                 area = round(w * h, 1)
                 px_w, px_h, alpha_frac, opaque_frac = _inspect_media(media_part)
@@ -499,7 +551,11 @@ def extract_slot_contract(
                     tables.append(_extract_table_summary(tbl_el, tbl_i, box))
                     tbl_i += 1
 
-        raw_sp_candidates.sort(key=lambda item: visual_slot_sort_key(item[2], item[0]))
+        raw_sp_candidates = sort_slot_records_visually(
+            raw_sp_candidates,
+            box_getter=lambda item: item[2],
+            dom_idx_getter=lambda item: item[0],
+        )
         for slot_i, (_dom_idx, shape_name, box, info) in enumerate(raw_sp_candidates):
             text = info["text"]
             orig_u = cjk_units(text)
@@ -539,7 +595,15 @@ def extract_slot_contract(
                         detected_donor_brands.add(hit)
 
             nk = norm_key(text)
-            if nk and not single_char and 1.2 <= orig_u <= 24.0 and not nk.isdigit():
+            if (
+                nk
+                and nk not in _GENERIC_SYNC_PLACEHOLDERS
+                and not single_char
+                and role_hint != "section_num"
+                and box[2] >= 58.0
+                and 1.6 <= orig_u <= 24.0
+                and not nk.isdigit()
+            ):
                 label_occurrences.setdefault(nk, []).append(
                     {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
                 )

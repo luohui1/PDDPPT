@@ -379,9 +379,35 @@ def auto_build_harmonize_spec(
         except ValueError:
             return None
 
+    def _slide_text_is_light(slide_obj: Any) -> Optional[bool]:
+        lums: list[float] = []
+        for rpr in slide_obj._element.findall(".//" + qn("a:rPr")):
+            sf = rpr.find(qn("a:solidFill"))
+            if sf is not None:
+                clr = sf.find(qn("a:srgbClr"))
+                hx = (clr.get("val") or "").strip() if clr is not None else ""
+                if len(hx) == 6:
+                    try:
+                        r, g, b = int(hx[0:2], 16) / 255.0, int(hx[2:4], 16) / 255.0, int(hx[4:6], 16) / 255.0
+                        lums.append(0.2126 * r + 0.7152 * g + 0.0722 * b)
+                    except ValueError:
+                        pass
+        if len(lums) < 2:
+            return None
+        bright = sum(1 for v in lums if v > 0.72)
+        dark = sum(1 for v in lums if v < 0.35)
+        if bright > len(lums) * 0.5:
+            return True
+        if dark > len(lums) * 0.5:
+            return False
+        return None
+
     ref_slide_obj = prs.slides[anchor_ref - 1]
     ref_bd_els, _ = auto_detect_anchor_shell(ref_slide_obj, sw_pt, sh_pt)
     ref_bg_lum = _slide_bg_luminance(ref_slide_obj)
+    ref_text_light = _slide_text_is_light(ref_slide_obj)
+    if ref_text_light is None:
+        ref_text_light = not is_light
 
     slides_cfg: dict[int, dict[str, Any]] = {}
     for i, meta in enumerate(sequence, start=1):
@@ -392,6 +418,8 @@ def auto_build_harmonize_spec(
         sp_tree = sl.shapes._spTree
         idx_map = _build_local_idx(sp_tree, f"p{i}")
         role = meta.get("source_role", "anchor")
+        sl_text_light = _slide_text_is_light(sl)
+        polarity_compatible = (sl_text_light is None) or (sl_text_light == ref_text_light)
 
         if sc_type in ("toc", "section_divider", "closing"):
             don_bd, _ = auto_detect_anchor_shell(sl, sw_pt, sh_pt)
@@ -403,7 +431,7 @@ def auto_build_harmonize_spec(
                 and len(don_bd) == 0
                 and (len(ref_bd_els) > 0 or (ref_bg_lum is not None and ref_bg_lum >= 0.025))
             )
-            if role == "donor" or is_black_outlier:
+            if (role == "donor" or is_black_outlier) and polarity_compatible:
                 rm_bg_paths: list[str] = []
                 for el_rm in don_bd:
                     for k_p, v_el in idx_map.items():
@@ -431,6 +459,8 @@ def auto_build_harmonize_spec(
         sec_title = meta.get("section_title") or ""
 
         if role == "donor":
+            if not polarity_compatible:
+                continue
             remove_paths: list[str] = []
             don_bd, don_nav = auto_detect_anchor_shell(sl, sw_pt, sh_pt)
             for el_rm in don_bd + ([don_nav] if don_nav is not None else []):

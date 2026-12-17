@@ -36,6 +36,7 @@ from .slot_contract import (
     _slide_paths_and_size,
     cjk_units,
     extract_slot_contract,
+    sort_slot_records_visually,
     visual_slot_sort_key,
 )
 
@@ -759,29 +760,38 @@ def update_table_in_place(
     font_profile: dict[str, str],
     *,
     default_min_body_pt: float = 9.0,
+    header_bg_hex: Optional[str] = None,
 ) -> bool:
     """Update `<a:tbl>` cells in place while preserving fills, borders, anchors, and spans."""
     tbl = tbl_frame.find(f".//{{{A_NS}}}tbl")
     if tbl is None:
         return False
     rows = tbl.findall(f"{{{A_NS}}}tr")
+    tbl_grid = tbl.find(f"./{{{A_NS}}}tblGrid")
     grid_cols = tbl.findall(f"./{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol")
-    col_widths_pt = [int(gc.get("w", "1270000")) / EMU_PER_PT for gc in grid_cols]
 
     cell_map: dict[tuple[int, int], Any] = {}
     trim_rows: Optional[int] = None
+    trim_cols: Optional[int] = None
     default_col_override: Optional[str] = None
     default_sz_override: Optional[float] = None
     if isinstance(tbl_spec, dict):
+        raw_cells = tbl_spec.get("cells", tbl_spec)
         if "trim_rows" in tbl_spec:
             tr_val = tbl_spec["trim_rows"]
-            if tr_val is True and isinstance(tbl_spec.get("cells"), list):
-                trim_rows = len(tbl_spec["cells"])
+            if tr_val is True and isinstance(raw_cells, list):
+                trim_rows = len(raw_cells)
             elif isinstance(tr_val, int):
                 trim_rows = tr_val
+        tc_flag = tbl_spec.get("trim_cols", bool(tbl_spec.get("trim_rows", False)))
+        if tc_flag is True and isinstance(raw_cells, list) and raw_cells:
+            max_c = max((len(r) for r in raw_cells if isinstance(r, list)), default=0)
+            if max_c >= 1:
+                trim_cols = max_c
+        elif isinstance(tc_flag, int) and tc_flag >= 1:
+            trim_cols = tc_flag
         default_col_override = tbl_spec.get("col")
         default_sz_override = tbl_spec.get("sz")
-        raw_cells = tbl_spec.get("cells", tbl_spec)
         if isinstance(raw_cells, list):
             for ri, row_vals in enumerate(raw_cells):
                 if isinstance(row_vals, list):
@@ -801,6 +811,31 @@ def update_table_in_place(
                 for ci, val in enumerate(row_vals):
                     if val is not None:
                         cell_map[(ri, ci)] = val
+
+    # Trim surplus donor columns cleanly and rescale remaining column widths proportionally when unmerged
+    has_h_merge = any(
+        tc.get("hMerge") in ("1", "true") or int(tc.get("gridSpan", "1")) > 1
+        for r_el in rows
+        for tc in r_el.findall(f"{{{A_NS}}}tc")
+        if (tc.get("gridSpan", "1") or "1").isdigit()
+    )
+    if trim_cols is not None and 1 <= trim_cols < len(grid_cols) and not has_h_merge and tbl_grid is not None:
+        orig_total_w = sum(max(1, int(gc.get("w", "1270000"))) for gc in grid_cols)
+        kept_gcs = grid_cols[:trim_cols]
+        kept_w = sum(max(1, int(gc.get("w", "1270000"))) for gc in kept_gcs)
+        for gc_rm in grid_cols[trim_cols:]:
+            tbl_grid.remove(gc_rm)
+        if kept_w > 0:
+            scale_w = orig_total_w / float(kept_w)
+            for gc_k in kept_gcs:
+                gc_k.set("w", str(max(127000, int(round(int(gc_k.get("w", "1270000")) * scale_w)))))
+        for r_el in rows:
+            r_tcs = r_el.findall(f"{{{A_NS}}}tc")
+            for tc_rm in r_tcs[trim_cols:]:
+                r_el.remove(tc_rm)
+        grid_cols = tbl.findall(f"./{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol")
+
+    col_widths_pt = [int(gc.get("w", "1270000")) / EMU_PER_PT for gc in grid_cols]
 
     for (ri, ci), spec in cell_map.items():
         if ri < 0 or ri >= len(rows):
@@ -842,6 +877,20 @@ def update_table_in_place(
         )
         for extra in ps[1:]:
             txBody.remove(extra)
+
+        # Prevent white-on-transparent invisible Row 0 table headers on light-stage academic tables
+        if ri == 0 and header_bg_hex:
+            tc_pr = tc.find(f"{{{A_NS}}}tcPr")
+            if tc_pr is not None and tc_pr.find(f"{{{A_NS}}}noFill") is not None:
+                has_white_txt = any(
+                    (_hex_luminance(clr.get("val", "")) or 0.0) > 0.78
+                    for clr in txBody.findall(f".//{{{A_NS}}}rPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
+                )
+                if has_white_txt:
+                    nf = tc_pr.find(f"{{{A_NS}}}noFill")
+                    sf_hdr = ET.Element(f"{{{A_NS}}}solidFill")
+                    ET.SubElement(sf_hdr, f"{{{A_NS}}}srgbClr", val=header_bg_hex.lstrip("#").upper())
+                    tc_pr.replace(nf, sf_hdr)
 
     if trim_rows is not None and 1 <= trim_rows < len(rows):
         for r_extra in rows[trim_rows:]:
@@ -893,12 +942,14 @@ def update_chart_in_place(
     palette_name: Optional[str] = None,
     ct_defaults: Optional[dict[str, str]] = None,
     chart_box_pt: Optional[tuple[float, float, float, float]] = None,
+    suppress_internal_title: bool = False,
 ) -> bool:
     """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place."""
     if chart_part not in zmap:
         return False
 
     is_tiny = bool(chart_box_pt and (chart_box_pt[2] < 195.0 or chart_box_pt[3] < 115.0))
+    no_title = is_tiny or suppress_internal_title
     if chart_spec.get("chart_type") and str(chart_spec.get("chart_type")) != "auto":
         issues = validate_chart_data(chart_spec)
         if issues:
@@ -927,8 +978,8 @@ def update_chart_in_place(
         clean_pc: str | bool = False if is_tiny else (raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or "")))
         c_payload: dict[str, Any] = {
             "chart_type": chart_spec.get("chart_type"),
-            "title": "" if is_tiny else _strip_middle_dots(str(chart_spec.get("title") or "")),
-            "unit": _strip_middle_dots(str(chart_spec.get("unit") or "")),
+            "title": "" if no_title else _strip_middle_dots(str(chart_spec.get("title") or "")),
+            "unit": "" if suppress_internal_title else _strip_middle_dots(str(chart_spec.get("unit") or "")),
             "secondary_unit": _strip_middle_dots(str(chart_spec.get("secondary_unit") or "")),
             "secondary_num_fmt": str(chart_spec.get("secondary_num_fmt") or ""),
             "center_kpi": _strip_middle_dots(str(chart_spec.get("center_kpi") or "")),
@@ -955,7 +1006,7 @@ def update_chart_in_place(
             pal,
             chart_font,
             xlsx_rel_id="rId1",
-            include_internal_title=not is_tiny,
+            include_internal_title=not no_title,
             chart_box_pt=chart_box_pt,
         )
 
@@ -1378,8 +1429,10 @@ def replace_picture_in_place(
         if ch.tag in strip_blip_tags:
             blip.remove(ch)
 
-    # Ensure <p:blipFill> uses crisp stretch fill instead of tiled wallpaper
+    # Ensure <p:blipFill> or <p:spPr>/<a:blipFill> uses crisp stretch fill instead of tiled wallpaper
     blip_fill = pic_el.find(f"{{{P_NS}}}blipFill")
+    if blip_fill is None:
+        blip_fill = pic_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
     if blip_fill is not None:
         # The new bitmap already fits this frame. Do not crop it a second time.
         for tag in ("srcRect", "tile", "stretch"):
@@ -1454,8 +1507,33 @@ def _scrub_dangling_tags_in_package(zmap: dict[str, bytes]) -> int:
     return removed
 
 
-def _scrub_master_watermarks(zmap: dict[str, bytes]) -> int:
+def _is_academic_corner_emblem(el: ET._Element, box: tuple[float, float, float, float], sw_pt: float) -> bool:
+    """Detect top-left / top-right donor university emblem badges (<p:pic> or text-free vector SVG <p:grpSp>)."""
+    x, y, w, h = box
+    if w <= 4.0 or h <= 4.0 or y > 32.0 or h > 72.0:
+        return False
+    in_tl = x <= 58.0 and w <= 80.0
+    in_tr = x >= sw_pt - 215.0 and w <= 210.0
+    if not (in_tl or in_tr):
+        return False
+    ln = el.tag.split("}")[-1]
+    if ln == "pic":
+        return True
+    if ln == "grpSp":
+        txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
+        if not txt and (len(el.findall(f".//{{{A_NS}}}custGeom")) >= 3 or el.find(f".//{{{P_NS}}}pic") is not None):
+            return True
+    return False
+
+
+def _scrub_master_watermarks(
+    zmap: dict[str, bytes],
+    *,
+    scrub_academic_corner_badges: bool = False,
+    slide_size_pt: tuple[float, float] = (960.0, 540.0),
+) -> int:
     scrubbed = 0
+    sw_pt = slide_size_pt[0]
     for part_name, blob in list(zmap.items()):
         if not (
             (part_name.startswith("ppt/slideMasters/") or part_name.startswith("ppt/slideLayouts/"))
@@ -1477,6 +1555,27 @@ def _scrub_master_watermarks(zmap: dict[str, bytes]) -> int:
                     parent.remove(sp)
                     scrubbed += 1
                     changed = True
+        if scrub_academic_corner_badges:
+            for _ln_m, el_m, bx_m in list(_iter_tree_world(sp_tree)):
+                if _is_academic_corner_emblem(el_m, bx_m, sw_pt) and el_m.getparent() is not None:
+                    el_m.getparent().remove(el_m)
+                    scrubbed += 1
+                    changed = True
+            for ch_m in list(sp_tree):
+                if ch_m.tag.split("}")[-1] == "grpSp":
+                    xf = ch_m.find(f".//{{{A_NS}}}xfrm")
+                    if xf is not None and xf.find(f"{{{A_NS}}}off") is not None and xf.find(f"{{{A_NS}}}ext") is not None:
+                        off, ext = xf.find(f"{{{A_NS}}}off"), xf.find(f"{{{A_NS}}}ext")
+                        bx_g = (
+                            int(off.get("x", "0")) / EMU_PER_PT,
+                            int(off.get("y", "0")) / EMU_PER_PT,
+                            int(ext.get("cx", "0")) / EMU_PER_PT,
+                            int(ext.get("cy", "0")) / EMU_PER_PT,
+                        )
+                        if _is_academic_corner_emblem(ch_m, bx_g, sw_pt):
+                            sp_tree.remove(ch_m)
+                            scrubbed += 1
+                            changed = True
         if changed:
             zmap[part_name] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
     return scrubbed
@@ -1660,8 +1759,6 @@ def rewrite_deck_in_place(
 
     _prune_embedded_fonts_in_zmap(zmap)
     embedded_fonts = _extract_embedded_fonts(zmap)
-    if spec.get("scrub_master_watermarks", True):
-        _scrub_master_watermarks(zmap)
     _scrub_dangling_tags_in_package(zmap)
 
     slide_parts, slide_size_pt = _slide_paths_and_size(zmap)
@@ -1735,6 +1832,13 @@ def rewrite_deck_in_place(
         else:
             eff_visual_mode = "scientific"
 
+    if spec.get("scrub_master_watermarks", True):
+        _scrub_master_watermarks(
+            zmap,
+            scrub_academic_corner_badges=(eff_visual_mode == "scientific"),
+            slide_size_pt=slide_size_pt,
+        )
+
     pic_counter = [1]
     stats = {"slots_updated": 0, "slots_hidden": 0, "charts_updated": 0, "tables_updated": 0, "pics_replaced": 0, "pics_hidden": 0}
     chart_data_errors: list[dict[str, Any]] = []
@@ -1778,6 +1882,11 @@ def rewrite_deck_in_place(
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
                 txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
+                sp_blip_fill = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
+                if not txt and sp_blip_fill is not None and sp_blip_fill.find(f".//{{{A_NS}}}blip") is not None:
+                    pic_items.append((el, box))
+                    nontext_decor_nodes.append(("pic", el, box))
+                    continue
                 if not txt:
                     nontext_decor_nodes.append((ln, el, box))
                     continue
@@ -1803,7 +1912,11 @@ def rewrite_deck_in_place(
                     table_items.append(el)
                     table_boxes.append(box)
 
-        raw_sp_nodes.sort(key=lambda item: visual_slot_sort_key(item[2], item[0]))
+        raw_sp_nodes = sort_slot_records_visually(
+            raw_sp_nodes,
+            box_getter=lambda item: item[2],
+            dom_idx_getter=lambda item: item[0],
+        )
         for slot_i, (_dom_idx, el, box) in enumerate(raw_sp_nodes):
             sid = f"s{s_idx:02d}_t{slot_i:02d}"
             sp_items.append((sid, el))
@@ -1968,6 +2081,25 @@ def rewrite_deck_in_place(
                     ):
                         stats["pics_replaced"] += 1
 
+        # In scientific mode, scrub unreplaced donor university corner emblems (<p:pic> or vector SVG <p:grpSp>)
+        if eff_visual_mode == "scientific":
+            for pi_e, (pic_el_e, p_box_e) in enumerate(pic_items):
+                if pi_e not in pic_specs and pi_e not in hide_pic_ids and _is_academic_corner_emblem(pic_el_e, p_box_e, slide_size_pt[0]):
+                    to_remove_els.append(pic_el_e)
+            for ch_e in list(sp_tree):
+                if ch_e.tag.split("}")[-1] == "grpSp":
+                    xf_e = ch_e.find(f".//{{{A_NS}}}xfrm")
+                    if xf_e is not None and xf_e.find(f"{{{A_NS}}}off") is not None and xf_e.find(f"{{{A_NS}}}ext") is not None:
+                        off_e, ext_e = xf_e.find(f"{{{A_NS}}}off"), xf_e.find(f"{{{A_NS}}}ext")
+                        bx_e = (
+                            int(off_e.get("x", "0")) / EMU_PER_PT,
+                            int(off_e.get("y", "0")) / EMU_PER_PT,
+                            int(ext_e.get("cx", "0")) / EMU_PER_PT,
+                            int(ext_e.get("cy", "0")) / EMU_PER_PT,
+                        )
+                        if _is_academic_corner_emblem(ch_e, bx_e, slide_size_pt[0]):
+                            to_remove_els.append(ch_e)
+
         hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
         hidden_tables = {int(i) for i in sl_spec.get("hide_tables", [])}
         to_remove_els.extend(chart_frames[i] for i in hidden_charts)
@@ -2094,10 +2226,11 @@ def rewrite_deck_in_place(
                         if oc_el.getparent() is not None:
                             oc_el.getparent().remove(oc_el)
 
-        # 3. Native tables (+ auto-remove floating overlay text shapes colliding onto non-empty rewritten table cells)
+        # 3. Native tables (+ auto-remove floating overlay text & Gantt bar shapes colliding onto rewritten table cells)
         tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}
+        tbl_hdr_hex = None if slide_is_dark else str(pal_for_slide.primary)
         for ti, tbl_el in enumerate(table_items):
-            if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(tbl_el, tbl_specs[ti], font_profile):
+            if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(tbl_el, tbl_specs[ti], font_profile, header_bg_hex=tbl_hdr_hex):
                 stats["tables_updated"] += 1
                 if ti < len(table_boxes):
                     tx0, ty0, tw_b, th_b = table_boxes[ti]
@@ -2122,11 +2255,31 @@ def rewrite_deck_in_place(
                                 scx, scy = bx_o[0] + bx_o[2] * 0.5, bx_o[1] + bx_o[3] * 0.5
                                 if (tx0 + 6.0) <= scx <= (tx0 + tw_b - 6.0) and (ty0 + 3.0) <= scy <= (ty0 + th_b - 3.0):
                                     sp_o.getparent().remove(sp_o)
+                        for d_ln_t, d_el_t, d_bx_t in nontext_decor_nodes:
+                            if d_ln_t == "sp" and d_el_t.getparent() is not None and d_bx_t[2] < tw_b * 0.78 and d_bx_t[3] < th_b * 0.36:
+                                dcx, dcy = d_bx_t[0] + d_bx_t[2] * 0.5, d_bx_t[1] + d_bx_t[3] * 0.5
+                                if (tx0 + 6.0) <= dcx <= (tx0 + tw_b - 6.0) and (ty0 + 6.0) <= dcy <= (ty0 + th_b - 6.0):
+                                    d_el_t.getparent().remove(d_el_t)
 
         # 4. Native Excel charts (+ 3D holographic pedestal & peak callout badge)
         ch_specs = {int(k): v for k, v in sl_spec.get("charts", {}).items()}
         for ci, (c_part, x_part) in enumerate(chart_items):
-            if ci in hidden_charts or ci not in ch_specs:
+            if ci in hidden_charts:
+                continue
+            c_box_i = chart_boxes[ci] if ci < len(chart_boxes) else None
+            if ci not in ch_specs:
+                # Scrub donor legend/title text on unrewritten decorative mini-charts so donor labels never leak
+                is_dec_ch = bool(s_idx == 1 or (c_box_i and (c_box_i[2] < 195.0 or c_box_i[3] < 115.0)))
+                if is_dec_ch and c_part in zmap:
+                    c_dec_root = ET.fromstring(zmap[c_part])
+                    dec_changed = False
+                    for dec_tag in ("legend", "title"):
+                        for dec_node in list(c_dec_root.findall(f".//{{{C_NS}}}{dec_tag}")):
+                            if dec_node.getparent() is not None:
+                                dec_node.getparent().remove(dec_node)
+                                dec_changed = True
+                    if dec_changed:
+                        zmap[c_part] = ET.tostring(c_dec_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
                 continue
             c_spec_i = ch_specs[ci]
             if isinstance(c_spec_i, dict) and (
@@ -2139,7 +2292,14 @@ def rewrite_deck_in_place(
                     if c_issues:
                         chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
                         continue
-            c_box_i = chart_boxes[ci] if ci < len(chart_boxes) else None
+            has_overlapping_header_slot = False
+            if c_box_i is not None:
+                cx0_b, cy0_b, cw_b, _ch_b = c_box_i
+                for _ks_h, _ke_h, (kx0_h, ky0_h, kw_h, kh_h) in kept_slot_items:
+                    x_ov = min(cx0_b + cw_b, kx0_h + kw_h) - max(cx0_b, kx0_h)
+                    if x_ov >= min(cw_b, kw_h) * 0.35 and (cy0_b - 28.0 <= ky0_h <= cy0_b + 30.0) and kh_h <= 56.0:
+                        has_overlapping_header_slot = True
+                        break
             if update_chart_in_place(
                 zmap,
                 c_part,
@@ -2150,6 +2310,7 @@ def rewrite_deck_in_place(
                 palette_name=resolved_style_hint,
                 ct_defaults=ct_defaults,
                 chart_box_pt=c_box_i,
+                suppress_internal_title=has_overlapping_header_slot,
             ):
                 stats["charts_updated"] += 1
                 if isinstance(c_spec_i, dict) and c_box_i is not None:
@@ -2347,7 +2508,29 @@ def audit_faithful_pptx(
                     unmapped_rids += 1
 
         texts = ["".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")) for sp in root.findall(f".//{{{P_NS}}}sp")]
-        full_s = "\n".join(texts)
+        tbl_texts = ["".join(t.text or "" for t in tc.findall(f".//{{{A_NS}}}t")) for tc in root.findall(f".//{{{A_NS}}}tc")]
+        chart_texts: list[str] = []
+        r_map_aud: dict[str, str] = {}
+        if rels_p in zmap:
+            for r_el in ET.fromstring(zmap[rels_p]):
+                if r_el.get("TargetMode") != "External":
+                    r_map_aud[r_el.get("Id") or ""] = _resolve_rel(sp_part, r_el.get("Target", ""))
+        for ch_ref_a in root.findall(f".//{{{C_NS}}}chart"):
+            cp_a = r_map_aud.get(ch_ref_a.get(f"{{{R_NS}}}id", ""), "")
+            if cp_a and cp_a in zmap:
+                c_rt_a = ET.fromstring(zmap[cp_a])
+                has_lg_a = c_rt_a.find(f".//{{{C_NS}}}legend") is not None
+                for t_a in c_rt_a.findall(f".//{{{C_NS}}}title//{{{A_NS}}}t"):
+                    if t_a.text:
+                        chart_texts.append(t_a.text)
+                for str_c in c_rt_a.findall(f".//{{{C_NS}}}cat//{{{C_NS}}}v"):
+                    if str_c.text:
+                        chart_texts.append(str_c.text)
+                if has_lg_a:
+                    for ser_v in c_rt_a.findall(f".//{{{C_NS}}}ser/{{{C_NS}}}tx//{{{C_NS}}}v"):
+                        if ser_v.text:
+                            chart_texts.append(ser_v.text)
+        full_s = "\n".join(texts + tbl_texts + chart_texts)
         middle_dots += full_s.count("\u00b7") + full_s.count("\u30fb")
         for pat in patterns:
             if pat.lower() in full_s.lower():
