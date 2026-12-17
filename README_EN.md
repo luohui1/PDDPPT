@@ -8,32 +8,28 @@
 
 ### Corpus-Distilled Native Editable `.pptx` Assembly, Neural Visual Layering & 1-Pass Rewriting Engine for AI Agents
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563EB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Non-Commercial Only](https://img.shields.io/badge/Usage-Non--Commercial%20Only-DC2626?style=flat-square)](NOTICE.md)
-[![Code License](https://img.shields.io/badge/Engine%20Code-MIT%20(Templates%20Restricted)-0D9488?style=flat-square)](LICENSE)
-[![Designer Vaults](https://img.shields.io/badge/Designer%20Templates-371%2B%20(Zero%20Token)-7C3AED?style=flat-square)](#charts-and-vaults)
-[![Native 3D Charts](https://img.shields.io/badge/Native%20.xlsx%20Charts-22%203D%2F2.5D%20Types-EA580C?style=flat-square)](#charts-and-vaults)
-[![Agent Skill & MCP](https://img.shields.io/badge/Agent%20Ready-SKILL.md%20%7C%20CLI%20%7C%20MCP-059669?style=flat-square)](#agent-skill)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-1E40AF?style=flat&logo=python&logoColor=white)](pyproject.toml)
+[![Templates 371+](https://img.shields.io/badge/Templates-371%2B-6D28D9?style=flat)](#charts-and-vaults)
+[![3D Charts 22](https://img.shields.io/badge/3D%2F2.5D%20Charts-22-C2410C?style=flat)](#charts-and-vaults)
+[![Agent Ready](https://img.shields.io/badge/Interfaces-CLI%20%7C%20Skill%20%7C%20MCP-0F766E?style=flat)](#agent-skill)
+[![Non-Commercial](https://img.shields.io/badge/Usage-Academic%20%26%20Study%20Only-B91C1C?style=flat)](#copyright-policy)
 
 **[简体中文](README.md)** | **English**
 
-[Visual Gallery](#gallery) |
+[Gallery](#gallery) |
 [Why PDDPPT](#why-pddppt) |
 [Architecture](#architecture) |
-[Quick Install](#install) |
+[Install](#install) |
 [Agent Setup](#agent-skill) |
-[1-Pass Workflows](#workflows) |
+[Workflows](#workflows) |
 [Charts & Vaults](#charts-and-vaults) |
-[Copyright & Non-Commercial Notice](#license-and-notice)
+[Usage Policy](#copyright-policy)
 
 </div>
 
 ---
 
-> [!WARNING]
-> **Non-Commercial Use Only**: This repository and all associated cloud PPTX templates, slide capsules, and display fonts are provided **strictly for personal study and non-commercial academic research**. **Commercial use of any kind** (including commercial presentations, sales/client proposals, paid slide-making services, internal corporate use in for-profit entities, template resale/redistribution, or bundling into paid SaaS / APIs / plugins) is **strictly prohibited**. Copyright of third-party template designs remains with their original authors — see [`NOTICE.md`](NOTICE.md) for full terms.
-
-*Note: Installing from `luohui1/PDDPPT` registers both **`pddppt`** and **`openppt`** as equivalent CLI entry points (retaining the internal Python module name `openppt` for backward compatibility).*
+> **Usage Notice**: The core OOXML & 3D chart engine is open source, while all cloud-indexed templates and display fonts are **restricted strictly to personal study and non-commercial academic research — commercial use is prohibited** (see [Tiered License & Usage Policy](#copyright-policy)). Both `pddppt` and `openppt` CLI commands are registered upon installation.
 
 ## 📖 Overview
 
@@ -301,10 +297,14 @@ Both cloud template vaults are publicly accessible and cached on demand under `.
 
 ---
 
-<a id="license-and-notice"></a>
+<a id="copyright-policy"></a>
 
-## ⚠️ Copyright & Non-Commercial License Notice
+## 📜 Tiered License & Non-Commercial Usage Policy
 
-- **No Ownership of Third-Party Templates**: This repository does **not** hold copyright or commercial licensing rights to third-party PPTX template visual designs. Copyright remains with the original template authors.
-- **Strictly Prohibited Commercial Use & Redistribution**: All cloud-indexed templates and assets are **for personal study and non-commercial academic research only**. Any commercial use, paid service delivery, corporate commercial use, resale, secondary redistribution, or paid SaaS/API bundling is strictly prohibited. For commercial workflows, use only your own legally licensed custom `.pptx` templates via `--template`.
-- **Code vs. Assets**: Original Python engine code and CLI scripts in this repository are released under the MIT License ([`LICENSE`](LICENSE), code only), while all template assets are governed by [`NOTICE.md`](NOTICE.md).
+| Scope | Ownership | Permitted Use | Restrictions |
+| :--- | :--- | :--- | :--- |
+| **Original Engine Source & Schema** (`src/` / `tests/`) | PDDPPT Contributors ([LICENSE](LICENSE) Part A) | Personal study, academic research, and local code modification | Preserve copyright & license notice |
+| **Cloud-Indexed Templates & Display Fonts** (`371+` decks) | Original designers & font rights holders ([LICENSE](LICENSE) Part B) | **Personal study, coursework, university seminars & non-profit research only** | **Strictly no commercial use**, paid services, resale, redistribution, or paid SaaS / API bundling |
+| **User-Owned Local Templates** (`--template`) | User or user's organization | Governed by the user's own template license | Deconstructed 100% locally offline; zero upload |
+
+> Rights holders wishing to remove any public index reference may open an issue at [GitHub Issues](https://github.com/luohui1/PDDPPT/issues) for prompt removal.

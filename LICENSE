@@ -1,6 +1,12 @@
-MIT License (Original Engine Source Code Only — See Non-Commercial Template Notice Below)
-
+PDDPPT License & Non-Commercial Asset Terms
 Copyright (c) 2026 PDDPPT Contributors
+
+-------------------------------------------------------------------------------
+Part A — Original Engine Source Code & Schema (MIT License)
+-------------------------------------------------------------------------------
+
+For the original Python engine code, CLI/MCP tools, unit tests, and structured
+JSON schemas authored in this repository (`src/`, `tests/`, `pyproject.toml`):
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -20,17 +26,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-==============================================================================
+-------------------------------------------------------------------------------
+Part B — External Presentation Templates & Font Assets (Non-Commercial Only)
+-------------------------------------------------------------------------------
 
-IMPORTANT NON-COMMERCIAL RESTRICTION ON TEMPLATES & VISUAL ASSETS:
-
-1. The MIT License above applies ONLY to the original Python engine source code,
-   CLI/MCP scripts, and structured JSON schema definitions under `src/`, `tests/`,
-   and top-level skill configuration files.
-2. This repository does NOT hold copyright or commercial licensing rights to the
-   PowerPoint (.pptx) templates, slide capsules, or third-party display fonts
-   indexed from external cloud vaults.
-3. All built-in / cloud-fetched PPTX templates and outputs derived from them are
-   strictly restricted to PERSONAL STUDY AND NON-COMMERCIAL ACADEMIC RESEARCH.
-   Any commercial use, resale, secondary distribution, or paid SaaS/API bundling
-   is strictly prohibited. See NOTICE.md for full terms.
+1. Intellectual Property: Third-party PowerPoint (.pptx) templates, single-slide
+   capsules, and display/calligraphy fonts fetched on demand from public cloud
+   repositories remain the intellectual property of their respective original
+   designers and rights holders.
+2. Academic & Personal Scope Only: All external templates, font packs, and slide
+   decks generated from them are restricted strictly to personal study,
+   classroom education, academic seminars, and non-profit scientific research.
+3. Commercial Prohibition: Commercial sales decks, for-profit business proposals,
+   paid slide-production services, template resale/redistribution, and bundling
+   third-party template vaults into paid SaaS, APIs, or commercial products are
+   strictly prohibited without direct written authorization from the original
+   rights holders.
+4. Takedown Contact: Rights holders may request immediate removal of any public
+   index entry via https://github.com/luohui1/PDDPPT/issues.

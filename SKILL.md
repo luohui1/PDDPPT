@@ -5,7 +5,7 @@ description: One-pass high-fidelity 3D flagship, real-paper academic, or custom-
 
 # PDDPPT (OpenPPT Engine) High-Fidelity Execution Guide
 
-> **⚠️ 非商业使用声明（禁止商用）**：本 Skill 及其关联的云端 PPT 模板库**仅供个人学习与学术科研使用**，**严禁用于任何商业用途**（含商业销售演示、付费代做、企业营利性提案、收费 SaaS/API 封装及任何二次分发等）。模板视觉版权归原作者所有，完整限制条款见 [`NOTICE.md`](./NOTICE.md)。
+> **使用范围说明**：本工具关联的公开云端母版与展示字体仅限个人学习与非营利学术科研使用，请勿用于商业用途（详见 [`LICENSE`](./LICENSE)）。
 
 NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when real designer templates or a user's `.pptx` template are available. Follow this closed-loop workflow to preserve 100% of native designer colors, 3D lighting, calligraphy, and editable OOXML objects with **zero bombed pages, zero blank voids, and mandatory final visual verification**.
 

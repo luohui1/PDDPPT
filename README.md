@@ -8,32 +8,28 @@
 
 ### 基于 371+ 套真实设计师母版、神经网络分层合成与原生 OOXML 无损改写的 AI 演示文稿引擎
 
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-2563EB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Non-Commercial Only](https://img.shields.io/badge/使用限制-仅供个人学习与科研%20%7C%20禁止商用-DC2626?style=flat-square)](NOTICE.md)
-[![Code License](https://img.shields.io/badge/Engine%20Code-MIT%20(Templates%20Restricted)-0D9488?style=flat-square)](LICENSE)
-[![Designer Vaults](https://img.shields.io/badge/真实母版库-371%2B%20套%20(零%20Token)-7C3AED?style=flat-square)](#charts-and-vaults)
-[![Native 3D Charts](https://img.shields.io/badge/原生%20.xlsx%20图表-22%20款%203D%2F2.5D-EA580C?style=flat-square)](#charts-and-vaults)
-[![Agent Skill & MCP](https://img.shields.io/badge/Agent%20生态-SKILL.md%20%7C%20CLI%20%7C%20MCP-059669?style=flat-square)](#agent-skill)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-1E40AF?style=flat&logo=python&logoColor=white)](pyproject.toml)
+[![Templates 371+](https://img.shields.io/badge/母版库-371%2B%20套-6D28D9?style=flat)](#charts-and-vaults)
+[![3D Charts 22](https://img.shields.io/badge/原生%203D%20图表-22%20款-C2410C?style=flat)](#charts-and-vaults)
+[![Agent Ready](https://img.shields.io/badge/接入方式-CLI%20%7C%20Skill%20%7C%20MCP-0F766E?style=flat)](#agent-skill)
+[![Non-Commercial](https://img.shields.io/badge/使用许可-仅限学习科研%20(非商用)-B91C1C?style=flat)](#copyright-policy)
 
 **简体中文** | **[English](README_EN.md)**
 
 [实拍画廊](#gallery) |
-[为什么选 PDDPPT](#why-pddppt) |
+[核心优势](#why-pddppt) |
 [引擎架构](#architecture) |
-[30 秒安装](#install) |
+[快速安装](#install) |
 [Agent 接入](#agent-skill) |
-[一轮直出实战](#workflows) |
+[实战指南](#workflows) |
 [图表与母版库](#charts-and-vaults) |
-[版权与禁商声明](#license-and-notice)
+[使用许可](#copyright-policy)
 
 </div>
 
 ---
 
-> [!WARNING]
-> **非商业使用声明（禁止商用）**：本仓库及关联云端 PPT 模板、字体与视觉素材**仅供个人学习、高校教学与非营利学术科研使用，严禁用于任何商业用途**（包括但不限于商业产品销售演示、客户提案、付费代做、企业营利性内部使用、转售/二次分发模板，或封装为任何收费 SaaS / 付费 API / 商业插件）。本仓库不持有第三方 PPT 模板版权，详情请务必阅读 [`NOTICE.md`](NOTICE.md)。
-
-*注：安装后同时提供 **`pddppt`** 与 **`openppt`** 两个完全等价的 CLI 命令入口（Python 内部模块名保持 `openppt` 以兼容现有脚本与 Agent Skill），下方指令可直接复制运行。*
+> **使用须知**：本项目自研 OOXML 排版与三维图表引擎代码开源；所关联的公开母版与展示字体资源**仅限个人学习与学术科研交流，严禁用于任何商业用途**（详见文末[分层授权与禁商说明](#copyright-policy)）。安装后同时提供 `pddppt` 与 `openppt` 两个等价 CLI 命令。
 
 ## 📖 项目简介
 
@@ -359,8 +355,7 @@ openppt rewrite work/custom_assembled.pptx \
 ```text
 PDDPPT/
 ├── SKILL.md                      # AI Agent 一轮高水准直出核心技能规范
-├── NOTICE.md                     # 非商业使用限制与第三方模板版权声明（必读）
-├── LICENSE                       # 原创引擎代码许可与模板禁商附加条款
+├── LICENSE                       # 引擎源码 MIT 许可与第三方母版非商用条款
 ├── pyproject.toml                # Python 包构建与可选依赖定义 (vault / render / cutout)
 ├── docs/assets/                  # 明暗自适应 PDDPPT Logo 与 PowerPoint COM 实拍成品展板
 ├── src/openppt/
@@ -379,11 +374,16 @@ PDDPPT/
 
 ---
 
-<a id="license-and-notice"></a>
+<a id="copyright-policy"></a>
 
-## ⚠️ 版权声明与非商业使用许可（重要）
+## 📜 分层授权与非商业使用说明
 
-- **本仓库不持有第三方 PPT 模板版权**：云端资产库所索引与引用的 PPTX 模板视觉设计、版式、插画与装饰元素版权均归原作者 / 原设计师所有。
-- **严格禁止任何二次分发与商业使用**：本仓库及关联云端模板资源**仅供个人学习、高校教学与非营利学术科研使用**，严禁用于任何商业销售、客户提案、付费代做、企业营利性活动、模板转售或封装进任何收费 SaaS / API 服务。
-- **代码与模板分立许可**：本仓库中的原创 Python 引擎代码、CLI/MCP 脚本与结构化 Schema 遵循 [LICENSE](LICENSE)（MIT，仅限代码本身）；所有关联 PPT 模板与视觉素材均受 [`NOTICE.md`](NOTICE.md) 非商业条款严格约束。如需在商业场景使用本引擎，请务必通过 `--template` 传入贵司自有版权或已获正规商业授权的 `.pptx` 模板文件。
-- **侵权联系**：若您是相关素材权利人并希望移除对应公开索引，请提交 [Issue](https://github.com/luohui1/PDDPPT/issues)，我们将第一时间下架处理。
+本项目采用**「原创引擎代码开源 + 第三方视觉母版严格禁商」**的分层授权机制，具体边界如下：
+
+| 资产与模块范围 | 权利归属 | 允许使用场景 | 明确禁止事项 |
+| :--- | :--- | :--- | :--- |
+| **原创引擎源码与 Schema** (`src/` / `tests/`) | PDDPPT 贡献者 ([LICENSE](LICENSE) Part A) | 个人学习、学术研究、算法复现与本地技术改造 | 移除版权与许可声明 |
+| **云端索引母版库与展示字体** (`371+` 套公开母版) | 各模板原设计师 / 字体权利人 ([LICENSE](LICENSE) Part B) | **仅限个人学习、课堂作业、高校组会与非营利科研交流** | **严禁一切商业用途**（含商业销售提案、付费代做、转售分发、打包进收费 SaaS / API / 商业插件） |
+| **用户自有本地母版** (`--template` 传入) | 用户或其所属机构自有授权 | 依用户自身持有的正版授权范围使用 | 引擎全程纯本地离线拆解，不收集或上传任何用户模板 |
+
+> 如相关模板或字体的权利人希望移除公开索引条目，请通过 [GitHub Issues](https://github.com/luohui1/PDDPPT/issues) 告知，我们将在第一时间核实并下架处理。
