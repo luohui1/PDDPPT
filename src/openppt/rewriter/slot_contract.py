@@ -395,35 +395,55 @@ def extract_slot_contract(
 
     slides_out: list[dict[str, Any]] = []
     label_occurrences: dict[str, list[dict[str, Any]]] = {}
-    media_cache: dict[str, tuple[int, int, float, float, float]] = {}
+    media_cache: dict[str, tuple[int, int, float, float, float, float]] = {}
     detected_donor_brands: set[str] = set()
     explicit_brand_re = re.compile(r"(慧灵办公|LOGO\s*HERE|某某科技|某某大学|某某学院)", re.IGNORECASE)
 
-    def _inspect_media(part_name: str) -> tuple[int, int, float, float, float]:
+    def _inspect_media(part_name: str) -> tuple[int, int, float, float, float, float]:
         if part_name in media_cache:
             return media_cache[part_name]
         blob = zmap.get(part_name)
         if not blob:
-            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0)
-            return (0, 0, 0.0, 0.0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0, 0.0)
+            return (0, 0, 0.0, 0.0, 0.0, 0.0)
         try:
             with Image.open(io.BytesIO(blob)) as im:
                 iw, ih = im.size
-                alpha_frac = 0.0
-                opaque_frac = 1.0
-                hard_of_vis = 1.0
+                rgba = im.convert("RGBA")
+                thumb = rgba.resize((min(128, max(2, iw)), min(96, max(2, ih))), Image.Resampling.BILINEAR)
+                arr = np.asarray(thumb, dtype=np.float32)
+                rgb = arr[..., :3]
+                a_ch = arr[..., 3]
                 if im.mode in ("RGBA", "LA") or "transparency" in im.info:
-                    rgba = im.convert("RGBA")
-                    thumb = rgba.resize((min(96, max(1, iw)), min(96, max(1, ih))), Image.Resampling.NEAREST)
-                    arr = np.asarray(thumb, dtype=np.uint8)
-                    a_ch = arr[..., 3]
                     alpha_frac = float((a_ch < 240).mean())
                     opaque_frac = float((a_ch >= 245).mean())
                     vis_mask = a_ch >= 32
-                    hard_of_vis = float((a_ch[vis_mask] >= 230).mean()) if vis_mask.any() else 0.0
-                media_cache[part_name] = (int(iw), int(ih), round(alpha_frac, 3), round(opaque_frac, 3), round(hard_of_vis, 3))
+                    hard_of_vis = float((a_ch[vis_mask] >= 225).mean()) if vis_mask.any() else 0.0
+                else:
+                    alpha_frac = 0.0
+                    opaque_frac = 1.0
+                    hard_of_vis = 1.0
+                gx = np.abs(np.diff(rgb, axis=1))
+                gy = np.abs(np.diff(rgb, axis=0))
+                vm_x = (a_ch[:, :-1] >= 40) & (a_ch[:, 1:] >= 40)
+                vm_y = (a_ch[:-1, :] >= 40) & (a_ch[1:, :] >= 40)
+                grad_vis = float(
+                    0.5
+                    * (
+                        (gx[vm_x].mean() if vm_x.any() else 0.0)
+                        + (gy[vm_y].mean() if vm_y.any() else 0.0)
+                    )
+                )
+                media_cache[part_name] = (
+                    int(iw),
+                    int(ih),
+                    round(alpha_frac, 3),
+                    round(opaque_frac, 3),
+                    round(hard_of_vis, 3),
+                    round(grad_vis, 2),
+                )
         except Exception:
-            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0, 0.0, 0.0)
         return media_cache[part_name]
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
@@ -444,6 +464,7 @@ def extract_slot_contract(
         charts: list[dict[str, Any]] = []
         tables: list[dict[str, Any]] = []
         pics: list[dict[str, Any]] = []
+        has_base_backdrop = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg") is not None
 
         for ch in sp_tree:
             ch_ln = ch.tag.split("}")[-1]
@@ -473,6 +494,7 @@ def extract_slot_contract(
         for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
             nv_pr = el.find(f".//{{{P_NS}}}cNvPr")
             shape_name = nv_pr.get("name", "") if nv_pr is not None else ""
+            is_sp_blip_fill = False
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
                 info = _extract_txbody_info(tx_body) if tx_body is not None else {"text": "", "paragraphs": [], "max_pt": 12.0, "bold": False, "fonts": [], "colors": []}
@@ -480,6 +502,7 @@ def extract_slot_contract(
                 sp_blip_fill = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
                 if not text and sp_blip_fill is not None and sp_blip_fill.find(f".//{{{A_NS}}}blip") is not None:
                     ln = "pic"
+                    is_sp_blip_fill = True
                 elif not text and is_outlined_curve_banner(el, box):
                     est_pt = round(min(22.0, max(13.0, box[3] * 0.56)), 1)
                     est_chars = max(8, min(22, int(round(box[2] / max(14.0, est_pt * 1.15)))))
@@ -511,33 +534,78 @@ def extract_slot_contract(
                 is_tiled = bf_node is not None and bf_node.find(f"{{{A_NS}}}tile") is not None
                 w, h = box[2], box[3]
                 area = round(w * h, 1)
-                px_w, px_h, alpha_frac, opaque_frac, hard_of_vis = _inspect_media(media_part)
+                ix0, iy0 = max(0.0, box[0]), max(0.0, box[1])
+                ix1, iy1 = min(sw, box[0] + w), min(sh, box[1] + h)
+                canvas_area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+                px_w, px_h, alpha_frac, opaque_frac, hard_of_vis, grad_vis = _inspect_media(media_part)
                 aspect_max = max(w, h) / max(1.0, min(w, h))
-                is_hard_cutout_subject = (
+
+                is_primary_base_backdrop = (
+                    not has_base_backdrop
+                    and canvas_area >= 0.84 * slide_area
+                    and alpha_frac < 0.10
+                )
+                is_stacked_donor_scene_overlay = (
+                    has_base_backdrop
+                    and not has_svg
+                    and not is_tiled
+                    and canvas_area >= 0.58 * slide_area
+                    and grad_vis >= 7.8
+                    and hard_of_vis >= 0.11
+                )
+                is_thin_pill_foil = is_sp_blip_fill and (min(w, h) <= 44.0 or aspect_max >= 3.0)
+                is_smooth_light_ribbon = (
                     not has_svg
                     and not is_tiled
+                    and alpha_frac >= 0.35
+                    and grad_vis < 5.4
+                )
+                is_large_hero_cutout = (
+                    not has_svg
+                    and not is_tiled
+                    and not is_thin_pill_foil
                     and alpha_frac >= 0.15
-                    and area >= 1400.0
-                    and area < 0.45 * slide_area
+                    and 0.16 * slide_area <= canvas_area < 0.58 * slide_area
+                    and grad_vis >= 6.5
+                    and hard_of_vis >= 0.24
+                )
+                is_small_cutout_sticker = (
+                    not has_svg
+                    and not is_tiled
+                    and not is_thin_pill_foil
+                    and alpha_frac >= 0.15
+                    and 1400.0 <= canvas_area < 0.16 * slide_area
                     and min(w, h) >= 20.0
                     and (
-                        (0.055 <= opaque_frac <= 0.88 and min(w, h) >= 38.0 and aspect_max <= 2.65)
-                        or (hard_of_vis >= 0.24 and opaque_frac >= 0.015)
+                        (0.055 <= opaque_frac <= 0.88 and min(w, h) >= 38.0 and aspect_max <= 2.65 and grad_vis >= 6.0)
+                        or (hard_of_vis >= 0.24 and opaque_frac >= 0.015 and grad_vis >= 6.0)
+                        or (box[1] <= 90.0 and h <= 62.0 and aspect_max >= 4.2 and alpha_frac >= 0.40)
                     )
                 )
-                if area >= 0.65 * slide_area:
+
+                if is_primary_base_backdrop:
                     p_role = "backdrop_photo"
-                elif is_hard_cutout_subject:
-                    p_role = "content_photo"
-                elif not has_svg and not is_tiled and alpha_frac >= 0.45 and hard_of_vis < 0.24 and (
-                    min(w, h) >= 54.0
-                    or alpha_frac >= 0.75
-                    or aspect_max >= 3.2
+                    has_base_backdrop = True
+                elif is_stacked_donor_scene_overlay:
+                    p_role = "donor_backdrop_overlay"
+                elif canvas_area >= 0.65 * slide_area and grad_vis < 7.8:
+                    p_role = "backdrop_photo"
+                    has_base_backdrop = True
+                elif is_thin_pill_foil:
+                    p_role = "decor_or_icon"
+                elif is_smooth_light_ribbon or (
+                    not has_svg
+                    and not is_tiled
+                    and alpha_frac >= 0.45
+                    and hard_of_vis < 0.24
+                    and (min(w, h) >= 54.0 or alpha_frac >= 0.75 or aspect_max >= 3.2)
                 ):
                     p_role = "lighting_overlay"
+                elif is_large_hero_cutout or is_small_cutout_sticker:
+                    p_role = "content_photo"
                 elif not has_svg and not is_tiled and (
-                    (min(w, h) >= 36.0 and area >= 2200.0 and alpha_frac < 0.65)
-                    or (min(w, h) >= 18.0 and max(w, h) >= 52.0 and alpha_frac < 0.25)
+                    (min(w, h) >= 36.0 and canvas_area >= 2200.0 and alpha_frac < 0.65 and grad_vis >= 4.2)
+                    or (min(w, h) >= 18.0 and max(w, h) >= 52.0 and alpha_frac < 0.25 and grad_vis >= 4.2)
                 ):
                     p_role = "content_photo"
                 else:
@@ -548,9 +616,12 @@ def extract_slot_contract(
                     "box_pt": list(box),
                     "aspect": round(w / max(1.0, h), 3),
                     "area_pt2": area,
+                    "canvas_area_pt2": round(canvas_area, 1),
                     "pixel_size": [px_w, px_h],
                     "alpha_frac": alpha_frac,
-                    "is_cutout_sticker": is_hard_cutout_subject,
+                    "grad_vis": grad_vis,
+                    "is_cutout_sticker": is_small_cutout_sticker,
+                    "is_floating_hero": is_large_hero_cutout,
                     "media_part": media_part,
                     "has_svg_blip": has_svg,
                     "is_tiled": is_tiled,
@@ -841,9 +912,15 @@ def build_spec_template(
         default_hide_pics: list[int] = []
         pics_tpl: dict[str, Any] = {}
         for p in sl.get("replaceable_pics") or []:
-            if p.get("role") != "content_photo" or p.get("has_svg_blip"):
+            if p.get("has_svg_blip"):
                 continue
+            p_role_item = p.get("role")
             p_idx = int(p["pic_idx"])
+            if p_role_item == "donor_backdrop_overlay":
+                default_hide_pics.append(p_idx)
+                continue
+            if p_role_item != "content_photo":
+                continue
             area_p = float(p.get("area_pt2") or 0.0)
             asp_p = float(p.get("aspect") or 1.0)
             is_small_sticker_or_banner = bool(p.get("is_cutout_sticker"))

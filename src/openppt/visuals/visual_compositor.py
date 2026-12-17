@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 
 _STAGE_NAVY_RGB = (6.0, 18.0, 34.0)
@@ -70,10 +70,14 @@ def _smart_saliency_crop(work: Image.Image, target_ar: float) -> Image.Image:
     return work.crop((0, y0, iw, y0 + crop_h))
 
 
-def _harmonize_dark_shadows(rgb: np.ndarray, accent_rgb: tuple[int, int, int]) -> np.ndarray:
-    """Apply gentle 10% shadow/midtone (luma < 70) color grading toward dark stage navy + accent tint."""
+def _harmonize_dark_shadows(
+    rgb: np.ndarray,
+    accent_rgb: tuple[int, int, int],
+    stage_bg_rgb: tuple[int, int, int] = (6, 18, 34),
+) -> np.ndarray:
+    """Apply gentle 10% shadow/midtone (luma < 70) color grading toward actual slide stage bg + accent tint."""
     luma = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
-    shadow_w = np.clip((70.0 - luma) / 35.0, 0.0, 1.0)[..., None] * 0.10
+    shadow_w = np.clip((70.0 - luma) / 35.0, 0.0, 1.0)[..., None] * 0.12
     acc = np.array(
         [
             max(0.0, min(255.0, float(accent_rgb[0]))),
@@ -82,9 +86,110 @@ def _harmonize_dark_shadows(rgb: np.ndarray, accent_rgb: tuple[int, int, int]) -
         ],
         dtype=np.float32,
     )
-    stage_navy = np.array(_STAGE_NAVY_RGB, dtype=np.float32)
-    grade_target = stage_navy * 0.86 + acc * 0.14
+    stage_base = np.array(
+        [
+            max(0.0, min(255.0, float(stage_bg_rgb[0]))),
+            max(0.0, min(255.0, float(stage_bg_rgb[1]))),
+            max(0.0, min(255.0, float(stage_bg_rgb[2]))),
+        ],
+        dtype=np.float32,
+    )
+    grade_target = stage_base * 0.86 + acc * 0.14
     return rgb * (1.0 - shadow_w) + grade_target * shadow_w
+
+
+def _knockout_studio_backdrop_rgba(
+    work: Image.Image,
+    stage_bg_rgb: tuple[int, int, int],
+) -> tuple[np.ndarray, bool]:
+    """Remove uniform dark/solid outer studio background connected to image borders via edge-flood matting."""
+    rgba_full = np.array(work.convert("RGBA"), dtype=np.float32)
+    h_px, w_px = rgba_full.shape[:2]
+    if h_px < 40 or w_px < 40:
+        return rgba_full, False
+
+    gw = min(240, max(48, w_px // 4))
+    gh = min(180, max(48, h_px // 4))
+    small_rgb = np.asarray(work.convert("RGB").resize((gw, gh), Image.Resampling.BILINEAR), dtype=np.float32)
+    bw_s = max(2, gw // 24)
+    bh_s = max(2, gh // 24)
+    border_pixels = np.concatenate(
+        [
+            small_rgb[:bh_s, :].reshape(-1, 3),
+            small_rgb[-bh_s:, :].reshape(-1, 3),
+            small_rgb[:, :bw_s].reshape(-1, 3),
+            small_rgb[:, -bw_s:].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    # Use dark lower-quartile / median border pixels to find studio backdrop color
+    b_luma = 0.2126 * border_pixels[:, 0] + 0.7152 * border_pixels[:, 1] + 0.0722 * border_pixels[:, 2]
+    dark_pool = border_pixels[b_luma <= np.percentile(b_luma, 65)]
+    bg_med = np.median(dark_pool if len(dark_pool) >= 8 else border_pixels, axis=0)
+    bg_luma = float(0.2126 * bg_med[0] + 0.7152 * bg_med[1] + 0.0722 * bg_med[2])
+
+    b_dist = np.linalg.norm(border_pixels - bg_med[None, :], axis=1)
+    uniform_border_frac = float((b_dist <= 42.0).mean())
+    if bg_luma > 92.0 or uniform_border_frac < 0.32:
+        return rgba_full, False
+
+    s_dist = np.linalg.norm(small_rgb - bg_med[None, None, :], axis=2)
+    s_gx = np.zeros_like(s_dist)
+    s_gy = np.zeros_like(s_dist)
+    s_gx[:, 1:] = np.abs(small_rgb[:, 1:, :] - small_rgb[:, :-1, :]).mean(axis=2)
+    s_gy[1:, :] = np.abs(small_rgb[1:, :, :] - small_rgb[:-1, :, :]).mean(axis=2)
+    s_grad = s_gx + s_gy
+
+    passable = (s_dist <= 46.0) & (s_grad <= 18.0)
+    reach = np.zeros((gh, gw), dtype=bool)
+    reach[0, :] = passable[0, :]
+    reach[-1, :] = passable[-1, :]
+    reach[:, 0] = passable[:, 0]
+    reach[:, -1] = passable[:, -1]
+
+    for _ in range(gw + gh):
+        nbr = reach.copy()
+        nbr[1:, :] |= reach[:-1, :]
+        nbr[:-1, :] |= reach[1:, :]
+        nbr[:, 1:] |= reach[:, :-1]
+        nbr[:, :-1] |= reach[:, 1:]
+        nxt = nbr & passable
+        if np.array_equal(nxt, reach):
+            break
+        reach = nxt
+
+    if float(reach.mean()) < 0.06:
+        return rgba_full, False
+
+    # Dilate reachable studio zone by 2 guide cells so soft subject fringes get clean alpha ramps
+    reach_dil = reach.copy()
+    for _ in range(2):
+        nb = reach_dil.copy()
+        nb[1:, :] |= reach_dil[:-1, :]
+        nb[:-1, :] |= reach_dil[1:, :]
+        nb[:, 1:] |= reach_dil[:, :-1]
+        nb[:, :-1] |= reach_dil[:, 1:]
+        reach_dil = nb
+
+    reach_im = Image.fromarray((reach_dil.astype(np.uint8) * 255), mode="L").resize((w_px, h_px), Image.Resampling.BILINEAR)
+    reach_im = reach_im.filter(ImageFilter.GaussianBlur(radius=max(2.0, min(w_px, h_px) * 0.008)))
+    reach_w = np.asarray(reach_im, dtype=np.float32) / 255.0
+
+    full_rgb = rgba_full[..., :3]
+    f_dist = np.linalg.norm(full_rgb - bg_med[None, None, :], axis=2)
+    raw_fg_alpha = np.clip((f_dist - 15.0) / 36.0, 0.0, 1.0)
+    matte_alpha = (1.0 - reach_w) + reach_w * raw_fg_alpha
+
+    matte_im = Image.fromarray(np.clip(matte_alpha * 255.0, 0.0, 255.0).astype(np.uint8), mode="L")
+    matte_im = matte_im.filter(ImageFilter.GaussianBlur(radius=1.6))
+    smooth_a = np.asarray(matte_im, dtype=np.float32) / 255.0
+
+    # Decontaminate studio dark border halo toward actual slide stage color
+    stage_arr = np.array(stage_bg_rgb, dtype=np.float32)[None, None, :]
+    fringe_w = np.clip(1.0 - smooth_a, 0.0, 1.0)[..., None] * 0.55
+    rgba_full[..., :3] = full_rgb * (1.0 - fringe_w) + stage_arr * fringe_w
+    rgba_full[..., 3] = rgba_full[..., 3] * smooth_a
+    return rgba_full, True
 
 
 def _save_clean(work: Image.Image, has_alpha: bool) -> tuple[bytes, str]:
@@ -104,7 +209,9 @@ def composite_replacement_image(
     blend_mode: str = "auto",
     is_dark_stage: bool = True,
     accent_rgb: tuple[int, int, int] = (0, 212, 255),
+    stage_bg_rgb: tuple[int, int, int] = (6, 18, 34),
     has_visible_frame: bool = False,
+    is_floating_cutout: bool = False,
     fit_mode: str = "cover",
 ) -> tuple[bytes, str]:
     """Crop, cap resolution, and blend a replacement image onto a slide stage."""
@@ -156,12 +263,17 @@ def composite_replacement_image(
         return _save_clean(canvas, True)
 
     if fit_mode == "contain" and bw > 0 and bh > 0:
-        # Preserve the entire UI, including edge controls. Bound the padded canvas
-        # before allocating it, even for a portrait screenshot on a wide slide.
+        # Preserve the entire UI or diagram, including edge controls.
+        # On dark flagship floating cutout slots, knock out uniform dark studio borders first!
+        if is_dark_stage and not has_alpha and (is_floating_cutout or not has_visible_frame) and blend_mode != "raw":
+            ko_rgba, did_ko = _knockout_studio_backdrop_rgba(work, stage_bg_rgb)
+            if did_ko:
+                work = Image.fromarray(np.clip(ko_rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA")
+                has_alpha = True
         scale = min(max(work.width / bw, work.height / bh), 2048 / max(bw, bh))
         size = (max(1, round(bw * scale)), max(1, round(bh * scale)))
         work.thumbnail(size, Image.Resampling.LANCZOS)
-        canvas = Image.new("RGBA", size)
+        canvas = Image.new("RGBA", size, (0, 0, 0, 0))
         canvas.paste(work, ((size[0] - work.width) // 2, (size[1] - work.height) // 2))
         return _save_clean(canvas, True)
 
@@ -183,7 +295,7 @@ def composite_replacement_image(
 
     use_stage_vignette = (
         blend_mode == "stage_vignette"
-        or (blend_mode == "auto" and box_area >= slide_area * 0.22 and not has_visible_frame)
+        or (blend_mode == "auto" and (is_floating_cutout or (box_area >= slide_area * 0.22 and not has_visible_frame)))
     )
     use_hud_card = (
         not use_stage_vignette
@@ -194,7 +306,10 @@ def composite_replacement_image(
     )
 
     if use_stage_vignette:
-        rgba = np.array(work.convert("RGBA"), dtype=np.float32)
+        if not has_alpha:
+            rgba, did_knockout = _knockout_studio_backdrop_rgba(work, stage_bg_rgb)
+        else:
+            rgba, did_knockout = np.array(work.convert("RGBA"), dtype=np.float32), False
         h_px, w_px = rgba.shape[0], rgba.shape[1]
 
         fade_left = bx > 18.0
@@ -202,9 +317,10 @@ def composite_replacement_image(
         fade_right = (bx + bw) < (sw - 18.0)
         fade_bottom = (by + bh) < (sh - 18.0)
 
-        fade_x = max(1.0, w_px * 0.18)
-        fade_y_top = max(1.0, h_px * 0.18)
-        fade_y_bot = max(1.0, h_px * 0.22)
+        fade_r = 0.12 if did_knockout else 0.22
+        fade_x = max(1.0, w_px * fade_r)
+        fade_y_top = max(1.0, h_px * fade_r)
+        fade_y_bot = max(1.0, h_px * (0.14 if did_knockout else 0.24))
 
         mx = np.ones((w_px,), dtype=np.float32)
         if fade_left:
@@ -225,10 +341,10 @@ def composite_replacement_image(
         edge_mask = my[:, None] * mx[None, :]
         rgba[..., 3] = rgba[..., 3] * edge_mask
 
-        rgba[..., :3] = _harmonize_dark_shadows(rgba[..., :3], accent_rgb)
-        stage_navy = np.array(_STAGE_NAVY_RGB, dtype=np.float32)
+        rgba[..., :3] = _harmonize_dark_shadows(rgba[..., :3], accent_rgb, stage_bg_rgb=stage_bg_rgb)
+        stage_base = np.array(stage_bg_rgb, dtype=np.float32)
         blend_t = (1.0 - edge_mask)[..., None] * 0.35
-        rgba[..., :3] = rgba[..., :3] * (1.0 - blend_t) + stage_navy * blend_t
+        rgba[..., :3] = rgba[..., :3] * (1.0 - blend_t) + stage_base * blend_t
 
         out_im = Image.fromarray(np.clip(rgba, 0.0, 255.0).astype(np.uint8))
         bio = io.BytesIO()
@@ -239,12 +355,12 @@ def composite_replacement_image(
         base = work.convert("RGBA")
         w_px, h_px = base.size
         arr = np.array(base, dtype=np.float32)
-        arr[..., :3] = _harmonize_dark_shadows(arr[..., :3], accent_rgb)
+        arr[..., :3] = _harmonize_dark_shadows(arr[..., :3], accent_rgb, stage_bg_rgb=stage_bg_rgb)
 
         ys = np.linspace(0.0, 1.0, h_px, dtype=np.float32)
         dark_t = (np.clip((ys - 0.85) / 0.15, 0.0, 1.0) * 0.28)[:, None, None]
-        stage_navy = np.array(_STAGE_NAVY_RGB, dtype=np.float32)
-        arr[..., :3] = arr[..., :3] * (1.0 - dark_t) + stage_navy * dark_t
+        stage_base = np.array(stage_bg_rgb, dtype=np.float32)
+        arr[..., :3] = arr[..., :3] * (1.0 - dark_t) + stage_base * dark_t
 
         radius = max(6, min(48, int(min(w_px, h_px) * 0.045)))
         mask_img = Image.new("L", (w_px, h_px), 0)

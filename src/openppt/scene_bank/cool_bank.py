@@ -8,6 +8,16 @@ from typing import Any, Sequence
 
 from ..vault.connectors import MSCoolVault
 from ..vault.credentials import get_cache_root
+from .diversity import (
+    anchor_recency_penalty,
+    donor_recency_penalty,
+    load_recent_usage,
+    normalize_deck_stem,
+    record_plan_usage,
+    select_diverse_anchor,
+    select_diverse_donor,
+    topic_hash_int,
+)
 
 DEFAULT_FLAGSHIP_SCENES = [
     "cover",
@@ -229,15 +239,15 @@ def infer_flagship_style(topic: str, style_hint: str | None = "auto", prefer_dar
         if style_hint in STYLE_LABELS_ZH:
             return style_hint
     t = topic.lower()
-    if any(k in t for k in ("黑金", "固态电池", "锂电", "油田", "石油", "石化", "冶金", "储能", "能源", "重工", "矿山", "金融")):
+    if any(k in t for k in ("黑金", "电池", "固态", "锂", "油田", "石油", "石化", "冶金", "储能", "重工", "矿山", "煤矿", "钢铁", "金融")):
         return "black_gold"
-    if any(k in t for k in ("生物", "基因", "合成生物", "医疗", "医院", "病理", "临床", "制药", "医药", "脑机", "免疫", "蛋白", "细胞", "海洋")):
+    if any(k in t for k in ("生物", "基因", "合成生物", "医疗", "医院", "病理", "临床", "制药", "医药", "脑机", "免疫", "蛋白", "细胞", "海洋", "手术", "支气管", "肺", "穿刺", "内镜", "导管", "临床诊断", "医学诊断", "辅助诊断", "影像", "康复", "外骨骼")):
         return "cyan_biotech" if prefer_dark else "cobalt_light"
-    if any(k in t for k in ("星空", "航天", "卫星", "量子", "元宇宙", "星际", "agi")):
+    if any(k in t for k in ("星空", "航天", "卫星", "星链", "星间", "深空", "量子", "光子", "硅光", "元宇宙", "星际", "agi")):
         return "violet_cyber"
-    if any(k in t for k in ("绿", "低碳", "双碳", "氢能", "碳中和", "环保", "净水", "生态", "农", "林业", "植保", "光伏", "风电")):
+    if any(k in t for k in ("绿", "氢", "电解", "低碳", "双碳", "碳中和", "环保", "净水", "生态", "农", "林业", "植保", "光伏", "风电", "新能源")):
         return "emerald_cyber" if prefer_dark else "emerald_fresh"
-    if any(k in t for k in ("红旅", "红色", "党建", "筑梦", "志愿", "公益", "扶贫", "助残", "急救", "尊严")):
+    if any(k in t for k in ("红旅", "红色", "党建", "筑梦", "志愿", "公益", "扶贫", "助残", "急救", "救援", "应急", "消防", "除颤", "aed", "尊严")):
         return "crimson_red"
     if any(k in t for k in ("非遗", "古籍", "古建", "文创", "陶瓷", "瓷", "漆器", "茶", "戏曲", "国潮", "汉服", "中药", "本草", "敦煌", "文旅")):
         return "warm_heritage"
@@ -281,6 +291,15 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     if not any(k in t for k in ("海带", "藻", "海洋生物", "水产", "保鲜", "食品", "咖啡")):
         if any(k in ident for k in ("海带", "藻", "保鲜膜", "咖啡")):
             delta -= 26.0
+    if not any(k in t for k in ("非遗", "陶瓷", "瓷", "釉", "古籍", "古建", "文创", "漆器", "敦煌", "国潮")):
+        if any(k in ident for k in ("泼釉", "鎏金", "陶瓷", "古籍", "刺绣", "敦煌")):
+            delta -= 24.0
+    if not any(k in t for k in ("服装", "纺织", "衣", "时尚", "回收", "再生纤维")):
+        if any(k in ident for k in ("衣创", "服装", "纺织")):
+            delta -= 22.0
+    if not any(k in t for k in ("生物", "基因", "蛋白", "细胞", "菌", "酶", "合成生物", "海洋", "海底", "深海", "药", "医")):
+        if any(k in ident for k in ("生物", "菌", "海底", "潜行者", "药店")):
+            delta -= 24.0
 
     corpus = f"{deck.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in deck.get('slides', []))}"
     kw_pool = (
@@ -481,12 +500,14 @@ def plan_flagship_deck(
     scenes: Sequence[str] | None = None,
     mode: str = "hybrid",
     anchor_query: str | None = None,
+    variant: int | None = None,
     prefer_dark: bool = True,
     prefer_editable_cover: bool = True,
     max_donors: int = 3,
     bank: dict[str, Any] | None = None,
     manifest: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    record_usage: bool = True,
 ) -> dict[str, Any]:
     """Select an Anchor + up to `max_donors` compatible donor decks across 170 3D flagship templates."""
     bank = bank or load_cool_bank(cache_dir)
@@ -499,12 +520,12 @@ def plan_flagship_deck(
     raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
     req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
     compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
+    usage = load_recent_usage(cache_dir)
 
     cap_lookup = {(c.get("orig_rel"), int(c.get("p", 0))): c for c in (manifest.get("capsules") or [])}
     deck_slim_lookup = {d.get("orig_rel"): d for d in (manifest.get("decks") or [])}
 
-    # Prefer decks whose slimmed volume is reasonable (<= 90MB) and already cached if available
-    ms_root = _resolve_ms_root(cache_dir)
+    # Zero cache-bias lock-in + recency cooldown so all 170 templates get fair rotation
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for d in bank.get("decks", []):
         if anchor_query:
@@ -525,12 +546,12 @@ def plan_flagship_deck(
             if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")):
                 continue
 
-        fam_bonus = 18.0 if d.get("color_family") == resolved_style else 0.0
-        cov_bonus = 14.0 if (prefer_editable_cover and d.get("cover_editable")) else 0.0
+        fam_bonus = 36.0 if d.get("color_family") == resolved_style else 0.0
+        cov_bonus = 12.0 if (prefer_editable_cover and d.get("cover_editable")) else 0.0
         m_info = deck_slim_lookup.get(d.get("rel")) or {}
         slim_mb = float(m_info.get("slim_mb", d.get("mb", 60.0)))
-        cached_bonus = 8.0 if (m_info.get("vault_path") and (ms_root / m_info["vault_path"]).is_file()) else 0.0
-        size_pen = 10.0 if slim_mb > 95.0 else (4.0 if slim_mb > 70.0 else 0.0)
+        size_pen = 10.0 if slim_mb > 110.0 else (3.0 if slim_mb > 75.0 else 0.0)
+        rec_pen = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
 
         deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
         poison_pen = 0.0
@@ -557,21 +578,27 @@ def plan_flagship_deck(
 
         dom_delta = _domain_affinity_delta(topic, d)
         rank_score = (
-            d.get("deck_cool_score", 0.0) * 0.65
-            + strong_cov * 8.5
+            min(float(d.get("deck_cool_score", 0.0)), 118.0) * 0.55
+            + min(strong_cov, 6) * 4.5
             + fam_bonus
             + cov_bonus
-            + cached_bonus
             + dom_delta
             - size_pen
             - poison_pen
+            - rec_pen
         )
         candidates.append((round(rank_score, 1), strong_cov, d))
 
     if not candidates:
         raise ValueError(f"No flagship decks matched style={resolved_style!r}, anchor_query={anchor_query!r}")
     candidates.sort(key=lambda z: (-z[0], -z[1], -z[2].get("total_charts", 0)))
-    _, _, anchor = candidates[0]
+    if anchor_query:
+        _, _, anchor = candidates[0]
+    else:
+        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=14.0, max_pool=10)
+    if (not style or style == "auto") and anchor.get("color_family") in STYLE_LABELS_ZH:
+        resolved_style = str(anchor["color_family"])
+        compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
     anchor_size = tuple(round(x) for x in anchor["size_pt"])
 
     def _title_stem(nm: str) -> str:
@@ -653,13 +680,20 @@ def plan_flagship_deck(
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
                         # Bonus when 1-slide atomic capsule is directly fetchable (~1-3 MB instead of full deck!)
-                        has_cap_bonus = 8.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
+                        has_cap_bonus = 5.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
                         pen = max(0, ds.get("svg_blip", 0) - 2) * 4.0
-                        donor_cands.append((da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom - pen, da, dd, ds))
+                        d_rec_pen = donor_recency_penalty(dd["name"], int(ds["p"]), usage)
+                        donor_cands.append((da_adj + reuse_bonus + exact_fam_bonus + has_cap_bonus + donor_dom - pen - d_rec_pen, da, dd, ds))
             if donor_cands:
                 donor_cands.sort(key=lambda z: -z[0])
-                _, da_raw, dd_win, ds_win = donor_cands[0]
-                chosen_donor = (da_raw, dd_win, ds_win)
+                chosen_donor = select_diverse_donor(
+                    donor_cands,
+                    topic=topic,
+                    scene_salt=f"{idx}:{sc}",
+                    variant=variant,
+                    score_window=9.5,
+                    max_pool=5,
+                )
 
         if chosen_donor is not None:
             da_raw, dd_win, ds_win = chosen_donor
@@ -745,6 +779,14 @@ def plan_flagship_deck(
                     "warnings": _slide_warnings(fb),
                 })
 
+    if record_usage:
+        donor_used_pairs = [
+            (str(ps["deck_name"]), int(ps["orig_p"]))
+            for ps in plan_slides
+            if ps.get("source_role") == "donor"
+        ]
+        record_plan_usage(anchor["name"], donor_used_pairs, cache_dir=cache_dir)
+
     anchor_entry = deck_slim_lookup.get(anchor["rel"]) or {}
     return {
         "mode": "flagship_3d",
@@ -762,6 +804,82 @@ def plan_flagship_deck(
             "cover_editable": anchor["cover_editable"],
         },
         "slides": plan_slides,
+    }
+
+
+def recommend_flagship_catalog(
+    topic: str,
+    *,
+    style: str = "auto",
+    top_k: int = 8,
+    prefer_dark: bool = True,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Return diverse, non-repeating candidate anchor decks & all 18 scenes for creative AI selection."""
+    bank = load_cool_bank(cache_dir)
+    usage = load_recent_usage(cache_dir)
+    primary_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
+    styles_to_show = [primary_style]
+    if style == "auto" and prefer_dark:
+        for alt in ("neon_blue", "cyan_biotech", "black_gold", "emerald_cyber", "violet_cyber", "crimson_red"):
+            if alt not in styles_to_show:
+                styles_to_show.append(alt)
+            if len(styles_to_show) >= 3:
+                break
+
+    seen_stems: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    for d in bank.get("decks", []):
+        eff_pol = _effective_deck_polarity(d)
+        if prefer_dark and primary_style not in ("cobalt_light", "emerald_fresh") and eff_pol != "dark":
+            continue
+        if d.get("color_family") not in styles_to_show:
+            continue
+        low_rel = (d.get("rel", "") + d.get("name", "")).lower()
+        if primary_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber") and any(
+            b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇")
+        ):
+            continue
+        dom = _domain_affinity_delta(topic, d)
+        if dom <= -20.0:
+            continue
+        deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
+        poison_pen = 26.0 if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")) else 0.0
+        cov_b = 10.0 if d.get("cover_editable") else 0.0
+        rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
+        fam_b = 14.0 if d.get("color_family") == primary_style else 0.0
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 95) / 10.0
+        sc = round(float(d.get("deck_cool_score", 0.0)) * 0.72 + fam_b + cov_b + dom + jitter - poison_pen - rec_pen, 1)
+        rows.append((sc, rec_pen > 0, d))
+
+    rows.sort(key=lambda x: -x[0])
+    picked: list[dict[str, Any]] = []
+    for sc, was_recent, d in rows:
+        st = normalize_deck_stem(d.get("name", ""))
+        if st in seen_stems:
+            continue
+        seen_stems.add(st)
+        picked.append({
+            "variant": len(picked),
+            "anchor_query": d["name"],
+            "color_family": d["color_family"],
+            "style_zh": STYLE_LABELS_ZH.get(d["color_family"], d["color_family"]),
+            "score": sc,
+            "recently_used": was_recent,
+            "slides_total": d.get("n_slides", 0),
+            "charts": d.get("total_charts", 0),
+            "tables": d.get("total_tables", 0),
+            "scenes_available": sorted((d.get("scene_counts") or {}).keys()),
+        })
+        if len(picked) >= top_k:
+            break
+
+    return {
+        "mode": "flagship_3d",
+        "topic": topic,
+        "recommended_style": primary_style,
+        "available_scenes": list(SCENE_LABELS_ZH.keys()),
+        "candidates": picked,
     }
 
 

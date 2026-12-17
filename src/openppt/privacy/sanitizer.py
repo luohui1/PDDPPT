@@ -574,16 +574,60 @@ def _layer4_master_layout_clean(zmap: dict[str, bytes]) -> tuple[int, int]:
 
 
 def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
-    sw_pt, _ = _slide_size_pt(zmap)
+    sw_pt, sh_pt = _slide_size_pt(zmap)
     removed = 0
     rels_pruned = 0
-    for part_name in sorted(list(zmap)):
-        if not (part_name.startswith("ppt/slides/") and part_name.endswith(".xml")):
+
+    # Pre-count top-right corner <p:pic> media targets & vector <p:grpSp> emblems repeated across >=3 slides
+    corner_media_counts: dict[str, int] = {}
+    corner_grp_counts: dict[tuple[int, int, int], int] = {}
+    slide_parts = [p for p in sorted(zmap) if p.startswith("ppt/slides/") and p.endswith(".xml")]
+    for part_name in slide_parts:
+        root_tmp = _safe_parse_xml(zmap[part_name])
+        sp_tmp = root_tmp.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if sp_tmp is None:
             continue
+        rels_p = _rels_path(part_name)
+        rid_to_media: dict[str, str] = {}
+        if rels_p in zmap:
+            for r_el in _safe_parse_xml(zmap[rels_p]):
+                rid_to_media[r_el.get("Id", "")] = _resolve_rel(part_name, r_el.get("Target", ""))
+        seen_on_slide: set[str] = set()
+        seen_grp_on_slide: set[tuple[int, int, int]] = set()
+        for el in sp_tmp:
+            ln_tmp = el.tag.split("}")[-1]
+            bx = _local_xfrm_box_pt(el)
+            if bx is None:
+                continue
+            px, py, pw, ph = bx
+            if ln_tmp == "pic" and px >= sw_pt * 0.86 and -8.0 <= py <= sh_pt * 0.16 and 8.0 <= pw <= sw_pt * 0.11 and 8.0 <= ph <= sh_pt * 0.14:
+                blip = el.find(f".//{{{A_NS}}}blip")
+                rid = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
+                m_target = rid_to_media.get(rid, "")
+                if m_target and "openppt_rw_" not in m_target and m_target not in seen_on_slide:
+                    seen_on_slide.add(m_target)
+                    corner_media_counts[m_target] = corner_media_counts.get(m_target, 0) + 1
+            elif ln_tmp == "grpSp" and px >= sw_pt * 0.86 and -8.0 <= py <= sh_pt * 0.16 and 12.0 <= pw <= sw_pt * 0.11 and 12.0 <= ph <= sh_pt * 0.14:
+                g_txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
+                n_sub = len(el.findall(f".//{{{P_NS}}}sp"))
+                if not g_txt and n_sub >= 3:
+                    g_sig = (int(round(pw)), int(round(ph)), n_sub)
+                    if g_sig not in seen_grp_on_slide:
+                        seen_grp_on_slide.add(g_sig)
+                        corner_grp_counts[g_sig] = corner_grp_counts.get(g_sig, 0) + 1
+    repeated_corner_media = {m for m, cnt in corner_media_counts.items() if cnt >= 3}
+    repeated_corner_grps = {g for g, cnt in corner_grp_counts.items() if cnt >= 3}
+
+    for part_name in slide_parts:
         root = _safe_parse_xml(zmap[part_name])
         sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is None:
             continue
+        rels_p = _rels_path(part_name)
+        rid_to_media = {}
+        if rels_p in zmap:
+            for r_el in _safe_parse_xml(zmap[rels_p]):
+                rid_to_media[r_el.get("Id", "")] = _resolve_rel(part_name, r_el.get("Target", ""))
         changed = False
         deleted_rids: set[str] = set()
 
@@ -615,12 +659,28 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 CNVPR_VENDOR_RE.search(s) or CORNER_BRAND_RE.search(s) or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
                 for s in cnvpr_texts
             )
+            is_repeated_corner_stamp = False
+            if ln == "pic" and x >= sw_pt * 0.86 and -8.0 <= y <= sh_pt * 0.16 and 8.0 <= w <= sw_pt * 0.11 and 8.0 <= h <= sh_pt * 0.14:
+                blip_el = el.find(f".//{{{A_NS}}}blip")
+                rid_val = blip_el.get(f"{{{R_NS}}}embed", "") if blip_el is not None else ""
+                if rid_to_media.get(rid_val, "") in repeated_corner_media:
+                    is_repeated_corner_stamp = True
+            elif ln == "grpSp" and not txt and repeated_corner_grps:
+                n_sub_c = len(el.findall(f".//{{{P_NS}}}sp"))
+                if n_sub_c >= 3 and (
+                    (int(round(w)), int(round(h)), n_sub_c) in repeated_corner_grps
+                    or any(abs(w - gw) <= 18.0 and abs(h - gh) <= 18.0 and n_sub_c == gn for gw, gh, gn in repeated_corner_grps)
+                ):
+                    is_repeated_corner_stamp = True
+
             drop_el = False
             is_left_cover_contest = (
                 x < sw_pt * 0.50
                 and ("创新大赛" in txt or "创业计划竞赛" in txt or "挑战杯" in txt)
             )
-            if in_corner_hdr and txt and not is_left_cover_contest and CORNER_BRAND_RE.search(txt):
+            if is_repeated_corner_stamp:
+                drop_el = True
+            elif in_corner_hdr and txt and not is_left_cover_contest and CORNER_BRAND_RE.search(txt):
                 drop_el = True
             elif in_top_right_pic_badge and has_pic_badge_attr:
                 drop_el = True
@@ -879,6 +939,73 @@ def _layer7_reachability_gc(zmap: dict[str, bytes], prior_deleted: set[str]) -> 
     return gc_deleted
 
 
+def _scrub_broken_and_local_path_rels(zmap: dict[str, bytes]) -> int:
+    """Purge invalid OPC URIs (file:/C:\\..., ../../Users/...) and dangling internal rels causing 0x808D1001/1003."""
+    C_NS_LOC = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    removed_total = 0
+    for rp in sorted(list(zmap)):
+        if not rp.endswith(".rels"):
+            continue
+        owner = _owner_of_rels(rp)
+        try:
+            r_root = _safe_parse_xml(zmap[rp])
+        except Exception:
+            continue
+        bad_rids: set[str] = set()
+        for rel in list(r_root):
+            rid = rel.get("Id") or ""
+            raw_tgt = (rel.get("Target") or "").strip()
+            is_ext = rel.get("TargetMode") == "External"
+            low_t = raw_tgt.lower()
+            if is_ext:
+                is_local_leak = (
+                    low_t.startswith(("file:", "c:", "d:", "e:", "/users/", "/home/", "\\\\"))
+                    or ":\\" in raw_tgt
+                    or "/desktop/" in low_t
+                    or "\\desktop\\" in low_t
+                    or low_t.endswith((".xlsx", ".xlsm", ".xls"))
+                )
+                if is_local_leak:
+                    r_root.remove(rel)
+                    bad_rids.add(rid)
+                    removed_total += 1
+            else:
+                resolved = _resolve_rel(owner, raw_tgt) if raw_tgt else ""
+                invalid_internal = (
+                    not raw_tgt
+                    or ":" in raw_tgt
+                    or "\\" in raw_tgt
+                    or resolved.startswith("..")
+                    or resolved not in zmap
+                )
+                if invalid_internal:
+                    r_root.remove(rel)
+                    bad_rids.add(rid)
+                    removed_total += 1
+        if bad_rids:
+            zmap[rp] = _xml_bytes(r_root)
+            if owner and owner in zmap and owner.endswith(".xml"):
+                try:
+                    ow_root = _safe_parse_xml(zmap[owner])
+                    ow_changed = False
+                    for ed in list(ow_root.findall(f".//{{{C_NS_LOC}}}externalData")):
+                        if ed.get(f"{{{R_NS}}}id") in bad_rids and ed.getparent() is not None:
+                            ed.getparent().remove(ed)
+                            ow_changed = True
+                    for node in list(ow_root.iter()):
+                        for ak, av in list(node.attrib.items()):
+                            if ak.startswith(f"{{{R_NS}}}") and av in bad_rids:
+                                if node.tag.endswith(("hlinkClick", "hlinkHover", "externalData", "oleObj")) and node.getparent() is not None:
+                                    node.getparent().remove(node)
+                                    ow_changed = True
+                                    break
+                    if ow_changed:
+                        zmap[owner] = _xml_bytes(ow_root)
+                except Exception:
+                    pass
+    return removed_total
+
+
 def sanitize_pptx_zmap(
     zmap: dict[str, bytes],
     *,
@@ -905,6 +1032,7 @@ def sanitize_pptx_zmap(
     cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
     pii_runs = _layer6_slide_pii_scrub(zmap) if scrub_slide_pii else 0
     fonts_pruned, font_bytes_freed = _prune_embedded_fonts_in_zmap(zmap)
+    broken_rels = _scrub_broken_and_local_path_rels(zmap)
 
     gc_deleted = _layer7_reachability_gc(zmap, deleted_parts)
     deleted_parts |= gc_deleted
@@ -913,7 +1041,7 @@ def sanitize_pptx_zmap(
         "docprops_reborn": True,
         "xlsx_scrubbed": xlsx_scrubbed,
         "tracking_parts_deleted": len(tracking_deleted),
-        "rels_pruned": l3_rels + l4_rels + l5_rels,
+        "rels_pruned": l3_rels + l4_rels + l5_rels + broken_rels,
         "master_layout_shapes_removed": master_removed,
         "corner_logos_removed": corner_removed,
         "cnvpr_watermarks_scrubbed": cnvpr_scrubbed,

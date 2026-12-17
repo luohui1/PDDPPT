@@ -11,8 +11,9 @@ from typing import Any, Optional
 import zipfile
 
 from lxml import etree as ET
+import numpy as np
 import openpyxl
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from ..engines.charts_tables import (
     VIEW3D_CHART_TYPES,
@@ -1588,6 +1589,82 @@ def update_chart_in_place(
     return True
 
 
+def _hex_to_rgb_tuple(hx: str | None, fallback: tuple[int, int, int] = (0, 212, 255)) -> tuple[int, int, int]:
+    s = str(hx or "").strip().lstrip("#")
+    if len(s) == 6 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    return fallback
+
+
+def _inspect_blob_layer_stats(blob: bytes | None) -> tuple[float, float, float, tuple[int, int, int]]:
+    """Return `(alpha_frac, hard_of_vis, grad_vis, dark_stage_rgb)` for a slide media blob."""
+    if not blob:
+        return (0.0, 0.0, 0.0, (8, 18, 34))
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            rgba = im.convert("RGBA")
+            iw, ih = rgba.size
+            thumb = rgba.resize((min(128, max(2, iw)), min(96, max(2, ih))), Image.Resampling.BILINEAR)
+            arr = np.asarray(thumb, dtype=np.float32)
+            rgb = arr[..., :3]
+            a_ch = arr[..., 3]
+            if im.mode in ("RGBA", "LA") or "transparency" in im.info:
+                alpha_frac = float((a_ch < 240).mean())
+                vis_mask = a_ch >= 32
+                hard_of_vis = float((a_ch[vis_mask] >= 225).mean()) if vis_mask.any() else 0.0
+            else:
+                alpha_frac = 0.0
+                vis_mask = np.ones(a_ch.shape, dtype=bool)
+                hard_of_vis = 1.0
+            gx = np.abs(np.diff(rgb, axis=1))
+            gy = np.abs(np.diff(rgb, axis=0))
+            vm_x = (a_ch[:, :-1] >= 40) & (a_ch[:, 1:] >= 40)
+            vm_y = (a_ch[:-1, :] >= 40) & (a_ch[1:, :] >= 40)
+            grad_vis = float(
+                0.5
+                * (
+                    (gx[vm_x].mean() if vm_x.any() else 0.0)
+                    + (gy[vm_y].mean() if vm_y.any() else 0.0)
+                )
+            )
+            if vis_mask.any():
+                vrgb = rgb[vis_mask]
+                vluma = 0.2126 * vrgb[:, 0] + 0.7152 * vrgb[:, 1] + 0.0722 * vrgb[:, 2]
+                dark_sub = vrgb[vluma <= np.percentile(vluma, 45)]
+                med = np.median(dark_sub if len(dark_sub) >= 4 else vrgb, axis=0)
+                stage_rgb = (int(round(med[0])), int(round(med[1])), int(round(med[2])))
+            else:
+                stage_rgb = (8, 18, 34)
+            return (alpha_frac, hard_of_vis, grad_vis, stage_rgb)
+    except Exception:
+        return (0.0, 0.0, 0.0, (8, 18, 34))
+
+
+def _defocus_donor_photo_backdrop_blob(blob: bytes, is_dark_stage: bool = True) -> bytes:
+    """Dissolve recognizable donor street/highway/building/object photography on z=0 into a smooth native-hue atmospheric stage."""
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            rgb_im = im.convert("RGB")
+            iw, ih = rgb_im.size
+            # Fast high-radius optical bokeh via downsampled multi-pass Gaussian blur
+            dw = max(160, min(640, iw // 3))
+            dh = max(90, min(360, ih // 3))
+            blurred = rgb_im.resize((dw, dh), Image.Resampling.BILINEAR).filter(
+                ImageFilter.GaussianBlur(radius=max(12.0, min(dw, dh) * 0.075))
+            )
+            arr = np.asarray(blurred.resize((iw, ih), Image.Resampling.BILINEAR), dtype=np.float32)
+            if is_dark_stage:
+                # Calm bright photo highlights so foreground white/gold typography & 3D HUD stay crisp
+                med_bg = np.percentile(arr.reshape(-1, 3), 25, axis=0)[None, None, :]
+                arr = arr * 0.68 + med_bg * 0.32
+            out_im = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8), mode="RGB")
+            bio = io.BytesIO()
+            out_im.save(bio, format="JPEG", quality=90, optimize=True)
+            return bio.getvalue()
+    except Exception:
+        return blob
+
+
 def replace_picture_in_place(
     pic_el: ET._Element,
     src_img_path: str | Path,
@@ -1603,6 +1680,8 @@ def replace_picture_in_place(
     is_dark_stage: bool = True,
     slide_size_pt: tuple[float, float] = (960.0, 540.0),
     accent_rgb: tuple[int, int, int] = (0, 212, 255),
+    stage_bg_rgb: tuple[int, int, int] = (6, 18, 34),
+    is_floating_cutout: bool = False,
 ) -> bool:
     """Replace a `<p:pic>` media asset cleanly, stripping `extLst`/`tile` overrides and compositing stage blend."""
     img_p = Path(src_img_path)
@@ -1638,7 +1717,9 @@ def replace_picture_in_place(
             blend_mode=blend_mode,
             is_dark_stage=is_dark_stage,
             accent_rgb=accent_rgb,
+            stage_bg_rgb=stage_bg_rgb,
             has_visible_frame=has_visible_frame,
+            is_floating_cutout=is_floating_cutout,
             fit_mode=fit_mode,
         )
     if ext == "png":
@@ -1688,6 +1769,8 @@ def replace_picture_in_place(
     rel.set("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image")
     rel.set("Target", posixpath.relpath(media_part, posixpath.dirname(slide_part)))
     blip.set(f"{{{R_NS}}}embed", new_rid)
+    for child in list(blip):
+        blip.remove(child)
 
     if old_rid and old_rid != new_rid:
         sl_root = pic_el.getroottree().getroot()
@@ -2132,8 +2215,13 @@ def rewrite_deck_in_place(
                     x_part = None
                     if c_part and _rels_path(c_part) in zmap:
                         for cr in ET.fromstring(zmap[_rels_path(c_part)]):
-                            tgt = _resolve_rel(c_part, cr.get("Target", ""))
-                            if tgt.endswith(".xlsx"):
+                            if cr.get("TargetMode") == "External":
+                                continue
+                            raw_t = cr.get("Target", "")
+                            if ":" in raw_t or "\\" in raw_t:
+                                continue
+                            tgt = _resolve_rel(c_part, raw_t)
+                            if tgt.startswith("ppt/") and tgt.endswith(".xlsx") and tgt in zmap:
                                 x_part = tgt
                                 break
                     chart_items.append((c_part, x_part))
@@ -2275,16 +2363,29 @@ def rewrite_deck_in_place(
                     if is_backing_capsule or is_left_bullet_icon:
                         to_remove_els.append(d_el)
 
-        # 2. Pictures replace & hide (+ track hidden opaque rectangular card photo frames for vertical reflow)
+        # 2. Pictures replace & hide (+ de-semanticize donor backdrop layers & track hidden card frames)
         hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])}
         raw_pic_map = sl_spec.get("pics") or sl_spec.get("pictures") or {}
         pic_specs = {int(k): v for k, v in raw_pic_map.items()} if isinstance(raw_pic_map, dict) else {}
         hidden_opaque_card_pics: list[tuple[float, float, float, float]] = []
+        s_area_total = max(1.0, slide_size_pt[0] * slide_size_pt[1])
+        slide_stage_rgb = _hex_to_rgb_tuple(getattr(pal_for_slide, "bg", None), fallback=(8, 18, 34))
+        default_acc_rgb = _hex_to_rgb_tuple(
+            getattr(pal_for_slide, "highlight", None) or getattr(pal_for_slide, "accent", None),
+            fallback=(0, 212, 255),
+        )
+        has_slide_base_bg = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg") is not None
+        defocused_bg_media: set[str] = stats.setdefault("_defocused_bg_parts", set())  # type: ignore[assignment]
+
+        def _canvas_area_pt2(pbx: tuple[float, float, float, float]) -> float:
+            ix0, iy0 = max(0.0, pbx[0]), max(0.0, pbx[1])
+            ix1 = min(slide_size_pt[0], pbx[0] + pbx[2])
+            iy1 = min(slide_size_pt[1], pbx[1] + pbx[3])
+            return max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
 
         def _is_opaque_card_photo(pic_node: ET._Element, pbx: tuple[float, float, float, float]) -> bool:
             pw_p, ph_p = pbx[2], pbx[3]
-            s_area = max(1.0, slide_size_pt[0] * slide_size_pt[1])
-            if pw_p < 130.0 or ph_p < 78.0 or (pw_p * ph_p) >= 0.34 * s_area:
+            if pw_p < 130.0 or ph_p < 78.0 or (pw_p * ph_p) >= 0.34 * s_area_total:
                 return False
             bl = pic_node.find(f".//{{{A_NS}}}blip")
             mp = r_map.get(bl.get(f"{{{R_NS}}}embed", ""), "") if bl is not None else ""
@@ -2302,20 +2403,43 @@ def rewrite_deck_in_place(
                 return False
 
         for pi, (pic_el, p_box) in enumerate(pic_items):
+            bl_cur = pic_el.find(f".//{{{A_NS}}}blip")
+            mp_cur = r_map.get(bl_cur.get(f"{{{R_NS}}}embed", ""), "") if bl_cur is not None else ""
+            has_svg_cur = bl_cur is not None and bl_cur.find(f".//{{{ASVG_NS}}}svgBlip") is not None
+            c_area_cur = _canvas_area_pt2(p_box)
+            a_frac_cur, hard_vis_cur, grad_vis_cur, sampled_bg_cur = _inspect_blob_layer_stats(zmap.get(mp_cur))
+
+            is_primary_bg_layer = (
+                not has_slide_base_bg
+                and c_area_cur >= 0.84 * s_area_total
+                and a_frac_cur < 0.10
+            )
+            if is_primary_bg_layer:
+                has_slide_base_bg = True
+                if slide_is_dark:
+                    slide_stage_rgb = sampled_bg_cur
+
             if pi in hide_pic_ids:
-                if _is_opaque_card_photo(pic_el, p_box):
-                    hidden_opaque_card_pics.append(p_box)
-                to_remove_els.append(pic_el)
-                stats["pics_hidden"] += 1
-                continue
-            if pi in pic_specs:
-                pv = pic_specs[pi]
-                if isinstance(pv, dict) and pv.get("hide"):
+                if not is_primary_bg_layer:
                     if _is_opaque_card_photo(pic_el, p_box):
                         hidden_opaque_card_pics.append(p_box)
                     to_remove_els.append(pic_el)
                     stats["pics_hidden"] += 1
+                continue
+
+            if pi in pic_specs:
+                pv = pic_specs[pi]
+                if isinstance(pv, dict) and pv.get("hide"):
+                    if not is_primary_bg_layer:
+                        if _is_opaque_card_photo(pic_el, p_box):
+                            hidden_opaque_card_pics.append(p_box)
+                        to_remove_els.append(pic_el)
+                        stats["pics_hidden"] += 1
                 else:
+                    # Never overwrite thin decorative gold-foil / metallic banner <p:sp>/<a:blipFill> pills with rectangular photos
+                    asp_cur = max(p_box[2], p_box[3]) / max(1.0, min(p_box[2], p_box[3]))
+                    if pic_el.tag.split("}")[-1] == "sp" and (min(p_box[2], p_box[3]) <= 44.0 or asp_cur >= 3.0):
+                        continue
                     src_img = pv.get("src", "") if isinstance(pv, dict) else str(pv)
                     fit_m = pv.get("fit", "cover") if isinstance(pv, dict) else "cover"
                     kind_m = str((pv.get("kind") or pv.get("asset_kind") or "")).strip().lower() if isinstance(pv, dict) else ""
@@ -2329,8 +2453,9 @@ def rewrite_deck_in_place(
                     acc_rgb = (
                         (int(acc_raw[0]), int(acc_raw[1]), int(acc_raw[2]))
                         if isinstance(acc_raw, (list, tuple)) and len(acc_raw) == 3
-                        else (0, 212, 255)
+                        else default_acc_rgb
                     )
+                    is_floating_slot = bool(a_frac_cur >= 0.22 or c_area_cur >= 0.22 * s_area_total)
                     if replace_picture_in_place(
                         pic_el,
                         src_img,
@@ -2345,8 +2470,36 @@ def rewrite_deck_in_place(
                         is_dark_stage=slide_is_dark,
                         slide_size_pt=slide_size_pt,
                         accent_rgb=acc_rgb,
+                        stage_bg_rgb=slide_stage_rgb,
+                        is_floating_cutout=is_floating_slot,
                     ):
                         stats["pics_replaced"] += 1
+                continue
+
+            # Unreplaced picture layers:
+            # (a) If sole z=0 base background is a real-world donor photograph (streets/cars/buildings/objects),
+            #     dissolve its recognizable donor content into a smooth native-hue atmospheric bokeh stage!
+            if is_primary_bg_layer and slide_is_dark and not has_svg_cur and grad_vis_cur >= 8.2 and mp_cur in zmap:
+                if mp_cur not in defocused_bg_media:
+                    zmap[mp_cur] = _defocus_donor_photo_backdrop_blob(zmap[mp_cur], is_dark_stage=True)
+                    defocused_bg_media.add(mp_cur)
+                    _, _, _, slide_stage_rgb = _inspect_blob_layer_stats(zmap.get(mp_cur))
+                continue
+
+            # (b) If a stacked photographic donor scene/subject layer sits ABOVE an existing base background
+            #     (e.g. ceramic artisan, clay hands, pottery shelves, donor human/product cutouts), strip it!
+            if (
+                not is_primary_bg_layer
+                and has_slide_base_bg
+                and not has_svg_cur
+                and eff_visual_mode != "scientific"
+                and (
+                    (c_area_cur >= 0.58 * s_area_total and grad_vis_cur >= 7.8 and hard_vis_cur >= 0.11)
+                    or (c_area_cur >= 0.16 * s_area_total and a_frac_cur >= 0.15 and grad_vis_cur >= 7.8 and hard_vis_cur >= 0.24)
+                )
+            ):
+                to_remove_els.append(pic_el)
+                stats["pics_hidden"] += 1
 
         # In scientific mode, scrub unreplaced donor university corner emblems (<p:pic> or vector SVG <p:grpSp>)
         if eff_visual_mode == "scientific":
@@ -2724,6 +2877,7 @@ def rewrite_deck_in_place(
         title=str(spec.get("title") or "OpenPPT Presentation"),
     )
 
+    stats.pop("_defocused_bg_parts", None)
     dest_p.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dest_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
         for k, v in zmap.items():

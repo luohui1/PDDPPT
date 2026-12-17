@@ -14,6 +14,16 @@ from ..palettes import hex_to_oklch
 from ..vault.connectors import HFScientificVault
 from ..vault.credentials import get_cache_root
 from .cool_bank import SCENE_LABELS_ZH
+from .diversity import (
+    anchor_recency_penalty,
+    donor_recency_penalty,
+    load_recent_usage,
+    normalize_deck_stem,
+    record_plan_usage,
+    select_diverse_anchor,
+    select_diverse_donor,
+    topic_hash_int,
+)
 
 DEFAULT_SCIENTIFIC_SCENES = [
     "cover",
@@ -100,19 +110,23 @@ SCIENTIFIC_FONT_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def infer_scientific_palette(topic: str, style_hint: str = "auto") -> str:
-    """Deterministically route scientific presentations across palettes by discipline (never blue-only)."""
+    """Deterministically route scientific presentations across all 6 academic palettes by discipline."""
     if style_hint and style_hint != "auto" and style_hint in SCIENTIFIC_FONT_PROFILES:
         return style_hint
     low = (topic or "").lower()
-    if any(k in low for k in ("科技进步奖", "国家重点研发", "重大专项", "成果奖", "结题验收", "国家奖", "党建", "红色")):
+    if any(k in low for k in ("科技进步奖", "国家重点研发", "重大专项", "成果奖", "结题验收", "国家奖", "党建", "红色", "催化", "电池", "储能", "冶金")):
         return "crimson_award"
-    if any(k in low for k in ("生物", "蛋白", "基因", "临床", "医学", "药", "细胞", "生态", "环境", "催化", "化学", "农", "海洋", "碳", "电池", "材料", "alphafold", "protein", "bio", "med", "chem")):
+    if any(k in low for k in ("生物", "蛋白", "基因", "临床", "医学", "药", "细胞", "生态", "环境", "化学", "农", "海洋", "碳", "alphafold", "protein", "esm", "bio", "med", "chem")):
         return "teal_lab"
-    if any(k in low for k in ("大模型", "多模态", "神经网络", "量子", "光学", "光子", "清华", "数学", "脑科学", "天文", "llm", "transformer", "naturelm", "ai", "quantum")):
+    if any(k in low for k in ("大模型", "语言模型", "多模态", "神经网络", "强化学习", "偏好", "扩散", "量子", "光学", "光子", "数学", "脑科学", "天文", "llm", "language model", "dpo", "rlhf", "preference", "diffusion", "transformer", "naturelm", "quantum")):
         return "academic_purple"
-    if any(k in low for k in ("人文", "历史", "经济", "管理", "社会", "考古", "教育", "心理", "文学", "法学")):
+    if any(k in low for k in ("gaussian", "splatting", "rendering", "radiance", "渲染", "三维重建", "图形学", "编译器", "操作系统", "体系结构")):
+        return "slate_minimal" if (topic_hash_int(low, "sci_gfx") % 2 == 0) else "nsfc_navy"
+    if any(k in low for k in ("人文", "历史", "经济", "管理", "社会", "考古", "教育", "心理", "文学", "法学", "moe", "mixture", "混合专家", "材料")):
         return "warm_academic"
-    return "nsfc_navy"
+    # Spread general engineering/CS topics across nsfc_navy, academic_purple, warm_academic, and crimson_award
+    pool = ("nsfc_navy", "nsfc_navy", "academic_purple", "warm_academic", "crimson_award")
+    return pool[topic_hash_int(low, "sci_pal") % len(pool)]
 
 _SCI_CORE_TEMPLATES = [
     "templates/国家自然科学申报PPT/3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
@@ -463,14 +477,17 @@ def plan_scientific_deck(
     palette: str = "nsfc_navy",
     scenes: Sequence[str] | None = None,
     anchor_query: str | None = None,
+    variant: int | None = None,
     max_donors: int = 3,
     bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    record_usage: bool = True,
 ) -> dict[str, Any]:
     """Select cohesive academic Anchor + compatible donor slides across cached HF scientific templates."""
     bank = bank or build_or_load_scientific_bank(cache_dir)
     req_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
     target_fam = infer_scientific_palette(topic, style_hint=palette)
+    usage = load_recent_usage(cache_dir)
 
     candidates = []
     for d in bank.get("decks", []):
@@ -482,11 +499,12 @@ def plan_scientific_deck(
                 continue
         # Prefer standard 960x540 clean academic decks and penalize photo-heavy clinical/bone-repair decks
         std_bonus = 10.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        nsfc_bonus = 12.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "通用模板", "毕业论文")) else 0.0
+        nsfc_bonus = 8.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "通用模板", "毕业论文", "文献汇报", "开题", "学术")) else 0.0
         tint_pen = 16.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
         total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
         avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
         heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
+        rec_pen = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
         used: set[int] = set()
         strong = 0
         for sc in req_scenes:
@@ -502,7 +520,15 @@ def plan_scientific_deck(
             if best_s is not None and best_a >= 70.0:
                 used.add(best_s["p"])
                 strong += 1
-        score = d.get("deck_cool_score", 0.0) * 0.60 + strong * 7.5 + std_bonus + nsfc_bonus - tint_pen - heavy_pic_pen
+        score = (
+            min(float(d.get("deck_cool_score", 0.0)), 118.0) * 0.45
+            + min(strong, 5) * 3.5
+            + std_bonus
+            + nsfc_bonus
+            - tint_pen
+            - heavy_pic_pen
+            - rec_pen
+        )
         candidates.append((round(score, 1), strong, d))
 
     if not candidates:
@@ -510,7 +536,12 @@ def plan_scientific_deck(
     if not candidates:
         raise ValueError("Scientific template bank is empty; run distillation or provide templates.")
     candidates.sort(key=lambda z: (-z[0], -z[1]))
-    _, _, anchor = candidates[0]
+    if anchor_query:
+        _, _, anchor = candidates[0]
+    else:
+        anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=15.0, max_pool=10)
+    if (not palette or palette == "auto") and anchor.get("color_family"):
+        target_fam = str(anchor["color_family"])
 
     def _sci_stem(nm: str) -> str:
         s = re.sub(r"【[^】]*】", "", nm or "")
@@ -562,11 +593,18 @@ def plan_scientific_deck(
                     if da >= max(76.0, best_a + 8.0):
                         if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                             continue
-                        cands.append((da + reuse_b + same_sz_b, da, dd, ds))
+                        d_rec_pen = donor_recency_penalty(dd["name"], int(ds["p"]), usage)
+                        cands.append((da + reuse_b + same_sz_b - d_rec_pen, da, dd, ds))
             if cands:
                 cands.sort(key=lambda z: -z[0])
-                _, da_raw, dd_win, ds_win = cands[0]
-                chosen_donor = (da_raw, dd_win, ds_win)
+                chosen_donor = select_diverse_donor(
+                    cands,
+                    topic=topic,
+                    scene_salt=f"{idx}:{sc}",
+                    variant=variant,
+                    score_window=9.5,
+                    max_pool=5,
+                )
 
         if chosen_donor is not None:
             da_raw, dd_win, ds_win = chosen_donor
@@ -631,6 +669,14 @@ def plan_scientific_deck(
                     "tables": fb.get("tables", 0),
                 })
 
+    if record_usage:
+        donor_used_pairs = [
+            (str(ps["deck_name"]), int(ps["orig_p"]))
+            for ps in plan_slides
+            if ps.get("source_role") == "donor"
+        ]
+        record_plan_usage(anchor["name"], donor_used_pairs, cache_dir=cache_dir)
+
     return {
         "mode": "scientific",
         "topic": topic,
@@ -647,6 +693,73 @@ def plan_scientific_deck(
             "cover_editable": anchor["cover_editable"],
         },
         "slides": plan_slides,
+    }
+
+
+def recommend_scientific_catalog(
+    topic: str,
+    *,
+    palette: str = "auto",
+    top_k: int = 8,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Return diverse, non-repeating candidate academic anchor decks across matching disciplines."""
+    bank = build_or_load_scientific_bank(cache_dir)
+    usage = load_recent_usage(cache_dir)
+    primary_fam = infer_scientific_palette(topic, style_hint=palette)
+    fams_to_show = [primary_fam]
+    if palette == "auto":
+        for alt in ("academic_purple", "teal_lab", "nsfc_navy", "warm_academic", "crimson_award", "slate_minimal"):
+            if alt not in fams_to_show:
+                fams_to_show.append(alt)
+            if len(fams_to_show) >= 3:
+                break
+
+    rows = []
+    for d in bank.get("decks", []):
+        if d.get("color_family") not in fams_to_show:
+            continue
+        if d.get("color_family") == "nsfc_navy" and any(k in d.get("name", "") for k in ("粉", "pink")):
+            continue
+        rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
+        total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
+        avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
+        heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
+        fam_b = 12.0 if d.get("color_family") == primary_fam else 0.0
+        std_b = 8.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 95) / 10.0
+        sc = round(float(d.get("deck_cool_score", 0.0)) * 0.72 + fam_b + std_b + jitter - heavy_pic_pen - rec_pen, 1)
+        rows.append((sc, rec_pen > 0, d))
+
+    rows.sort(key=lambda x: -x[0])
+    seen_stems: set[str] = set()
+    picked: list[dict[str, Any]] = []
+    for sc, was_recent, d in rows:
+        st = normalize_deck_stem(d.get("name", ""))
+        if st in seen_stems:
+            continue
+        seen_stems.add(st)
+        sc_set = sorted({s.get("scene", "") for s in (d.get("slides") or []) if s.get("scene")})
+        picked.append({
+            "variant": len(picked),
+            "anchor_query": d["name"],
+            "color_family": d["color_family"],
+            "score": sc,
+            "recently_used": was_recent,
+            "slides_total": len(d.get("slides") or []),
+            "charts": d.get("total_charts", 0),
+            "tables": d.get("total_tables", 0),
+            "scenes_available": sc_set,
+        })
+        if len(picked) >= top_k:
+            break
+
+    return {
+        "mode": "scientific",
+        "topic": topic,
+        "recommended_style": primary_fam,
+        "available_scenes": list(SCENE_LABELS_ZH.keys()),
+        "candidates": picked,
     }
 
 

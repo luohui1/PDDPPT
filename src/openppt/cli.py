@@ -32,6 +32,8 @@ from .scene_bank import (
     materialize_scientific_plan,
     plan_flagship_deck,
     plan_scientific_deck,
+    recommend_flagship_catalog,
+    recommend_scientific_catalog,
 )
 from .scene_bank.scientific_bank import infer_scientific_palette
 from .visuals import compile_visual_constraints, extract_paper_figures, fetch_external_images, verify_visual_assets
@@ -108,16 +110,17 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             style=args.style,
             scenes=scenes,
             anchor_query=args.anchor_query,
+            variant=getattr(args, "variant", None),
             cache_dir=cache_dir,
         )
         recipe = materialize_flagship_plan(plan, cache_dir=cache_dir)
     else:
-        pal = infer_scientific_palette(args.topic) if args.style == "auto" else args.style
         plan = plan_scientific_deck(
             args.topic,
-            palette=pal,
+            palette=args.style,
             scenes=scenes,
             anchor_query=args.anchor_query,
+            variant=getattr(args, "variant", None),
             cache_dir=cache_dir,
         )
         recipe = materialize_scientific_plan(plan, cache_dir=cache_dir)
@@ -365,6 +368,26 @@ def _cmd_fetch_images(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_catalog(args: argparse.Namespace) -> int:
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+    if args.mode == "flagship_3d":
+        res = recommend_flagship_catalog(
+            args.topic,
+            style=args.style,
+            top_k=args.top_k,
+            cache_dir=cache_dir,
+        )
+    else:
+        res = recommend_scientific_catalog(
+            args.topic,
+            palette=args.style,
+            top_k=args.top_k,
+            cache_dir=cache_dir,
+        )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="openppt", description="OpenPPT dual-flagship native PPTX engine")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -387,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument("--scenes", default=None, help="Comma-separated scene list")
     p_assemble.add_argument("--chapters", default=None, help="Comma-separated top nav chapter labels")
     p_assemble.add_argument("--anchor-query", default=None, help="Optional substring to prefer an anchor deck")
+    p_assemble.add_argument("--variant", type=int, default=None, help="Optional diversity variant index (0..9) across top-tier candidate decks")
     p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_assemble.add_argument("-o", "--output", required=True, help="Output assembled .pptx path")
     p_assemble.add_argument("--contract", required=True, help="Output slot_contract.json path")
@@ -462,6 +486,14 @@ def main(argv: list[str] | None = None) -> int:
     p_fimg.add_argument("--limit", type=int, default=4, help="Max images to download")
     p_fimg.add_argument("--dark-stage", action="store_true", help="Vignette-adapt white-bordered images for flagship_3d dark stage")
     p_fimg.set_defaults(func=_cmd_fetch_images)
+
+    p_cat = sub.add_parser("catalog", help="Browse diverse non-repeating candidate anchor templates and all 18 scenes for creative AI selection")
+    p_cat.add_argument("--topic", required=True, help="Presentation topic")
+    p_cat.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
+    p_cat.add_argument("--style", "--palette", dest="style", default="auto", help="Style/palette filter or auto")
+    p_cat.add_argument("--top-k", type=int, default=8, help="Number of diverse candidate templates to return")
+    p_cat.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
+    p_cat.set_defaults(func=_cmd_catalog)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())
