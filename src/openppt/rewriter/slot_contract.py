@@ -659,13 +659,30 @@ def extract_slot_contract(
                 px_w, px_h, alpha_frac, opaque_frac, hard_of_vis, grad_vis = _inspect_media(media_part)
                 aspect_max = max(w, h) / max(1.0, min(w, h))
 
+                is_full_width_stage_banner = (
+                    not has_svg
+                    and not is_tiled
+                    and w >= 0.90 * sw
+                    and 0.40 * sh <= h <= 0.84 * sh
+                    and alpha_frac < 0.08
+                )
+                is_top_header_strip = (
+                    not has_svg
+                    and box[1] <= 8.0
+                    and h <= 64.0
+                    and aspect_max >= 3.6
+                    and box[0] >= sw * 0.58
+                )
                 is_primary_base_backdrop = (
                     not has_base_backdrop
-                    and canvas_area >= 0.84 * slide_area
-                    and alpha_frac < 0.10
+                    and (
+                        (canvas_area >= 0.84 * slide_area and alpha_frac < 0.10)
+                        or is_full_width_stage_banner
+                    )
                 )
                 is_stacked_donor_scene_overlay = (
                     has_base_backdrop
+                    and not is_full_width_stage_banner
                     and not has_svg
                     and not is_tiled
                     and canvas_area >= 0.58 * slide_area
@@ -706,10 +723,10 @@ def extract_slot_contract(
                     shape_name.lower().startswith(("openppt_", "useremblem", "hud_", "pedestal_", "chart_"))
                     or any(tok in media_part.lower() for tok in ("openppt_", "user_emblem_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
                 )
-                if is_primary_base_backdrop:
+                if is_primary_base_backdrop or is_full_width_stage_banner:
                     p_role = "backdrop_photo"
                     has_base_backdrop = True
-                elif is_engine_owned_asset:
+                elif is_engine_owned_asset or is_top_header_strip:
                     p_role = "lighting_overlay"
                 elif is_stacked_donor_scene_overlay:
                     p_role = "donor_backdrop_overlay"
@@ -1337,7 +1354,8 @@ def build_spec_template(
             p_role_item = p.get("role")
             p_idx = int(p["pic_idx"])
             if p_role_item == "donor_backdrop_overlay":
-                default_hide_pics.append(p_idx)
+                if mode != "scientific":
+                    default_hide_pics.append(p_idx)
                 continue
             if p_role_item != "content_photo":
                 continue

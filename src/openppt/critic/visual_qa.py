@@ -96,17 +96,20 @@ def analyze_rendered_slides(
                     "action": f"请检查 slide_{idx:03d}.png 是否删空了底部卡片/图片，必要时运行 openppt swap-slide --slide {idx}",
                 })
 
-    if len(lums) >= 4:
-        deck_med = float(np.median([v for _, v in lums]))
+    # Compare inner content slides (2..N-1) against inner median so intentional dark-cover/light-body NSFC decks never false-alarm
+    inner_lums = [(s_no, lum_v) for s_no, lum_v in lums if s_no not in (1, len(pngs))]
+    check_lums = inner_lums if len(inner_lums) >= 3 else lums
+    if len(check_lums) >= 3:
+        deck_med = float(np.median([v for _, v in check_lums]))
         if deck_med <= 0.30 or deck_med >= 0.70:
-            for s_no, s_lum in lums:
+            for s_no, s_lum in check_lums:
                 if abs(s_lum - deck_med) >= 0.44:
                     kind = "深色整套中混入异常白底页" if (deck_med <= 0.30 and s_lum >= 0.65) else "浅色整套中混入异常深黑页"
                     warnings.append({
                         "slide": s_no,
                         "scene": scene_by_no.get(s_no, ""),
                         "type": "rendered_polarity_outlier",
-                        "detail": f"第 {s_no} 页背景明度 ({s_lum:.2f}) 与整套基准 ({deck_med:.2f}) 严重冲突：{kind}",
+                        "detail": f"第 {s_no} 页背景明度 ({s_lum:.2f}) 与内容页基准 ({deck_med:.2f}) 严重冲突：{kind}",
                         "action": f"运行 openppt swap-slide --slide {s_no} 替换为同明暗极性的母版页",
                     })
 
