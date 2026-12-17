@@ -118,6 +118,10 @@ Choose and tailor `--scenes` to match the user's confirmed page count and narrat
 ## Standard Closed-Loop Workflow
 
 ```bash
+# 00. Mandatory CLI Version Self-Check: ensure installed openppt Python package >= 0.4.0 (v13 vault + 10pt quality_scorer)!
+# (Updating SKILL.md alone does NOT update Python site-packages; if 'openppt score' is missing, upgrade the package first:)
+openppt score --help >/dev/null 2>&1 || pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
+
 # 0. Confirm target page count & slide-by-slide outline with user (+ school/emblem if academic); extract paper figs if needed
 openppt fetch-emblem "清华大学" -o work/emblem.png
 openppt paper-figs 2501.12948 -o work/paper_figs

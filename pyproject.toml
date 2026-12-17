@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openppt"
-version = "0.1.0"
+version = "0.4.0"
 description = "Corpus-distilled dual-flagship native editable PPTX generation engine"
 readme = "README.md"
 license = { text = "MIT (Engine Code) / Non-Commercial Academic & Study Only (Templates)" }

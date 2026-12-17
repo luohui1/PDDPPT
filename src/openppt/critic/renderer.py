@@ -1,6 +1,7 @@
 """Ground-truth slide rendering via Microsoft PowerPoint COM (Windows) or LibreOffice + PyMuPDF."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -9,7 +10,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-from typing import Sequence
+import time
+from typing import Iterator, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -137,6 +139,40 @@ def _finalize_render_result(
     }
 
 
+@contextmanager
+def _windows_powerpoint_com_lock(timeout_sec: float = 180.0) -> Iterator[None]:
+    """Serialize PowerPoint COM export across parallel processes on Windows so RPC calls never collide."""
+    if os.name != "nt":
+        yield
+        return
+    import msvcrt
+
+    lock_path = Path(tempfile.gettempdir()) / "openppt_powerpoint_com.lock"
+    fh = open(lock_path, "a+b")
+    acquired = False
+    deadline = time.monotonic() + timeout_sec
+    try:
+        while True:
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.4)
+        yield
+    finally:
+        if acquired:
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        fh.close()
+
+
 def render_pptx_to_pngs(
     pptx_path: Path,
     out_dir: Path,
@@ -176,21 +212,22 @@ def render_pptx_to_pngs(
             job_file.write_text(json.dumps([job], ensure_ascii=True), encoding="utf-8")
 
             try:
-                proc = subprocess.run(
-                    [
-                        ps_exe,
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        str(_PS_SCRIPT),
-                        "-JobsJsonPath",
-                        str(job_file),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
+                with _windows_powerpoint_com_lock():
+                    proc = subprocess.run(
+                        [
+                            ps_exe,
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(_PS_SCRIPT),
+                            "-JobsJsonPath",
+                            str(job_file),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=150,
+                    )
                 if proc.returncode == 0 and proc.stdout.strip():
                     raw = proc.stdout.strip()
                     idx_br = raw.find("{")

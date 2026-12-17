@@ -133,7 +133,7 @@ flowchart LR
 包含云端母版拉取（`vault`）、论文 PDF 提取（`PyMuPDF`）与 `u2net` 神经网络前景抠图（`rembg` + `onnxruntime`）全套能力：
 
 ```bash
-pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
+pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
 ```
 
 ### 方式二：克隆源码开发安装

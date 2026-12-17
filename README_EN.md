@@ -121,7 +121,7 @@ flowchart LR
 Installs the core engine together with cloud vault downloaders (`vault`), 300-DPI PDF extraction (`PyMuPDF`), and `u2net` neural foreground cutout (`rembg` + `onnxruntime`):
 
 ```bash
-pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
+pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
 ```
 
 ### Option 2: Editable Source Clone

@@ -297,6 +297,7 @@ class MSCoolVault:
         else:
             self.hf_repo_id = repo_id
             self.ms_repo_id = ms_repo_id
+        self._explicit_token = token is not None or ms_token is not None
         self._hf_token = token if token is not None else get_secret("HF_TOKEN")
         self._ms_token = ms_token if ms_token is not None else get_secret("MODELSCOPE_API_TOKEN")
         # Kept None when no explicit/env token is set; never shared blindly across HF and ModelScope.
@@ -313,10 +314,12 @@ class MSCoolVault:
         return bases
 
     def _headers_for_url(self, url: str) -> list[dict[str, str]]:
-        """Isolate credentials per host: never send ModelScope token to HF or HF token to ModelScope."""
-        if _is_modelscope_url(url):
-            return [{"Authorization": f"Bearer {self._ms_token}"}, {}] if self._ms_token else [{}]
-        return [{"Authorization": f"Bearer {self._hf_token}"}, {}] if self._hf_token else [{}]
+        """Isolate credentials per host; try anonymous first on public v13 vaults unless explicit token passed."""
+        tok = self._ms_token if _is_modelscope_url(url) else self._hf_token
+        if not tok:
+            return [{}]
+        auth_hdr = {"Authorization": f"Bearer {tok}"}
+        return [auth_hdr, {}] if self._explicit_token else [{}, auth_hdr]
 
     def _candidate_urls(self, rel_path: str) -> list[str]:
         clean = rel_path.replace("\\", "/").lstrip("/")
