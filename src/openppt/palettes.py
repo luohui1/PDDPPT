@@ -1,11 +1,11 @@
-"""Perceptual OKLCH design system, WCAG 2.1 contrast guards, and 12 curated palettes."""
+"""Perceptual OKLCH design system, WCAG 2.1 contrast guards, and curated multi-world palettes."""
 from __future__ import annotations
 
 import colorsys
 from dataclasses import dataclass
 import math
 import re
-from typing import Literal
+from typing import Literal, Sequence
 
 from lxml import etree as ET
 
@@ -28,8 +28,8 @@ def clamp_hex(hex_val: str, fallback: str = "0F3D7A") -> str:
     return h if re.fullmatch(r"[0-9A-F]{6}", h) else fallback
 
 
-def hex_to_oklch(hex_val: str) -> tuple[float, float, float]:
-    """Convert 6-char hex sRGB into Björn Ottosson OKLCH (L in [0..1], C >= 0, H in [0..360))."""
+def _hex_to_oklab(hex_val: str) -> tuple[float, float, float]:
+    """Convert 6-char hex sRGB into Björn Ottosson OKLab (L in [0..1], a, b)."""
     h = clamp_hex(hex_val)
     r = _srgb_to_linear(int(h[0:2], 16) / 255.0)
     g = _srgb_to_linear(int(h[2:4], 16) / 255.0)
@@ -42,10 +42,22 @@ def hex_to_oklch(hex_val: str) -> tuple[float, float, float]:
     L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
     a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
     b_val = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    return (max(0.0, min(1.0, L)), a, b_val)
 
+
+def hex_to_oklch(hex_val: str) -> tuple[float, float, float]:
+    """Convert 6-char hex sRGB into Björn Ottosson OKLCH (L in [0..1], C >= 0, H in [0..360))."""
+    L, a, b_val = _hex_to_oklab(hex_val)
     C = math.hypot(a, b_val)
     H = (math.degrees(math.atan2(b_val, a)) + 360.0) % 360.0
-    return (max(0.0, min(1.0, L)), C, H)
+    return (L, C, H)
+
+
+def oklab_distance(hex_a: str, hex_b: str) -> float:
+    """Compute perceptual Euclidean distance in Björn Ottosson OKLab color space."""
+    la, aa, ba = _hex_to_oklab(hex_a)
+    lb, ab, bb = _hex_to_oklab(hex_b)
+    return math.sqrt((la - lb) ** 2 + (aa - ab) ** 2 + (ba - bb) ** 2)
 
 
 def _oklch_to_linear_rgb(L: float, C: float, H_deg: float) -> tuple[float, float, float]:
@@ -123,6 +135,172 @@ def wcag_contrast(hex_a: str, hex_b: str) -> float:
 
 def best_text_on(backdrop_hex: str, light_hex: str = "FFFFFF", dark_hex: str = "0F172A") -> str:
     return light_hex if wcag_contrast(light_hex, backdrop_hex) >= wcag_contrast(dark_hex, backdrop_hex) else dark_hex
+
+
+_LIGHT_BG_DISTINCT_POOL: tuple[str, ...] = (
+    "1D4ED8",
+    "D97706",
+    "059669",
+    "DC2626",
+    "7C3AED",
+    "0284C7",
+    "DB2777",
+    "1E293B",
+    "65A30D",
+    "EA580C",
+    "0F766E",
+    "4F46E5",
+)
+
+_DARK_BG_DISTINCT_POOL: tuple[str, ...] = (
+    "38BDF8",
+    "F59E0B",
+    "34D399",
+    "FB7185",
+    "A78BFA",
+    "22D3EE",
+    "FBBF24",
+    "F472B6",
+    "60A5FA",
+    "2DD4BF",
+    "FB923C",
+    "CBD5E1",
+)
+
+
+def _tune_series_contrast(hex_val: str, bg_hex: str, min_ratio: float = 2.45) -> str:
+    """Adjust OKLCH lightness minimally so a series color clears ``min_ratio`` against ``bg_hex``."""
+    c = clamp_hex(hex_val)
+    if wcag_contrast(c, bg_hex) >= min_ratio:
+        return c
+    l_orig, chroma, hue = hex_to_oklch(c)
+    is_dark_bg = hex_to_oklch(bg_hex)[0] < 0.50
+    best = c
+    best_ratio = wcag_contrast(c, bg_hex)
+    steps = (
+        [l_orig + d * 0.04 for d in range(1, 20)]
+        if is_dark_bg
+        else [l_orig - d * 0.04 for d in range(1, 20)]
+    )
+    for l_cand in steps:
+        l_clamped = max(0.18, min(0.92, l_cand))
+        hx = oklch_to_hex(l_clamped, max(0.05, chroma), hue)
+        ratio = wcag_contrast(hx, bg_hex)
+        if ratio > best_ratio:
+            best = hx
+            best_ratio = ratio
+        if ratio >= min_ratio:
+            return hx
+    return best
+
+
+def ensure_distinct_chart_series(
+    colors: Sequence[str],
+    bg_hex: str,
+    count: int = 6,
+) -> tuple[str, ...]:
+    """Return ``count`` series hexes with WCAG contrast >= 2.4 against ``bg_hex`` and OKLab distance >= 0.12."""
+    if count <= 0:
+        return ()
+    bg = clamp_hex(bg_hex, "FFFFFF")
+    is_dark_bg = hex_to_oklch(bg)[0] < 0.50
+    min_dist = 0.12
+    min_ratio = 2.4
+
+    raw_pool = [clamp_hex(c) for c in colors if str(c).strip().lstrip("#")]
+    fallback_pool = list(_DARK_BG_DISTINCT_POOL if is_dark_bg else _LIGHT_BG_DISTINCT_POOL)
+
+    selected: list[str] = []
+    for raw_c in raw_pool + fallback_pool:
+        cand = _tune_series_contrast(raw_c, bg, min_ratio=2.45)
+        if wcag_contrast(cand, bg) < min_ratio:
+            continue
+        if all(oklab_distance(cand, prev) >= min_dist for prev in selected):
+            selected.append(cand)
+            if len(selected) >= count:
+                return tuple(selected[:count])
+
+    # Synthesize extra maximally separated OKLCH candidates if count exceeds curated pools
+    while len(selected) < count:
+        best_cand: str | None = None
+        best_min_d = -1.0
+        target_l = 0.76 if is_dark_bg else 0.48
+        for h_deg in range(0, 360, 15):
+            for l_off in (0.0, 0.10, -0.10, 0.18, -0.18):
+                cand = oklch_to_hex(max(0.24, min(0.88, target_l + l_off)), 0.14, float(h_deg))
+                if wcag_contrast(cand, bg) < min_ratio:
+                    continue
+                md = min((oklab_distance(cand, prev) for prev in selected), default=1.0)
+                if md > best_min_d:
+                    best_min_d = md
+                    best_cand = cand
+        if best_cand is None:
+            break
+        selected.append(best_cand)
+    return tuple(selected[:count])
+
+
+def harmonious_text_color_on(
+    fill_hex: str,
+    palette: Palette | None = None,
+    *,
+    min_ratio: float = 4.5,
+) -> str:
+    """Choose crisp ink on ``fill_hex`` avoiding red-green or neon-on-pastel chromatic clashes."""
+    bg = clamp_hex(fill_hex)
+    l_bg, a_bg, b_bg = _hex_to_oklab(bg)
+    c_bg = math.hypot(a_bg, b_bg)
+    h_bg = (math.degrees(math.atan2(b_bg, a_bg)) + 360.0) % 360.0
+
+    slate_ink = "0F172A"
+    white_ink = "FFFFFF"
+    c_slate = wcag_contrast(slate_ink, bg)
+    c_white = wcag_contrast(white_ink, bg)
+    best_neutral = slate_ink if c_slate >= c_white else white_ink
+
+    if palette is None:
+        return best_neutral
+
+    # On noticeably tinted or saturated fills (e.g. mint pastel, coral, cyan), select crisp neutral ink
+    # directly to prevent red-on-mint or neon-on-pastel vibrancy fatigue.
+    if c_bg >= 0.045:
+        return best_neutral
+
+    candidates: list[str] = [palette.text_main, palette.dark, palette.light, slate_ink, white_ink]
+    best_pick = best_neutral
+    best_score = -1e9
+    for raw_fg in candidates:
+        fg = clamp_hex(raw_fg)
+        ratio = wcag_contrast(fg, bg)
+        if ratio < min_ratio:
+            continue
+        l_fg, a_fg, b_fg = _hex_to_oklab(fg)
+        c_fg = math.hypot(a_fg, b_fg)
+        h_fg = (math.degrees(math.atan2(b_fg, a_fg)) + 360.0) % 360.0
+
+        # Vibrancy / opponent-hue fatigue penalty
+        fatigue = 0.0
+        if c_bg >= 0.025 and c_fg >= 0.045:
+            dh = abs(((h_fg - h_bg + 180.0) % 360.0) - 180.0)
+            if dh >= 75.0:
+                fatigue += (c_bg * c_fg * 240.0) * (dh / 180.0)
+            if a_bg * a_fg < 0 and abs(a_bg - a_fg) >= 0.06:
+                fatigue += 8.0
+            if l_bg >= 0.65 and c_fg >= 0.075:
+                fatigue += 10.0
+        elif c_fg >= 0.075 and l_bg >= 0.72:
+            fatigue += 6.0
+
+        if fatigue > 0.8:
+            continue
+        score = ratio - (c_fg * 22.0) - fatigue
+        if fg in (slate_ink, white_ink):
+            score += 0.35
+        if score > best_score:
+            best_score = score
+            best_pick = fg
+
+    return best_pick
 
 
 def apply_color_transforms(base_hex: str, transforms: list[ET._Element]) -> tuple[str, float]:
@@ -207,7 +385,7 @@ class Palette:
 
 
 PALETTES: dict[str, Palette] = {
-    # --- 6 Scientific / Academic Palettes ---
+    # --- 6 Canonical Scientific / Academic Palettes ---
     "nsfc_navy": Palette(
         name="nsfc_navy",
         mode="scientific",
@@ -222,8 +400,89 @@ PALETTES: dict[str, Palette] = {
         card_border="CBD5E1",
         text_main="0F172A",
         text_muted="475569",
-        chart_series=("0F3D7A", "0284C7", "D97706", "0D9488", "64748B"),
+        chart_series=("0F3D7A", "0284C7", "D97706", "0D9488", "7C3AED", "DC2626"),
     ),
+    "crimson_award": Palette(
+        name="crimson_award",
+        mode="scientific",
+        primary="881337",
+        accent="BE123C",
+        highlight="B45309",
+        dark="1F1218",
+        light="FFFFFF",
+        stage_bg="FBF8F9",
+        stage_bg_alt="F6ECF0",
+        card_bg="FFFFFF",
+        card_border="E2CBD2",
+        text_main="1F1218",
+        text_muted="5C434B",
+        chart_series=("881337", "D97706", "0284C7", "059669", "7C3AED", "475569"),
+    ),
+    "teal_lab": Palette(
+        name="teal_lab",
+        mode="scientific",
+        primary="0F5132",
+        accent="0D9488",
+        highlight="CA8A04",
+        dark="0C241C",
+        light="FFFFFF",
+        stage_bg="F6FBF9",
+        stage_bg_alt="E9F5F0",
+        card_bg="FFFFFF",
+        card_border="C3DFD4",
+        text_main="0C241C",
+        text_muted="3A5B50",
+        chart_series=("0F5132", "0284C7", "D97706", "7C3AED", "DC2626", "1E293B"),
+    ),
+    "academic_purple": Palette(
+        name="academic_purple",
+        mode="scientific",
+        primary="3B2378",
+        accent="6D28D9",
+        highlight="0284C7",
+        dark="171130",
+        light="FFFFFF",
+        stage_bg="F9F8FE",
+        stage_bg_alt="EFEFFB",
+        card_bg="FFFFFF",
+        card_border="D4CEF0",
+        text_main="171130",
+        text_muted="4E4670",
+        chart_series=("4338CA", "0284C7", "D97706", "059669", "DB2777", "475569"),
+    ),
+    "warm_academic": Palette(
+        name="warm_academic",
+        mode="scientific",
+        primary="9A3412",
+        accent="D97706",
+        highlight="0F766E",
+        dark="23140B",
+        light="FFFFFF",
+        stage_bg="FCF9F5",
+        stage_bg_alt="F7EFE4",
+        card_bg="FFFFFF",
+        card_border="E6D3BF",
+        text_main="23140B",
+        text_muted="664B38",
+        chart_series=("9A3412", "D97706", "0F766E", "1D4ED8", "BE185D", "334155"),
+    ),
+    "slate_minimal": Palette(
+        name="slate_minimal",
+        mode="scientific",
+        primary="1E293B",
+        accent="475569",
+        highlight="B45309",
+        dark="0F172A",
+        light="FFFFFF",
+        stage_bg="F8FAFC",
+        stage_bg_alt="EDF2F7",
+        card_bg="FFFFFF",
+        card_border="CBD5E1",
+        text_main="0F172A",
+        text_muted="475569",
+        chart_series=("1E293B", "0284C7", "D97706", "059669", "DC2626", "7C3AED"),
+    ),
+    # --- Backward-Compatible Scientific Palette Entries ---
     "academic_emerald": Palette(
         name="academic_emerald",
         mode="scientific",
@@ -238,7 +497,7 @@ PALETTES: dict[str, Palette] = {
         card_border="C6DDD1",
         text_main="0F2419",
         text_muted="3F5A4B",
-        chart_series=("14532D", "0D9488", "CA8A04", "0284C7", "64748B"),
+        chart_series=("14532D", "0284C7", "D97706", "7C3AED", "DC2626", "1E293B"),
     ),
     "talent_crimson": Palette(
         name="talent_crimson",
@@ -254,7 +513,7 @@ PALETTES: dict[str, Palette] = {
         card_border="E2CBD2",
         text_main="1F1218",
         text_muted="5C434B",
-        chart_series=("881337", "BE123C", "B45309", "0F3D7A", "64748B"),
+        chart_series=("881337", "D97706", "0284C7", "059669", "7C3AED", "475569"),
     ),
     "nature_slate": Palette(
         name="nature_slate",
@@ -270,7 +529,7 @@ PALETTES: dict[str, Palette] = {
         card_border="CBD5E1",
         text_main="0F172A",
         text_muted="475569",
-        chart_series=("1E293B", "2563EB", "0891B2", "D97706", "64748B"),
+        chart_series=("1E293B", "2563EB", "D97706", "059669", "DC2626", "7C3AED"),
     ),
     "biomed_teal": Palette(
         name="biomed_teal",
@@ -286,7 +545,7 @@ PALETTES: dict[str, Palette] = {
         card_border="C3DCE3",
         text_main="0C232B",
         text_muted="3E5C66",
-        chart_series=("0F4C5C", "0EA5E9", "E11D48", "10B981", "64748B"),
+        chart_series=("0F4C5C", "0284C7", "E11D48", "059669", "D97706", "7C3AED"),
     ),
     "quantum_indigo": Palette(
         name="quantum_indigo",
@@ -302,9 +561,9 @@ PALETTES: dict[str, Palette] = {
         card_border="D2D5F0",
         text_main="141333",
         text_muted="4B4E73",
-        chart_series=("312E81", "4F46E5", "0284C7", "D97706", "64748B"),
+        chart_series=("312E81", "0284C7", "D97706", "059669", "DB2777", "475569"),
     ),
-    # --- 6 Flagship 3D / Commercial Roadshow Palettes ---
+    # --- 9 Flagship 3D / Commercial / SaaS / Consumer Palettes ---
     "neon_blue": Palette(
         name="neon_blue",
         mode="flagship_3d",
@@ -319,7 +578,7 @@ PALETTES: dict[str, Palette] = {
         card_border="1E4C8A",
         text_main="F1F5F9",
         text_muted="94A3B8",
-        chart_series=("00D4FF", "34D399", "F59E0B", "A78BFA", "38BDF8"),
+        chart_series=("00D4FF", "F59E0B", "34D399", "FB7185", "A78BFA", "CBD5E1"),
     ),
     "emerald_cyber": Palette(
         name="emerald_cyber",
@@ -335,7 +594,7 @@ PALETTES: dict[str, Palette] = {
         card_border="1F6B54",
         text_main="ECFDF5",
         text_muted="9EC7B9",
-        chart_series=("34D399", "10B981", "FBBF24", "38BDF8", "94A3B8"),
+        chart_series=("34D399", "FBBF24", "38BDF8", "FB7185", "A78BFA", "CBD5E1"),
     ),
     "black_gold": Palette(
         name="black_gold",
@@ -351,7 +610,7 @@ PALETTES: dict[str, Palette] = {
         card_border="6B4E16",
         text_main="F8FAFC",
         text_muted="CBD5E1",
-        chart_series=("F59E0B", "FBBF24", "38BDF8", "34D399", "94A3B8"),
+        chart_series=("F59E0B", "38BDF8", "34D399", "FB7185", "A78BFA", "E2E8F0"),
     ),
     "cyan_biotech": Palette(
         name="cyan_biotech",
@@ -367,7 +626,7 @@ PALETTES: dict[str, Palette] = {
         card_border="18627A",
         text_main="ECFEFF",
         text_muted="A5CBD6",
-        chart_series=("22D3EE", "34D399", "38BDF8", "FBBF24", "94A3B8"),
+        chart_series=("22D3EE", "34D399", "FBBF24", "FB7185", "A78BFA", "CBD5E1"),
     ),
     "violet_cyber": Palette(
         name="violet_cyber",
@@ -383,7 +642,7 @@ PALETTES: dict[str, Palette] = {
         card_border="5B34B0",
         text_main="F5F3FF",
         text_muted="B9B2D8",
-        chart_series=("A78BFA", "22D3EE", "F472B6", "FBBF24", "94A3B8"),
+        chart_series=("A78BFA", "22D3EE", "F472B6", "FBBF24", "34D399", "CBD5E1"),
     ),
     "cobalt_executive": Palette(
         name="cobalt_executive",
@@ -399,19 +658,100 @@ PALETTES: dict[str, Palette] = {
         card_border="C7D8F2",
         text_main="0F172A",
         text_muted="475569",
-        chart_series=("1D4ED8", "0EA5E9", "F59E0B", "10B981", "64748B"),
+        chart_series=("1D4ED8", "0284C7", "D97706", "059669", "DC2626", "7C3AED"),
     ),
+    "cobalt_light": Palette(
+        name="cobalt_light",
+        mode="flagship_3d",
+        primary="1D4ED8",
+        accent="0284C7",
+        highlight="D97706",
+        dark="0F172A",
+        light="FFFFFF",
+        stage_bg="FFFFFF",
+        stage_bg_alt="F1F5F9",
+        card_bg="FFFFFF",
+        card_border="CBD5E1",
+        text_main="0F172A",
+        text_muted="475569",
+        chart_series=("1D4ED8", "0284C7", "D97706", "059669", "DC2626", "7C3AED"),
+    ),
+    "emerald_fresh": Palette(
+        name="emerald_fresh",
+        mode="flagship_3d",
+        primary="059669",
+        accent="0D9488",
+        highlight="EA580C",
+        dark="0F241D",
+        light="FFFFFF",
+        stage_bg="F7FAF8",
+        stage_bg_alt="EDF7F1",
+        card_bg="FFFFFF",
+        card_border="C6E3D3",
+        text_main="0F241D",
+        text_muted="3A5B50",
+        chart_series=("059669", "0284C7", "EA580C", "7C3AED", "DB2777", "0F241D"),
+    ),
+    "warm_consumer": Palette(
+        name="warm_consumer",
+        mode="flagship_3d",
+        primary="D95D39",
+        accent="2A7B76",
+        highlight="D97706",
+        dark="1C1917",
+        light="FFFFFF",
+        stage_bg="FAF7F2",
+        stage_bg_alt="F3ECE1",
+        card_bg="FFFFFF",
+        card_border="E6D8C7",
+        text_main="1C1917",
+        text_muted="57534E",
+        chart_series=("D95D39", "2A7B76", "1D4ED8", "65A30D", "9333EA", "1C1917"),
+    ),
+}
+
+
+_PALETTE_ALIASES: dict[str, str] = {
+    "talent_crimson": "crimson_award",
+    "academic_emerald": "teal_lab",
+    "biomed_teal": "teal_lab",
+    "quantum_indigo": "academic_purple",
+    "science_plum": "academic_purple",
+    "nature_slate": "slate_minimal",
+    "quantum_cyan": "cyan_biotech",
+    "obsidian_gold": "black_gold",
+    "void_purple": "violet_cyber",
+    "cyber_violet": "violet_cyber",
 }
 
 
 def get_palette(name: str | None = None, mode: StyleMode = "scientific") -> Palette:
     if name:
-        key = name.strip().lower().replace("-", "_")
-        if key in PALETTES:
-            return PALETTES[key]
-        if re.fullmatch(r"#?[0-9A-Fa-f]{6}", key):
-            return derive_custom_palette(key, mode=mode)
+        key = name.strip().lower().replace("-", "_").replace(" ", "_")
+        if key != "auto":
+            key = _PALETTE_ALIASES.get(key, key)
+            if key in PALETTES:
+                return PALETTES[key]
+            if key == "crimson_red":
+                return (
+                    derive_custom_palette("991B1B", mode="flagship_3d", accent_hex="F59E0B")
+                    if mode == "flagship_3d"
+                    else PALETTES["crimson_award"]
+                )
+            if key == "warm_heritage":
+                return (
+                    derive_custom_palette("78350F", mode="flagship_3d", accent_hex="FBBF24")
+                    if mode == "flagship_3d"
+                    else PALETTES["warm_academic"]
+                )
+            if re.fullmatch(r"#?[0-9A-Fa-f]{6}", key):
+                return derive_custom_palette(key, mode=mode)
     return PALETTES["nsfc_navy"] if mode == "scientific" else PALETTES["neon_blue"]
+
+
+def resolve_palette(name: str | None = None, mode: StyleMode = "scientific") -> Palette:
+    """Resolve any palette name, cool_bank style, alias, or hex seed into a ``Palette``."""
+    return get_palette(name, mode=mode)
 
 
 def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", accent_hex: str | None = None) -> Palette:
@@ -423,6 +763,7 @@ def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", acce
         stage_alt = oklch_to_hex(0.22, min(0.075, c_p * 0.55), h_p)
         card = oklch_to_hex(0.24, min(0.070, c_p * 0.50), h_p)
         border = oklch_to_hex(0.45, min(0.11, c_p * 0.70), h_p)
+        chart_seeds = (acc, pri, oklch_to_hex(0.75, 0.14, (h_p + 145) % 360.0), "F59E0B", "FB7185", "CBD5E1")
         return Palette(
             name=f"custom_3d_{pri.lower()}",
             mode="flagship_3d",
@@ -437,10 +778,11 @@ def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", acce
             card_border=border,
             text_main="F1F5F9",
             text_muted="94A3B8",
-            chart_series=(acc, pri, oklch_to_hex(0.75, 0.14, (h_p + 145) % 360.0), "F59E0B", "94A3B8"),
+            chart_series=ensure_distinct_chart_series(chart_seeds, card, count=6),
         )
     stage = oklch_to_hex(0.985, 0.008, h_p)
     stage_alt = oklch_to_hex(0.955, 0.018, h_p)
+    sci_seeds = (pri, acc, "D97706", "0D9488", "7C3AED", "DC2626")
     return Palette(
         name=f"custom_sci_{pri.lower()}",
         mode="scientific",
@@ -455,7 +797,7 @@ def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", acce
         card_border="CBD5E1",
         text_main="0F172A",
         text_muted="475569",
-        chart_series=(pri, acc, "D97706", "0D9488", "64748B"),
+        chart_series=ensure_distinct_chart_series(sci_seeds, "FFFFFF", count=6),
     )
 
 

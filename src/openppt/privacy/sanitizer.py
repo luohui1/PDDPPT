@@ -717,6 +717,122 @@ def _layer6_slide_pii_scrub(zmap: dict[str, bytes]) -> int:
     return scrubbed_runs
 
 
+_BULKY_OR_LOCAL_STRIPPABLE_FONTS: frozenset[str] = frozenset({
+    "等线", "等线 light", "dengxian", "dengxian light",
+    "微软雅黑", "微软雅黑 light", "microsoft yahei", "microsoft yahei light", "microsoft yahei ui",
+    "宋体", "新宋体", "simsun", "nsimsun", "黑体", "simhei", "华文细黑", "stxihei",
+    "楷体", "kaiti", "仿宋", "fangsong",
+    "calibri", "calibri light", "arial", "times new roman", "consolas", "bahnschrift", "bahnschrift semibold",
+    "georgia", "roboto", "bebas neue",
+    "harmonyos sans sc", "harmonyos sans sc thin", "harmonyos sans sc light",
+    "harmonyos sans sc medium", "harmonyos sans sc semibold", "harmonyos sans sc bold", "harmonyos sans sc black",
+    "鸿蒙黑体", "鸿蒙黑体 medium", "鸿蒙黑体 bold", "鸿蒙黑体 black",
+    "思源黑体 cn", "思源黑体 cn regular", "思源黑体 cn normal", "思源黑体 cn light",
+    "思源黑体 cn medium", "思源黑体 cn bold", "思源黑体 cn heavy",
+    "source han sans cn", "source han sans cn light", "source han sans cn medium",
+    "source han sans cn bold", "source han sans cn heavy",
+    "思源宋体 cn", "思源宋体 cn regular", "思源宋体 cn medium", "思源宋体 cn bold", "思源宋体 cn heavy",
+    "source han serif cn", "source han serif sc heavy", "noto sans sc", "noto serif sc",
+    "alibaba puhuiti", "alibaba puhuiti r", "alibaba puhuiti m",
+    "阿里巴巴普惠体", "阿里巴巴普惠体 r", "阿里巴巴普惠体 m", "阿里巴巴普惠体 b", "阿里巴巴普惠体 l",
+    "opposans", "opposans r", "opposans m", "opposans b", "opposans h",
+    "优设标题黑", "youshebiaotihei", "演示镇魂行楷", "演示夏行楷", "创客贴金刚体", "腾讯体 w7",
+})
+
+
+def _prune_embedded_fonts_in_zmap(zmap: dict[str, bytes]) -> tuple[int, int]:
+    """Strip unreferenced and bulky standard/vault `.fntdata` fonts while retaining rare slide-used artistic fonts."""
+    slide_typefaces: set[str] = set()
+    for part_name, blob in zmap.items():
+        if part_name.startswith("ppt/slides/slide") and part_name.endswith(".xml"):
+            try:
+                s_root = _safe_parse_xml(blob)
+                for el in s_root.iter():
+                    if el.tag.split("}")[-1] in ("latin", "ea", "cs"):
+                        tf = (el.get("typeface") or "").strip()
+                        if tf and not tf.startswith("+"):
+                            slide_typefaces.add(tf.lower())
+            except Exception:
+                continue
+
+    rels_path = "ppt/_rels/presentation.xml.rels"
+    rid_to_target: dict[str, str] = {}
+    if rels_path in zmap:
+        try:
+            for rel in _safe_parse_xml(zmap[rels_path]):
+                if rel.get("TargetMode") != "External" and rel.get("Id"):
+                    rid_to_target[rel.get("Id") or ""] = _resolve_rel("ppt/presentation.xml", rel.get("Target", ""))
+        except Exception:
+            rid_to_target = {}
+
+    kept_rids: set[str] = set()
+    kept_parts: set[str] = set()
+    r_prefix = f"{{{R_NS}}}"
+    if "ppt/presentation.xml" in zmap:
+        pres_root = _safe_parse_xml(zmap["ppt/presentation.xml"])
+        pres_changed = False
+        for ef_lst in list(pres_root.findall(f".//{{{P_NS}}}embeddedFontLst")):
+            for ef in list(ef_lst.findall(f"{{{P_NS}}}font/..")) or list(ef_lst):
+                f_el = ef.find(f"{{{P_NS}}}font")
+                tf_low = ((f_el.get("typeface") or "").strip().lower()) if f_el is not None else ""
+                ef_rids = {
+                    av
+                    for child in ef
+                    for ak, av in child.attrib.items()
+                    if ak.startswith(r_prefix) and av
+                }
+                keep = bool(tf_low) and (tf_low in slide_typefaces) and (tf_low not in _BULKY_OR_LOCAL_STRIPPABLE_FONTS)
+                if keep:
+                    kept_rids |= ef_rids
+                    for rid in ef_rids:
+                        if rid in rid_to_target:
+                            kept_parts.add(rid_to_target[rid])
+                else:
+                    ef_lst.remove(ef)
+                    pres_changed = True
+            if len(ef_lst) == 0 and ef_lst.getparent() is not None:
+                ef_lst.getparent().remove(ef_lst)
+                pres_changed = True
+        if pres_changed:
+            zmap["ppt/presentation.xml"] = _xml_bytes(pres_root)
+
+    if rels_path in zmap:
+        rels_root = _safe_parse_xml(zmap[rels_path])
+        rels_changed = False
+        for rel in list(rels_root):
+            rid = rel.get("Id") or ""
+            rtype = (rel.get("Type") or "").rstrip("/")
+            tgt = "" if rel.get("TargetMode") == "External" else _resolve_rel("ppt/presentation.xml", rel.get("Target", ""))
+            if (rtype.endswith("/font") or tgt.startswith("ppt/fonts/")) and rid not in kept_rids:
+                rels_root.remove(rel)
+                rels_changed = True
+        if rels_changed:
+            zmap[rels_path] = _xml_bytes(rels_root)
+
+    removed_cnt = 0
+    freed_bytes = 0
+    for part_name in list(zmap):
+        if part_name.startswith("ppt/fonts/") and part_name not in kept_parts:
+            freed_bytes += len(zmap.pop(part_name, b""))
+            removed_cnt += 1
+
+    if removed_cnt > 0 and "[Content_Types].xml" in zmap:
+        ct_root = _safe_parse_xml(zmap["[Content_Types].xml"])
+        has_fnt = any(p.endswith(".fntdata") for p in zmap)
+        has_odt = any(p.endswith(".odttf") for p in zmap)
+        for ov in list(ct_root.findall(f"{{{CT_NS}}}Override")):
+            pn = (ov.get("PartName") or "").lstrip("/")
+            if pn.startswith("ppt/fonts/") and pn not in zmap:
+                ct_root.remove(ov)
+        for df in list(ct_root.findall(f"{{{CT_NS}}}Default")):
+            ext = (df.get("Extension") or "").strip().lower()
+            if (ext == "fntdata" and not has_fnt) or (ext == "odttf" and not has_odt):
+                ct_root.remove(df)
+        zmap["[Content_Types].xml"] = _xml_bytes(ct_root)
+
+    return removed_cnt, freed_bytes
+
+
 def _layer7_reachability_gc(zmap: dict[str, bytes], prior_deleted: set[str]) -> set[str]:
     reachable: set[str] = {"[Content_Types].xml", "_rels/.rels"}
     queue: list[str] = ["_rels/.rels"] if "_rels/.rels" in zmap else []
@@ -788,6 +904,7 @@ def sanitize_pptx_zmap(
     corner_removed, l5_rels = _layer5_corner_logos_strip(zmap) if strip_corner_logos else (0, 0)
     cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
     pii_runs = _layer6_slide_pii_scrub(zmap) if scrub_slide_pii else 0
+    fonts_pruned, font_bytes_freed = _prune_embedded_fonts_in_zmap(zmap)
 
     gc_deleted = _layer7_reachability_gc(zmap, deleted_parts)
     deleted_parts |= gc_deleted
@@ -801,6 +918,8 @@ def sanitize_pptx_zmap(
         "corner_logos_removed": corner_removed,
         "cnvpr_watermarks_scrubbed": cnvpr_scrubbed,
         "slide_pii_runs_scrubbed": pii_runs,
+        "embedded_fonts_removed": fonts_pruned,
+        "embedded_font_bytes_freed": font_bytes_freed,
         "orphan_parts_gc": len(gc_deleted),
         "deleted_parts": sorted(deleted_parts),
     }

@@ -122,7 +122,17 @@ def _bind_data_frames(contract, slide, entry):
             chart = dict(raw_chart or {})
             chart_obj = ChartSpec.model_validate(chart)
             cats = [str(c) for c in chart_obj.categories]
-            series = [{"name": s.name, "values": list(s.values)} for s in chart_obj.series]
+            series = [
+                {
+                    "name": s.name,
+                    "values": list(s.values),
+                    **({"x_values": list(s.x_values)} if s.x_values is not None else {}),
+                    **({"sizes": list(s.sizes)} if s.sizes is not None else {}),
+                    **({"error": list(s.error)} if s.error is not None else {}),
+                    **({"axis": s.axis} if s.axis != "primary" else {}),
+                }
+                for s in chart_obj.series
+            ]
             if not charts:
                 entry["unplaced"].append({"field": "chart", "reason": "capacity", "detail": "当前模板页不包含图表容器"})
             else:
@@ -130,12 +140,12 @@ def _bind_data_frames(contract, slide, entry):
                 eff_ct = chart_obj.chart_type
                 if eff_ct == "auto":
                     for ci, target in enumerate(charts):
-                        if len(target.get("series", series)) >= len(series):
+                        if not target.get("is_decorative") and len(target.get("series", series)) >= len(series):
                             target_ci = ci
                             break
                     else:
                         target_ci = 0
-                        eff_ct = "column"
+                        eff_ct = "cylinder_3d"
                 bound_chart: dict[str, Any] = {
                     "title": chart_obj.title or _strip_md(slide.get("title") or ""),
                     "categories": cats,
@@ -143,11 +153,28 @@ def _bind_data_frames(contract, slide, entry):
                 }
                 if eff_ct != "auto":
                     bound_chart["chart_type"] = eff_ct
-                if chart_obj.unit:
-                    bound_chart["unit"] = chart_obj.unit
-                if "peak_callout" in chart:
-                    bound_chart["peak_callout"] = chart_obj.peak_callout
-                elif chart_obj.peak_callout:
+                for opt_k in (
+                    "unit",
+                    "secondary_unit",
+                    "secondary_num_fmt",
+                    "center_kpi",
+                    "center_label",
+                    "x_axis_title",
+                    "y_axis_title",
+                    "num_fmt",
+                ):
+                    val_k = getattr(chart_obj, opt_k, "")
+                    if val_k:
+                        bound_chart[opt_k] = val_k
+                if chart_obj.target_value is not None:
+                    bound_chart["target_value"] = chart_obj.target_value
+                if chart_obj.overlay_style and chart_obj.overlay_style != "auto":
+                    bound_chart["overlay_style"] = chart_obj.overlay_style
+                if "show_trend_arrow" in chart:
+                    bound_chart["show_trend_arrow"] = chart_obj.show_trend_arrow
+                if chart_obj.reference_line is not None:
+                    bound_chart["reference_line"] = chart_obj.reference_line.model_dump()
+                if "peak_callout" in chart or chart_obj.peak_callout:
                     bound_chart["peak_callout"] = chart_obj.peak_callout
                 if "show_pedestal" in chart:
                     bound_chart["show_pedestal"] = bool(chart["show_pedestal"])
@@ -159,8 +186,6 @@ def _bind_data_frames(contract, slide, entry):
                     bound_chart["compact_labels"] = chart_obj.compact_labels
                 if "hide_data_labels" in chart:
                     bound_chart["hide_data_labels"] = bool(chart["hide_data_labels"])
-                if chart_obj.num_fmt:
-                    bound_chart["num_fmt"] = chart_obj.num_fmt
                 entry["charts"] = {str(target_ci): bound_chart}
     entry["hide_charts"] = [i for i in range(len(charts)) if str(i) not in entry.get("charts", {})]
 

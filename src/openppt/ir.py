@@ -68,7 +68,11 @@ _ARCHETYPE_ALIASES = {
 def _scrub_dots(val: Any) -> Any:
     """Replace middle-dot characters cleanly across nested JSON structures."""
     if isinstance(val, str):
-        return val.replace("\u00b7", " | ").replace("·", " | ")
+        return (
+            val.replace("\u00b7", " | ")
+            .replace("\u30fb", " | ")
+            .replace("\uff65", " | ")
+        )
     if isinstance(val, list):
         return [_scrub_dots(x) for x in val]
     if isinstance(val, dict):
@@ -122,38 +126,7 @@ class UnitSpec(BaseModel):
 
 _CHART_TYPE_ALIASES: dict[str, str] = {
     "auto": "auto",
-    "col": "column",
-    "clustered_column": "column",
-    "horizontal_bar": "bar",
-    "clustered_bar": "bar",
-    "stacked": "stacked_column",
-    "stacked_col": "stacked_column",
-    "stacked_column": "stacked_column",
-    "stacked_bar": "stacked_bar",
-    "percent_stacked": "percent_stacked_column",
-    "pct_stacked_column": "percent_stacked_column",
-    "percent_stacked_column": "percent_stacked_column",
-    "100_stacked_column": "percent_stacked_column",
-    "smooth": "smooth_line",
-    "spline": "smooth_line",
-    "smooth_line": "smooth_line",
-    "area": "area_2d",
-    "area_2d": "area_2d",
-    "stacked_area": "stacked_area_2d",
-    "stacked_area_2d": "stacked_area_2d",
-    "pie": "pie_2d",
-    "pie_2d": "pie_2d",
-    "donut": "doughnut",
-    "ring": "doughnut",
-    "combo": "combo_column_line",
-    "combo_column_line": "combo_column_line",
-    "bar_line": "combo_column_line",
-    "bridge": "waterfall",
-    "waterfall": "waterfall",
-    "spider": "radar",
-    "radar_filled": "radar",
-    "radar_marker": "radar_marker",
-    "radar_line": "radar_marker",
+    # --- 9 Volumetric 3D Types ---
     "cylinder": "cylinder_3d",
     "3d_cylinder": "cylinder_3d",
     "cylinder3d": "cylinder_3d",
@@ -161,48 +134,172 @@ _CHART_TYPE_ALIASES: dict[str, str] = {
     "column_3d": "column_3d",
     "col3d": "column_3d",
     "3d_column": "column_3d",
+    "column": "column_3d",
+    "col": "column_3d",
+    "clustered_column": "column_3d",
     "bar_3d": "bar_3d",
     "bar3d": "bar_3d",
     "3d_bar": "bar_3d",
+    "bar": "bar_3d",
+    "horizontal_bar": "bar_3d",
+    "clustered_bar": "bar_3d",
     "stacked_column_3d": "stacked_column_3d",
     "stacked_3d": "stacked_column_3d",
+    "stacked": "stacked_column_3d",
+    "stacked_col": "stacked_column_3d",
+    "stacked_column": "stacked_column_3d",
+    "stacked_bar": "stacked_column_3d",
+    "percent_stacked_column_3d": "percent_stacked_column_3d",
+    "percent_stacked_3d": "percent_stacked_column_3d",
+    "pct_stacked_3d": "percent_stacked_column_3d",
+    "100_stacked_3d": "percent_stacked_column_3d",
+    "percent_stacked_column": "percent_stacked_column_3d",
+    "percent_stacked": "percent_stacked_column_3d",
+    "pct_stacked_column": "percent_stacked_column_3d",
+    "100_stacked_column": "percent_stacked_column_3d",
     "cone": "cone_3d",
     "cone_3d": "cone_3d",
     "cone3d": "cone_3d",
-    "pyramid": "cone_3d",
-    "pyramid_3d": "cone_3d",
+    "3d_cone": "cone_3d",
+    "pyramid": "pyramid_3d",
+    "pyramid_3d": "pyramid_3d",
+    "pyramid3d": "pyramid_3d",
+    "3d_pyramid": "pyramid_3d",
     "pie_3d": "pie_3d",
     "pie3d": "pie_3d",
     "3d_pie": "pie_3d",
+    "pie": "pie_3d",
     "area_3d": "area_3d",
     "area3d": "area_3d",
     "3d_area": "area_3d",
+    "area": "area_3d",
+    "stacked_area": "area_3d",
+    "cylinder_target_3d": "cylinder_target_3d",
+    "target_cylinder": "cylinder_target_3d",
+    "glass_cylinder_3d": "cylinder_target_3d",
+    "sleeve_cylinder_3d": "cylinder_target_3d",
+    "target_3d": "cylinder_target_3d",
+    "matrix_3d": "matrix_3d",
+    "3d_matrix": "matrix_3d",
+    "xyz_bar_3d": "matrix_3d",
+    "sand_table_3d": "matrix_3d",
+    "grid_column_3d": "matrix_3d",
+    # --- Legacy flat 2D aliases gracefully upgraded to 3D / 2.5D / kept capsule types ---
+    "column_2d": "column_3d",
+    "2d_column": "column_3d",
+    "col2d": "column_3d",
+    "col_2d": "column_3d",
+    "column_clustered": "column_3d",
+    "clustered_column_2d": "column_3d",
+    "bar_2d": "progress_bar_2d",
+    "2d_bar": "progress_bar_2d",
+    "bar2d": "progress_bar_2d",
+    "bar_clustered": "progress_bar_2d",
+    "clustered_bar_2d": "progress_bar_2d",
+    "line": "glow_area_2d",
+    "line_2d": "glow_area_2d",
+    "2d_line": "glow_area_2d",
+    "line2d": "glow_area_2d",
+    "line_markers": "glow_area_2d",
+    "stacked_column_2d": "stacked_column_3d",
+    "2d_stacked_column": "stacked_column_3d",
+    "stacked_2d": "stacked_column_3d",
+    "stacked_col_2d": "stacked_column_3d",
+    "area_2d": "glow_area_2d",
+    "2d_area": "glow_area_2d",
+    "area2d": "glow_area_2d",
+    "stacked_area_2d": "glow_area_2d",
+    "scatter": "bubble_2d",
+    "scatter_2d": "bubble_2d",
+    "xy_scatter": "bubble_2d",
+    "pareto": "bubble_2d",
+    # --- 3 Kept Ring / Capsule Types + 8 Luminous 2.5D / 3D-Shaded Types ---
+    "doughnut": "doughnut_2d",
+    "doughnut_2d": "doughnut_2d",
+    "donut": "doughnut_2d",
+    "donut_2d": "doughnut_2d",
+    "pie_2d": "doughnut_2d",
+    "combo": "combo_column_line",
+    "combo_2d": "combo_column_line",
+    "combo_column_line": "combo_column_line",
+    "column_line": "combo_column_line",
+    "dual_axis": "combo_column_line",
+    "bar_line": "combo_column_line",
+    "glow_area": "glow_area_2d",
+    "glow_area_2d": "glow_area_2d",
+    "area_line": "glow_area_2d",
+    "area_spline": "glow_area_2d",
+    "neon_area": "glow_area_2d",
+    "radar": "radar_2d",
+    "radar_2d": "radar_2d",
+    "spider": "radar_2d",
+    "radar_filled": "radar_2d",
+    "waterfall": "waterfall_2d",
+    "waterfall_2d": "waterfall_2d",
+    "bridge": "waterfall_2d",
+    "ablation_waterfall": "waterfall_2d",
+    "bubble": "bubble_2d",
+    "bubble_2d": "bubble_2d",
+    "bubble_3d": "bubble_2d",
+    "xy_bubble": "bubble_2d",
+    "doughnut_kpi": "doughnut_kpi",
+    "donut_kpi": "doughnut_kpi",
+    "gauge_ring": "doughnut_kpi",
+    "kpi_ring": "doughnut_kpi",
+    "ring_kpi": "doughnut_kpi",
+    "progress_bar": "progress_bar_2d",
+    "progress_bar_2d": "progress_bar_2d",
+    "track_bar": "progress_bar_2d",
+    "capsule_bar": "progress_bar_2d",
+    "gauge_half_25d": "gauge_half_25d",
+    "gauge_half": "gauge_half_25d",
+    "half_gauge": "gauge_half_25d",
+    "semicircle_gauge": "gauge_half_25d",
+    "arch_gauge": "gauge_half_25d",
+    "gauge_25d": "gauge_half_25d",
+    "butterfly_25d": "butterfly_25d",
+    "butterfly": "butterfly_25d",
+    "tornado": "butterfly_25d",
+    "tornado_25d": "butterfly_25d",
+    "diverging_bar": "butterfly_25d",
+    "mirror_bar": "butterfly_25d",
+    "funnel_25d": "funnel_25d",
+    "funnel": "funnel_25d",
+    "conversion_funnel": "funnel_25d",
+    "funnel_3d": "funnel_25d",
 }
 
-CHART_TYPES_ALL: tuple[str, ...] = (
-    "column",
-    "bar",
-    "stacked_column",
-    "stacked_bar",
-    "percent_stacked_column",
-    "line",
-    "smooth_line",
-    "area_2d",
-    "stacked_area_2d",
-    "pie_2d",
-    "doughnut",
-    "combo_column_line",
-    "waterfall",
-    "radar",
-    "radar_marker",
+CHART_TYPE_ALIASES = _CHART_TYPE_ALIASES
+
+CHART_TYPES_3D: tuple[str, ...] = (
     "cylinder_3d",
     "column_3d",
     "bar_3d",
     "stacked_column_3d",
+    "percent_stacked_column_3d",
     "cone_3d",
+    "pyramid_3d",
     "pie_3d",
     "area_3d",
+    "cylinder_target_3d",
+    "matrix_3d",
 )
+
+CHART_TYPES_2D: tuple[str, ...] = (
+    "doughnut_2d",
+    "doughnut_kpi",
+    "progress_bar_2d",
+    "combo_column_line",
+    "glow_area_2d",
+    "radar_2d",
+    "waterfall_2d",
+    "bubble_2d",
+    "gauge_half_25d",
+    "butterfly_25d",
+    "funnel_25d",
+)
+
+CHART_TYPES_ALL: tuple[str, ...] = CHART_TYPES_3D + CHART_TYPES_2D
 
 _VALID_CHART_TYPES = CHART_TYPES_ALL + ("auto",)
 
@@ -269,17 +366,32 @@ def validate_chart_data(chart_input: Any) -> list[dict[str, Any]]:
         return [{"field": "chart", "reason": "missing_chart_spec", "detail": "数据图表页未提供 chart 配置"}]
 
     if isinstance(chart_input, BaseModel):
+        raw_ct = str(getattr(chart_input, "chart_type", "auto") or "auto").strip().lower()
+        raw_ct = _CHART_TYPE_ALIASES.get(raw_ct, raw_ct)
         cats = list(getattr(chart_input, "categories", []) or [])
         raw_series = list(getattr(chart_input, "series", []) or [])
     elif isinstance(chart_input, dict):
         if not chart_input:
             return [{"field": "chart", "reason": "missing_chart_spec", "detail": "数据图表页 chart 配置为空"}]
+        raw_ct = str(chart_input.get("chart_type") or chart_input.get("type") or "auto").strip().lower().replace("-", "_").replace(" ", "_")
+        raw_ct = _CHART_TYPE_ALIASES.get(raw_ct, raw_ct)
         cats = list(chart_input.get("categories") or chart_input.get("labels") or [])
         raw_series = chart_input.get("series")
         if raw_series is None and "values" in chart_input:
             raw_series = [{"name": chart_input.get("title") or "数值", "values": chart_input.get("values")}]
     else:
         return [{"field": "chart", "reason": "invalid_chart_spec", "detail": "图表配置格式无效"}]
+
+    is_xy_type = raw_ct == "bubble_2d"
+    if not cats and is_xy_type and isinstance(raw_series, list) and raw_series:
+        first_s = raw_series[0]
+        first_xv = (
+            getattr(first_s, "x_values", None)
+            if isinstance(first_s, BaseModel)
+            else (first_s.get("x_values") if isinstance(first_s, dict) else None)
+        )
+        if isinstance(first_xv, (list, tuple)) and first_xv:
+            cats = [str(v) for v in first_xv]
 
     if not cats:
         issues.append({
@@ -333,7 +445,7 @@ def validate_chart_data(chart_input: Any) -> list[dict[str, Any]]:
                 "detail": f"序列 '{s_name}' 未提供数值",
             })
             continue
-        if n_cats and len(s_vals) != n_cats:
+        if n_cats and not is_xy_type and len(s_vals) != n_cats:
             missing_cats = [str(c) for c in cats[len(s_vals):]] if len(s_vals) < n_cats else []
             issues.append({
                 "field": f"chart.series[{si}].values",
@@ -364,6 +476,10 @@ def validate_chart_data(chart_input: Any) -> list[dict[str, Any]]:
 class ChartSeriesSpec(BaseModel):
     name: str
     values: list[float | None] = Field(default_factory=list)
+    x_values: list[float | None] = Field(default_factory=list)
+    sizes: list[float | None] = Field(default_factory=list)
+    error: list[float | None] = Field(default_factory=list)
+    axis: Literal["primary", "secondary"] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -371,48 +487,80 @@ class ChartSeriesSpec(BaseModel):
         if not isinstance(raw, dict):
             return raw
         d = dict(raw)
-        vals = d.get("values")
-        if isinstance(vals, (list, tuple)):
-            d["values"] = [_coerce_numeric_or_none(v) for v in vals]
+        for key in ("values", "x_values", "sizes", "error"):
+            vals = d.get(key)
+            if isinstance(vals, (list, tuple)):
+                d[key] = [_coerce_numeric_or_none(v) for v in vals]
+        if "error" not in d and isinstance(d.get("errors"), (list, tuple)):
+            d["error"] = [_coerce_numeric_or_none(v) for v in d["errors"]]
+        if "x_values" not in d and isinstance(d.get("x"), (list, tuple)):
+            d["x_values"] = [_coerce_numeric_or_none(v) for v in d["x"]]
+        if "sizes" not in d and isinstance(d.get("bubble_sizes"), (list, tuple)):
+            d["sizes"] = [_coerce_numeric_or_none(v) for v in d["bubble_sizes"]]
+        ax = d.get("axis")
+        if isinstance(ax, str):
+            ax_l = ax.strip().lower()
+            d["axis"] = "secondary" if ax_l in ("secondary", "right", "y2", "sec") else "primary"
         return d
 
 
 class ChartSpec(BaseModel):
     chart_type: Literal[
-        "column",
-        "bar",
-        "stacked_column",
-        "stacked_bar",
-        "percent_stacked_column",
-        "line",
-        "smooth_line",
-        "area_2d",
-        "stacked_area_2d",
-        "pie_2d",
-        "doughnut",
-        "combo_column_line",
-        "waterfall",
-        "radar",
-        "radar_marker",
         "cylinder_3d",
         "column_3d",
         "bar_3d",
         "stacked_column_3d",
+        "percent_stacked_column_3d",
         "cone_3d",
+        "pyramid_3d",
         "pie_3d",
         "area_3d",
+        "cylinder_target_3d",
+        "matrix_3d",
+        "doughnut_2d",
+        "doughnut_kpi",
+        "progress_bar_2d",
+        "combo_column_line",
+        "glow_area_2d",
+        "radar_2d",
+        "waterfall_2d",
+        "bubble_2d",
+        "gauge_half_25d",
+        "butterfly_25d",
+        "funnel_25d",
         "auto",
     ] = "auto"
     title: str = ""
     unit: str = ""
+    secondary_unit: str = ""
     categories: list[str] = Field(default_factory=list)
     series: list[ChartSeriesSpec] = Field(default_factory=list)
-    peak_callout: str | bool = ""
+    peak_callout: str | bool | None = ""
     show_pedestal: bool = True
+    show_trend_arrow: bool | Literal["auto"] = "auto"
+    overlay_style: Literal[
+        "auto",
+        "ribbon_3d",
+        "cagr_bridge",
+        "peak_crown",
+        "ranking_rail",
+        "funnel_steps",
+        "none",
+    ] = "auto"
     colors: list[str] = Field(default_factory=list)
     compact_labels: bool | None = None
     hide_data_labels: bool = False
     num_fmt: str = ""
+    secondary_num_fmt: str = ""
+    reference_line: float | dict[str, Any] | None = None
+    target_value: float | None = None
+    center_kpi: str | bool | None = ""
+    center_label: str = ""
+    x_axis_title: str = ""
+    y_axis_title: str = ""
+    connect_line: bool = False
+    waterfall_totals: list[int] = Field(default_factory=list)
+    preserve_donor_style: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -425,6 +573,12 @@ class ChartSpec(BaseModel):
         d["chart_type"] = ct if ct in _VALID_CHART_TYPES else "auto"
         if "categories" not in d and "labels" in d:
             d["categories"] = d["labels"]
+        if not d.get("categories") and ct == "bubble_2d":
+            s_raw = d.get("series")
+            if isinstance(s_raw, list) and s_raw and isinstance(s_raw[0], dict):
+                xv = s_raw[0].get("x_values") or s_raw[0].get("x")
+                if isinstance(xv, (list, tuple)) and xv:
+                    d["categories"] = [str(v) for v in xv]
         if "series" not in d and "values" in d:
             d["series"] = [{"name": d.get("title") or "数值", "values": d["values"]}]
         pc = d.get("peak_callout")
@@ -436,6 +590,18 @@ class ChartSpec(BaseModel):
             d["peak_callout"] = _scrub_dots(str(pc).strip())
         if "show_pedestal" in d and d["show_pedestal"] is None:
             d["show_pedestal"] = True
+        if "show_trend_arrow" in d:
+            sta = d["show_trend_arrow"]
+            if sta is None:
+                d["show_trend_arrow"] = "auto"
+            elif isinstance(sta, str):
+                sl = sta.strip().lower()
+                if sl in ("true", "1", "yes"):
+                    d["show_trend_arrow"] = True
+                elif sl in ("false", "0", "no"):
+                    d["show_trend_arrow"] = False
+                else:
+                    d["show_trend_arrow"] = "auto"
         return d
 
 

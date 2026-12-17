@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
+import ssl
 import tempfile
 import time
 import urllib.error
@@ -39,13 +41,15 @@ def _atomic_download_candidates(
     urls: list[str],
     dest: Path,
     header_candidates: list[dict[str, str]],
-    timeout: int = 60,
+    timeout: int = 90,
     *,
     expected_sha256: str | None = None,
-    retries: int = 3,
+    retries: int = 4,
 ) -> Path:
     if dest.is_file() and dest.stat().st_size > 0:
-        if not expected_sha256 or compute_sha256(dest).lower() == expected_sha256.lower():
+        archive_ok = dest.suffix.lower() not in (".pptx", ".zip") or zipfile.is_zipfile(dest)
+        sha_ok = not expected_sha256 or compute_sha256(dest).lower() == expected_sha256.lower()
+        if archive_ok and sha_ok:
             return dest
         dest.unlink(missing_ok=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +91,14 @@ def _atomic_download_candidates(
                             )
                             retry_this_url = True
                             break
+                    if dest.suffix.lower() in (".pptx", ".zip") and not zipfile.is_zipfile(part_path):
+                        part_path.unlink(missing_ok=True)
+                        last_vault_err = VaultError(
+                            "VAULT_CORRUPT_ZIP",
+                            f"Downloaded archive invalid/truncated: {dest.name}",
+                        )
+                        retry_this_url = True
+                        break
                     os.replace(part_path, dest)
                     return dest
                 except urllib.error.HTTPError as exc:
@@ -103,7 +115,15 @@ def _atomic_download_candidates(
                         retry_this_url = True
                         break
                     break
-                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                except (
+                    urllib.error.URLError,
+                    http.client.IncompleteRead,
+                    http.client.HTTPException,
+                    ssl.SSLError,
+                    TimeoutError,
+                    OSError,
+                ) as exc:
+                    # Keep .part intact on IncompleteRead / TLS drop so Range resumes next attempt.
                     last_exc = exc
                     last_http_code = None
                     last_vault_err = None
@@ -178,7 +198,7 @@ class HFScientificVault:
             self._candidate_urls(rel_path),
             dest,
             self._header_candidates(),
-            timeout=min(timeout, 35),
+            timeout=max(60, int(timeout)),
         )
 
     def fetch_manifest(self) -> dict:
@@ -274,20 +294,39 @@ class MSCoolVault:
         )
         hcands = self._header_candidates()
         payload = None
-        for idx, hdrs in enumerate(hcands):
-            req = urllib.request.Request(url, headers={"User-Agent": "openppt/0.3", **hdrs})
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
+        last_net_exc: Exception | None = None
+        for attempt in range(2):
+            if attempt > 0:
+                time.sleep(0.8)
+            retry_attempt = False
+            for idx, hdrs in enumerate(hcands):
+                req = urllib.request.Request(url, headers={"User-Agent": "openppt/0.3", **hdrs})
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                    retry_attempt = False
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        if idx + 1 < len(hcands):
+                            continue
+                        raise VaultError("VAULT_AUTH_FAILED", f"ModelScope auth rejected ({exc.code})") from None
+                    raise VaultError("VAULT_HTTP_ERROR", f"ModelScope HTTP {exc.code} listing {root}") from None
+                except (
+                    urllib.error.URLError,
+                    http.client.HTTPException,
+                    TimeoutError,
+                    ssl.SSLError,
+                    OSError,
+                ) as exc:
+                    last_net_exc = exc
+                    retry_attempt = True
+                    break
+            if not retry_attempt:
                 break
-            except urllib.error.HTTPError as exc:
-                if exc.code in (401, 403):
-                    if idx + 1 < len(hcands):
-                        continue
-                    raise VaultError("VAULT_AUTH_FAILED", f"ModelScope auth rejected ({exc.code})") from None
-                raise VaultError("VAULT_HTTP_ERROR", f"ModelScope HTTP {exc.code} listing {root}") from None
-            except urllib.error.URLError as exc:
-                raise VaultError("VAULT_NETWORK_ERROR", f"ModelScope network error: {exc.reason}") from None
+        else:
+            reason = getattr(last_net_exc, "reason", last_net_exc) if last_net_exc is not None else "unknown error"
+            raise VaultError("VAULT_NETWORK_ERROR", f"ModelScope network error: {reason}") from None
         return list(((payload or {}).get("Data") or {}).get("Files") or [])
 
     def fetch_file(

@@ -33,7 +33,7 @@ from .scene_bank import (
     plan_flagship_deck,
     plan_scientific_deck,
 )
-from .studio import create_studio_server
+from .scene_bank.scientific_bank import infer_scientific_palette
 from .visuals import compile_visual_constraints, verify_visual_assets
 from .vault.fonts import (
     ensure_profile_fonts_ready,
@@ -112,7 +112,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         )
         recipe = materialize_flagship_plan(plan, cache_dir=cache_dir)
     else:
-        pal = "nsfc_navy" if args.style == "auto" else args.style
+        pal = infer_scientific_palette(args.topic) if args.style == "auto" else args.style
         plan = plan_scientific_deck(
             args.topic,
             palette=pal,
@@ -129,11 +129,9 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     h_spec = auto_build_harmonize_spec(out_p, recipe["sequence"], chapters=chapters, mode=args.mode)
     harm_stats = harmonize_assembled_shell(out_p, out_p, h_spec)
 
-    hue_stats = None
-    if args.mode == "flagship_3d":
-        hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
+    hue_stats = align_donor_slides_to_anchor_hue(out_p, out_p, recipe["sequence"])
 
-    resolved_style = plan.get("resolved_style") or args.style
+    resolved_style = plan.get("resolved_style") or (pal if args.mode != "flagship_3d" else args.style)
     anchor_fam = recipe.get("anchor_color_family") or ""
     recol_stats = None
     from_band = resolve_recolor_from_band(
@@ -157,6 +155,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 
     contract = extract_slot_contract(out_p)
     contract["topic"] = args.topic
+    contract["mode"] = args.mode
+    contract["resolved_style"] = resolved_style
     contract["font_profile"] = plan.get("font_profile")
     contract["anchor_deck"] = plan.get("anchor_deck")
     contract["resolved_style"] = resolved_style
@@ -253,7 +253,8 @@ def _cmd_recolor(args: argparse.Namespace) -> int:
 def _cmd_audit(args: argparse.Namespace) -> int:
     p = Path(args.pptx)
     pkg = Package(p.read_bytes())
-    pal = get_palette(args.palette, mode=args.mode)
+    pal_name = ("neon_blue" if args.mode == "flagship_3d" else "nsfc_navy") if args.palette == "auto" else args.palette
+    pal = get_palette(pal_name, mode=args.mode)
     _, report = audit_and_repair_package(pkg, pal, auto_repair=False)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["hard_issues"] == 0 else 2
@@ -322,18 +323,6 @@ def _cmd_sanitize(args: argparse.Namespace) -> int:
     au = audit_pptx_privacy(dest)
     print(json.dumps({"file": str(dest), "stats": st, "audit": au}, ensure_ascii=False, indent=2))
     return 0 if int(au.get("privacy_issues", 0)) == 0 else 2
-
-
-def _cmd_studio(args: argparse.Namespace) -> int:
-    srv = create_studio_server(host=args.host, port=args.port)
-    print(f"OpenPPT Studio listening on http://{args.host}:{args.port}", flush=True)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
-    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -419,11 +408,6 @@ def main(argv: list[str] | None = None) -> int:
     p_san.add_argument("--vault", action="store_true", help="Batch-scrub raw template vault (strips PII across slide text too)")
     p_san.add_argument("--scrub-slide-pii", action="store_true", help="Also redact PII strings in slide body text")
     p_san.set_defaults(func=_cmd_sanitize)
-
-    p_studio = sub.add_parser("studio", help="Start OpenPPT Studio HTTP workbench")
-    p_studio.add_argument("--host", default="127.0.0.1")
-    p_studio.add_argument("--port", type=int, default=8788)
-    p_studio.set_defaults(func=_cmd_studio)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())

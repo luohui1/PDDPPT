@@ -333,29 +333,31 @@ def extract_slot_contract(
 
     slides_out: list[dict[str, Any]] = []
     label_occurrences: dict[str, list[dict[str, Any]]] = {}
-    media_cache: dict[str, tuple[int, int, float]] = {}
+    media_cache: dict[str, tuple[int, int, float, float]] = {}
     detected_donor_brands: set[str] = set()
     explicit_brand_re = re.compile(r"(慧灵办公|LOGO\s*HERE|某某科技|某某大学|某某学院)", re.IGNORECASE)
 
-    def _inspect_media(part_name: str) -> tuple[int, int, float]:
+    def _inspect_media(part_name: str) -> tuple[int, int, float, float]:
         if part_name in media_cache:
             return media_cache[part_name]
         blob = zmap.get(part_name)
         if not blob:
-            media_cache[part_name] = (0, 0, 0.0)
-            return (0, 0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0)
+            return (0, 0, 0.0, 0.0)
         try:
             with Image.open(io.BytesIO(blob)) as im:
                 iw, ih = im.size
                 alpha_frac = 0.0
+                opaque_frac = 1.0
                 if im.mode in ("RGBA", "LA") or "transparency" in im.info:
                     rgba = im.convert("RGBA")
-                    thumb = rgba.resize((min(64, max(1, iw)), min(64, max(1, ih))), Image.Resampling.BILINEAR)
+                    thumb = rgba.resize((min(64, max(1, iw)), min(64, max(1, ih))), Image.Resampling.NEAREST)
                     arr = np.asarray(thumb, dtype=np.uint8)
                     alpha_frac = float((arr[..., 3] < 240).mean())
-                media_cache[part_name] = (int(iw), int(ih), round(alpha_frac, 3))
+                    opaque_frac = float((arr[..., 3] >= 245).mean())
+                media_cache[part_name] = (int(iw), int(ih), round(alpha_frac, 3), round(opaque_frac, 3))
         except Exception:
-            media_cache[part_name] = (0, 0, 0.0)
+            media_cache[part_name] = (0, 0, 0.0, 0.0)
         return media_cache[part_name]
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
@@ -464,13 +466,26 @@ def extract_slot_contract(
                 is_tiled = el.find(f"{{{P_NS}}}blipFill/{{{A_NS}}}tile") is not None
                 w, h = box[2], box[3]
                 area = round(w * h, 1)
-                px_w, px_h, alpha_frac = _inspect_media(media_part)
+                px_w, px_h, alpha_frac, opaque_frac = _inspect_media(media_part)
+                aspect_max = max(w, h) / max(1.0, min(w, h))
+                is_hard_cutout_subject = (
+                    not has_svg
+                    and not is_tiled
+                    and alpha_frac >= 0.15
+                    and 0.055 <= opaque_frac <= 0.88
+                    and min(w, h) >= 38.0
+                    and area >= 2200.0
+                    and area < 0.45 * slide_area
+                    and aspect_max <= 2.65
+                )
                 if area >= 0.65 * slide_area:
                     p_role = "backdrop_photo"
+                elif is_hard_cutout_subject:
+                    p_role = "content_photo"
                 elif not has_svg and not is_tiled and alpha_frac >= 0.45 and (
                     min(w, h) >= 54.0
                     or alpha_frac >= 0.75
-                    or (max(w, h) / max(1.0, min(w, h))) >= 3.2
+                    or aspect_max >= 3.2
                 ):
                     p_role = "lighting_overlay"
                 elif not has_svg and not is_tiled and (
@@ -488,6 +503,7 @@ def extract_slot_contract(
                     "area_pt2": area,
                     "pixel_size": [px_w, px_h],
                     "alpha_frac": alpha_frac,
+                    "is_cutout_sticker": is_hard_cutout_subject,
                     "media_part": media_part,
                     "has_svg_blip": has_svg,
                     "is_tiled": is_tiled,
@@ -510,6 +526,7 @@ def extract_slot_contract(
                         c_sum = _extract_chart_summary(zmap[c_part], c_rmap, c_part)
                         c_sum["chart_idx"] = chart_i
                         c_sum["box_pt"] = list(box)
+                        c_sum["is_decorative"] = bool(s_idx == 1 or box[2] < 195.0 or box[3] < 115.0)
                         charts.append(c_sum)
                         chart_i += 1
                 tbl_el = el.find(f".//{{{A_NS}}}tbl")

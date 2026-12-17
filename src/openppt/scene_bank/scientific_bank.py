@@ -74,7 +74,45 @@ SCIENTIFIC_FONT_PROFILES: dict[str, dict[str, Any]] = {
         "hero_brush_ea": "Source Han Serif SC Heavy",
         "display_min_pt": 24.0,
     },
+    "warm_academic": {
+        "display_ea": "Source Han Serif SC Heavy",
+        "display_latin": "Georgia",
+        "heading_ea": "Noto Serif SC",
+        "heading_latin": "Georgia",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Roboto",
+        "hero_brush_ea": "Source Han Serif SC Heavy",
+        "display_min_pt": 24.0,
+    },
+    "slate_minimal": {
+        "display_ea": "OPPOSans H",
+        "display_latin": "Roboto",
+        "heading_ea": "HarmonyOS Sans SC Bold",
+        "heading_latin": "Roboto",
+        "body_bold_ea": "HarmonyOS Sans SC Medium",
+        "body_ea": "HarmonyOS Sans SC",
+        "body_latin": "Roboto",
+        "hero_brush_ea": "OPPOSans H",
+        "display_min_pt": 24.0,
+    },
 }
+
+
+def infer_scientific_palette(topic: str, style_hint: str = "auto") -> str:
+    """Deterministically route scientific presentations across palettes by discipline (never blue-only)."""
+    if style_hint and style_hint != "auto" and style_hint in SCIENTIFIC_FONT_PROFILES:
+        return style_hint
+    low = (topic or "").lower()
+    if any(k in low for k in ("科技进步奖", "国家重点研发", "重大专项", "成果奖", "结题验收", "国家奖", "党建", "红色")):
+        return "crimson_award"
+    if any(k in low for k in ("生物", "蛋白", "基因", "临床", "医学", "药", "细胞", "生态", "环境", "催化", "化学", "农", "海洋", "碳", "电池", "材料", "alphafold", "protein", "bio", "med", "chem")):
+        return "teal_lab"
+    if any(k in low for k in ("大模型", "多模态", "神经网络", "量子", "光学", "光子", "清华", "数学", "脑科学", "天文", "llm", "transformer", "naturelm", "ai", "quantum")):
+        return "academic_purple"
+    if any(k in low for k in ("人文", "历史", "经济", "管理", "社会", "考古", "教育", "心理", "文学", "法学")):
+        return "warm_academic"
+    return "nsfc_navy"
 
 _SCI_CORE_TEMPLATES = [
     "templates/国家自然科学申报PPT/3深蓝白色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
@@ -85,7 +123,8 @@ _SCI_CORE_TEMPLATES = [
     "templates/文献汇报ppt1/B-201蓝色左侧导航栏组会文献汇报 PPT 模板.pptx",
     "templates/科研报告ppt-原子显微镜/基于原子力显微镜 -浅蓝色.pptx",
     "templates/重点项目结题答辩PPT/红色-重点项目结题答辩.pptx",
-    "templates/重点项目结题答辩PPT/紫色-重点项目结题答辩.pptx",
+    "templates/论文答辩汇报/开题答辩PPT/学术答辩合集/Z-202中期答辩ppt/Z-202紫色毕业论文中期答辩通用模板 （红、紫、蓝、绿）01.pptx",
+    "templates/国家自然科学申报PPT/7紫色系-国家自然科学项目申请答辩结题汇报PPT.pptx",
 ]
 
 
@@ -427,7 +466,7 @@ def plan_scientific_deck(
     """Select cohesive academic Anchor + compatible donor slides across cached HF scientific templates."""
     bank = bank or build_or_load_scientific_bank(cache_dir)
     req_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
-    target_fam = palette if palette in ("nsfc_navy", "crimson_award", "teal_lab", "academic_purple") else "nsfc_navy"
+    target_fam = infer_scientific_palette(topic, style_hint=palette)
 
     candidates = []
     for d in bank.get("decks", []):
@@ -437,10 +476,13 @@ def plan_scientific_deck(
         else:
             if d.get("color_family") != target_fam:
                 continue
-        # Prefer standard 960x540 NSFC / Award decks without pink tint on navy preset
+        # Prefer standard 960x540 clean academic decks and penalize photo-heavy clinical/bone-repair decks
         std_bonus = 10.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        nsfc_bonus = 14.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "重点项目")) else 0.0
+        nsfc_bonus = 12.0 if any(k in d["name"] for k in ("国家自然", "自然科学", "科学进步", "通用模板", "毕业论文")) else 0.0
         tint_pen = 16.0 if (target_fam == "nsfc_navy" and any(k in d["name"] for k in ("粉", "pink"))) else 0.0
+        total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
+        avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
+        heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
         used: set[int] = set()
         strong = 0
         for sc in req_scenes:
@@ -456,7 +498,7 @@ def plan_scientific_deck(
             if best_s is not None and best_a >= 70.0:
                 used.add(best_s["p"])
                 strong += 1
-        score = d.get("deck_cool_score", 0.0) * 0.60 + strong * 7.5 + std_bonus + nsfc_bonus - tint_pen
+        score = d.get("deck_cool_score", 0.0) * 0.60 + strong * 7.5 + std_bonus + nsfc_bonus - tint_pen - heavy_pic_pen
         candidates.append((round(score, 1), strong, d))
 
     if not candidates:

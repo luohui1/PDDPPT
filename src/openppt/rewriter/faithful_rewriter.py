@@ -14,13 +14,18 @@ from lxml import etree as ET
 import openpyxl
 from PIL import Image
 
-from ..engines.charts_tables import VIEW3D_CHART_TYPES, build_standalone_chart_parts
-from ..ir import resolve_peak_callout, validate_chart_data
+from ..engines.charts_tables import (
+    VIEW3D_CHART_TYPES,
+    analyze_chart_trend,
+    build_standalone_chart_parts,
+    mount_chart_visual_overlays,
+)
+from ..ir import CHART_TYPE_ALIASES, CHART_TYPES_ALL, ChartSpec, resolve_peak_callout, validate_chart_data
 from ..ooxml.package import A_NS, C_NS, CT_NS, P_NS, R_NS, REL_NS
 from ..ooxml.primitives import attach_text_body, inject_picture_box, make_shape_sp
 from ..ooxml.typography import measure_text, substitute_cjk_or_latin_font
 from ..palettes import best_text_on, get_palette, wcag_contrast
-from ..privacy.sanitizer import audit_pptx_privacy, sanitize_pptx_zmap
+from ..privacy.sanitizer import _prune_embedded_fonts_in_zmap, audit_pptx_privacy, sanitize_pptx_zmap
 from ..visuals.domain_artists import render_hud_edge_flare_rgba
 from ..visuals.visual_compositor import composite_replacement_image
 from ..visuals.visual_constraints import verify_visual_assets
@@ -480,6 +485,40 @@ def _set_paragraph_text_preserve_style(
             is_sentence=is_sentence,
         )
 
+    # Detect split number + smaller unit run (e.g. 32pt "200" + 14pt "%") before removing old runs
+    split_tail_rpr = None
+    old_runs = p_el.findall(f"{{{A_NS}}}r")
+    if sz_override is None and len(old_runs) >= 2:
+        r0_t = "".join(t.text or "" for t in old_runs[0].findall(f"{{{A_NS}}}t")).strip()
+        rn_rpr_el = old_runs[-1].find(f"{{{A_NS}}}rPr")
+        r0_rpr_el = old_runs[0].find(f"{{{A_NS}}}rPr")
+        if (
+            r0_t
+            and re.match(r"^[+-<>≤≥≈]?\s*\d", r0_t)
+            and r0_rpr_el is not None
+            and rn_rpr_el is not None
+            and (r0_rpr_el.get("sz") or "").isdigit()
+            and (rn_rpr_el.get("sz") or "").isdigit()
+        ):
+            sz0 = int(r0_rpr_el.get("sz", "0"))
+            szn = int(rn_rpr_el.get("sz", "0"))
+            if sz0 > 0 and szn <= int(sz0 * 0.80):
+                split_tail_rpr = copy.deepcopy(rn_rpr_el)
+                _normalize_rpr(
+                    split_tail_rpr,
+                    font_profile,
+                    bold_override=bold_override,
+                    spc_override=spc_override,
+                    color_override=color_override,
+                    font_ea_override=font_ea_override,
+                    font_latin_override=font_latin_override,
+                    min_pt_floor=min(min_pt_floor, szn / 100.0),
+                    scale_factor=scale_factor,
+                    fallback_pt=szn / 100.0,
+                    text_u=1.0,
+                    is_sentence=False,
+                )
+
     # Remove old runs, breaks, fields while retaining <a:pPr> & <a:endParaRPr>
     end_para = p_el.find(f"{{{A_NS}}}endParaRPr")
     for ch in list(p_el):
@@ -510,12 +549,26 @@ def _set_paragraph_text_preserve_style(
             br.append(copy.deepcopy(run_rpr))
             p_el.insert(insert_idx, br)
             insert_idx += 1
-        r_el = ET.Element(f"{{{A_NS}}}r")
-        r_el.append(copy.deepcopy(run_rpr))
-        t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
-        t_el.text = line_str
-        p_el.insert(insert_idx, r_el)
-        insert_idx += 1
+        m_num_unit = (
+            re.match(r"^([+-<>≤≥≈]?\s*\d[\d.,]*)\s*([^\d\s].{0,5})$", line_str.strip())
+            if (split_tail_rpr is not None and len(lines) == 1)
+            else None
+        )
+        if m_num_unit:
+            for part_txt, part_rpr in ((m_num_unit.group(1), run_rpr), (m_num_unit.group(2), split_tail_rpr)):
+                r_el = ET.Element(f"{{{A_NS}}}r")
+                r_el.append(copy.deepcopy(part_rpr))
+                t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+                t_el.text = part_txt
+                p_el.insert(insert_idx, r_el)
+                insert_idx += 1
+        else:
+            r_el = ET.Element(f"{{{A_NS}}}r")
+            r_el.append(copy.deepcopy(run_rpr))
+            t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+            t_el.text = line_str
+            p_el.insert(insert_idx, r_el)
+            insert_idx += 1
 
 
 def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
@@ -803,11 +856,13 @@ def update_chart_in_place(
     is_dark_stage: bool = False,
     palette_name: Optional[str] = None,
     ct_defaults: Optional[dict[str, str]] = None,
+    chart_box_pt: Optional[tuple[float, float, float, float]] = None,
 ) -> bool:
     """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place."""
     if chart_part not in zmap:
         return False
 
+    is_tiny = bool(chart_box_pt and (chart_box_pt[2] < 195.0 or chart_box_pt[3] < 115.0))
     if chart_spec.get("chart_type") and str(chart_spec.get("chart_type")) != "auto":
         issues = validate_chart_data(chart_spec)
         if issues:
@@ -819,28 +874,54 @@ def update_chart_in_place(
         elif isinstance(raw_ser, list):
             for s in raw_ser:
                 if isinstance(s, dict):
-                    spec_series.append({"name": str(s.get("name", "Series")), "values": list(s.get("values", []))})
+                    s_entry: dict[str, Any] = {
+                        "name": str(s.get("name", "Series")),
+                        "values": list(s.get("values", [])),
+                    }
+                    for extra_sk in ("x_values", "sizes", "error", "axis"):
+                        if s.get(extra_sk) is not None:
+                            s_entry[extra_sk] = s[extra_sk]
+                    spec_series.append(s_entry)
         eff_mode = "flagship_3d" if is_dark_stage else "scientific"
         eff_pal_name = str(palette_name or ("neon_blue" if is_dark_stage else "nsfc_navy"))
         pal = get_palette(eff_pal_name, mode=eff_mode)
         fp_coerced = _coerce_font_profile(font_profile)
         chart_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC")
         raw_pc = chart_spec.get("peak_callout", "")
-        clean_pc: str | bool = raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or ""))
-        c_payload = {
+        clean_pc: str | bool = False if is_tiny else (raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or "")))
+        c_payload: dict[str, Any] = {
             "chart_type": chart_spec.get("chart_type"),
-            "title": _strip_middle_dots(str(chart_spec.get("title") or "")),
+            "title": "" if is_tiny else _strip_middle_dots(str(chart_spec.get("title") or "")),
             "unit": _strip_middle_dots(str(chart_spec.get("unit") or "")),
+            "secondary_unit": _strip_middle_dots(str(chart_spec.get("secondary_unit") or "")),
+            "secondary_num_fmt": str(chart_spec.get("secondary_num_fmt") or ""),
+            "center_kpi": _strip_middle_dots(str(chart_spec.get("center_kpi") or "")),
+            "center_label": _strip_middle_dots(str(chart_spec.get("center_label") or "")),
+            "x_axis_title": _strip_middle_dots(str(chart_spec.get("x_axis_title") or "")),
+            "y_axis_title": _strip_middle_dots(str(chart_spec.get("y_axis_title") or "")),
             "categories": [_strip_middle_dots(str(c)) for c in (chart_spec.get("categories") or [])],
             "series": spec_series,
             "peak_callout": clean_pc,
-            "show_pedestal": bool(chart_spec.get("show_pedestal", True)),
+            "show_pedestal": False if is_tiny else bool(chart_spec.get("show_pedestal", True)),
+            "show_trend_arrow": False if is_tiny else chart_spec.get("show_trend_arrow", "auto"),
+            "overlay_style": "none" if is_tiny else str(chart_spec.get("overlay_style") or "auto"),
             "colors": list(chart_spec.get("colors") or []),
             "compact_labels": chart_spec.get("compact_labels"),
-            "hide_data_labels": bool(chart_spec.get("hide_data_labels", False)),
+            "hide_data_labels": True if is_tiny else bool(chart_spec.get("hide_data_labels", False)),
             "num_fmt": str(chart_spec.get("num_fmt") or ""),
         }
-        chart_bytes, xlsx_bytes = build_standalone_chart_parts(c_payload, pal, chart_font, xlsx_rel_id="rId1")
+        if chart_spec.get("target_value") is not None:
+            c_payload["target_value"] = chart_spec["target_value"]
+        if chart_spec.get("reference_line") is not None:
+            c_payload["reference_line"] = chart_spec["reference_line"]
+        chart_bytes, xlsx_bytes = build_standalone_chart_parts(
+            c_payload,
+            pal,
+            chart_font,
+            xlsx_rel_id="rId1",
+            include_internal_title=not is_tiny,
+            chart_box_pt=chart_box_pt,
+        )
 
         target_xlsx = xlsx_part
         if not target_xlsx:
@@ -1127,14 +1208,51 @@ def update_chart_in_place(
 
     zmap[chart_part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
 
-    # Synchronize linked .xlsx sheet so opening Data in PowerPoint stays consistent
-    if xlsx_part and xlsx_part in zmap and (cats or norm_series):
-        wb = openpyxl.load_workbook(io.BytesIO(zmap[xlsx_part]))
+    # Synchronize linked .xlsx sheet (or rebuild a clean .xlsx if donor workbook was missing/corrupt)
+    if cats or norm_series:
+        target_xlsx = xlsx_part
+        wb = None
+        if target_xlsx and target_xlsx in zmap:
+            try:
+                wb = openpyxl.load_workbook(io.BytesIO(zmap[target_xlsx]))
+            except Exception:
+                wb = None
+        if wb is None:
+            wb = openpyxl.Workbook()
+            if not target_xlsx:
+                base_stem = Path(chart_part).stem
+                cand = f"ppt/embeddings/{base_stem}_data.xlsx"
+                idx_x = 1
+                while cand in zmap:
+                    idx_x += 1
+                    cand = f"ppt/embeddings/{base_stem}_data_{idx_x}.xlsx"
+                target_xlsx = cand
+                c_rels_p = _rels_path(chart_part)
+                rels_root = ET.fromstring(zmap[c_rels_p]) if c_rels_p in zmap else ET.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
+                used_crids = {r.get("Id") for r in rels_root}
+                crk = 1
+                while f"rId{crk}" in used_crids:
+                    crk += 1
+                new_crid = f"rId{crk}"
+                ET.SubElement(
+                    rels_root,
+                    f"{{{REL_NS}}}Relationship",
+                    Id=new_crid,
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
+                    Target=posixpath.relpath(target_xlsx, posixpath.dirname(chart_part)),
+                )
+                zmap[c_rels_p] = ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                ed_el = root.find(f"{{{C_NS}}}externalData")
+                if ed_el is None:
+                    ed_el = ET.SubElement(root, f"{{{C_NS}}}externalData")
+                ed_el.set(f"{{{R_NS}}}id", new_crid)
+                zmap[chart_part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+                if ct_defaults is not None:
+                    ct_defaults.setdefault("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    ct_defaults.setdefault("rels", "application/vnd.openxmlformats-package.relationships+xml")
         ws = wb.active
         n_rows = len(cats) if cats else max((len(s["values"]) for s in norm_series), default=0)
         if cats and norm_series:
-            # A full replacement can be smaller than the donor's data range.
-            # ws.cell(..., value=None) only retrieves the cell, leaving old data intact.
             for merged in list(ws.merged_cells.ranges):
                 if merged.min_row <= n_rows + 1 and merged.min_col <= len(norm_series) + 1:
                     ws.unmerge_cells(str(merged))
@@ -1152,7 +1270,7 @@ def update_chart_in_place(
                 ws.cell(row=ri, column=si, value=v)
         bio = io.BytesIO()
         wb.save(bio)
-        zmap[xlsx_part] = bio.getvalue()
+        zmap[target_xlsx] = bio.getvalue()
     return True
 
 
@@ -1504,6 +1622,7 @@ def rewrite_deck_in_place(
     with zipfile.ZipFile(str(src_p), "r") as zin:
         zmap = {n: zin.read(n) for n in zin.namelist() if not n.endswith("/")}
 
+    _prune_embedded_fonts_in_zmap(zmap)
     embedded_fonts = _extract_embedded_fonts(zmap)
     if spec.get("scrub_master_watermarks", True):
         _scrub_master_watermarks(zmap)
@@ -1609,11 +1728,13 @@ def rewrite_deck_in_place(
         r_map = {r.get("Id") or "": _resolve_rel(sp_part, r.get("Target", "")) for r in sl_rels if r.get("TargetMode") != "External"}
 
         sp_items: list[tuple[str, ET._Element]] = []
+        sp_boxes: dict[str, tuple[float, float, float, float]] = {}
         pic_items: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
         chart_items: list[tuple[str, Optional[str]]] = []
         chart_frames: list[ET._Element] = []
         chart_boxes: list[tuple[float, float, float, float]] = []
         table_items: list[ET._Element] = []
+        table_boxes: list[tuple[float, float, float, float]] = []
 
         slot_i = 0
         for ln, el, box in _iter_tree_world(sp_tree):
@@ -1626,6 +1747,7 @@ def rewrite_deck_in_place(
                     continue
                 sid = f"s{s_idx:02d}_t{slot_i:02d}"
                 sp_items.append((sid, el))
+                sp_boxes[sid] = box
                 slot_i += 1
             elif ln == "pic":
                 pic_items.append((el, box))
@@ -1645,6 +1767,7 @@ def rewrite_deck_in_place(
                     chart_boxes.append(box)
                 if el.find(f".//{{{A_NS}}}tbl") is not None:
                     table_items.append(el)
+                    table_boxes.append(box)
 
         # 1. Hide specified slots/pics cleanly BEFORE slot edits, or collect to remove after
         hide_slot_ids = {str(x) for x in sl_spec.get("hide_slots", [])}
@@ -1729,11 +1852,34 @@ def rewrite_deck_in_place(
                 if rel.get("Id") in removed_ids:
                     sl_rels.remove(rel)
 
-        # 3. Native tables
+        # 3. Native tables (+ auto-remove floating overlay text shapes colliding onto non-empty rewritten table cells)
         tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}
         for ti, tbl_el in enumerate(table_items):
             if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(tbl_el, tbl_specs[ti], font_profile):
                 stats["tables_updated"] += 1
+                if ti < len(table_boxes):
+                    tx0, ty0, tw_b, th_b = table_boxes[ti]
+                    tbl_node = tbl_el.find(f".//{{{A_NS}}}tbl")
+                    non_empty_header = False
+                    if tbl_node is not None:
+                        tr0 = tbl_node.find(f"{{{A_NS}}}tr")
+                        if tr0 is not None:
+                            non_empty_header = sum(
+                                1 for tc in tr0.findall(f"{{{A_NS}}}tc")
+                                if "".join(t.text or "" for t in tc.findall(f".//{{{A_NS}}}t")).strip()
+                            ) >= 2
+                    if non_empty_header:
+                        for sid_o, sp_o in sp_items:
+                            if sp_o.getparent() is None or sid_o in hide_slot_ids:
+                                continue
+                            raw_sv = by_key.get(sid_o)
+                            if isinstance(raw_sv, dict) and raw_sv.get("keep_over_table"):
+                                continue
+                            bx_o = sp_boxes.get(sid_o)
+                            if bx_o and bx_o[2] < tw_b * 0.65 and bx_o[3] < th_b * 0.55:
+                                scx, scy = bx_o[0] + bx_o[2] * 0.5, bx_o[1] + bx_o[3] * 0.5
+                                if (tx0 + 6.0) <= scx <= (tx0 + tw_b - 6.0) and (ty0 + 3.0) <= scy <= (ty0 + th_b - 3.0):
+                                    sp_o.getparent().remove(sp_o)
 
         # 4. Native Excel charts (+ 3D holographic pedestal & peak callout badge)
         ch_specs = {int(k): v for k, v in sl_spec.get("charts", {}).items()}
@@ -1751,6 +1897,7 @@ def rewrite_deck_in_place(
                     if c_issues:
                         chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
                         continue
+            c_box_i = chart_boxes[ci] if ci < len(chart_boxes) else None
             if update_chart_in_place(
                 zmap,
                 c_part,
@@ -1760,110 +1907,116 @@ def rewrite_deck_in_place(
                 is_dark_stage=slide_is_dark,
                 palette_name=resolved_style_hint,
                 ct_defaults=ct_defaults,
+                chart_box_pt=c_box_i,
             ):
                 stats["charts_updated"] += 1
-                if isinstance(c_spec_i, dict) and ci < len(chart_boxes):
-                    cx_pt, cy_pt, cw_pt, ch_pt = chart_boxes[ci]
+                if isinstance(c_spec_i, dict) and c_box_i is not None:
+                    cx_pt, cy_pt, cw_pt, ch_pt = c_box_i
                     cx_in, cy_in, cw_in, ch_in = cx_pt / 72.0, cy_pt / 72.0, cw_pt / 72.0, ch_pt / 72.0
-                    eff_ct = str(c_spec_i.get("chart_type") or "").strip().lower()
-                    if (
-                        eff_ct in VIEW3D_CHART_TYPES
-                        and slide_is_dark
-                        and bool(c_spec_i.get("show_pedestal", True))
-                        and cw_in >= 1.5
-                        and ch_in >= 1.0
-                    ):
-                        ped_png = render_hud_edge_flare_rgba(pal_for_slide, size=(720, 36))
-                        ped_h = 0.08
-                        ped_w = round(max(1.8, cw_in * 0.72), 3)
-                        ped_x = round(cx_in + (cw_in - ped_w) * 0.5, 4)
-                        ped_y = round(cy_in + ch_in - 0.04, 4)
+                    raw_ct = str(c_spec_i.get("chart_type") or "").strip().lower()
+                    eff_ct = CHART_TYPE_ALIASES.get(raw_ct, raw_ct)
+                    if eff_ct and eff_ct != "auto" and cw_in >= 2.3 and ch_in >= 1.55:
+                        raw_ser_c = c_spec_i.get("series")
+                        ser_for_ov = (
+                            [{"name": str(k), "values": list(v)} for k, v in raw_ser_c.items()]
+                            if isinstance(raw_ser_c, dict)
+                            else (raw_ser_c or [])
+                        )
+                        ov_spec_dict = dict(c_spec_i)
+                        ov_spec_dict["chart_type"] = eff_ct
+                        ov_spec_dict["series"] = ser_for_ov
+                        raw_arrow = c_spec_i.get("show_trend_arrow", False)
+                        ov_style = str(c_spec_i.get("overlay_style") or "auto").strip().lower()
+                        want_arrow = bool(raw_arrow is True or (raw_arrow == "auto" and ov_style not in ("none", "auto")) or ov_style not in ("none", "auto"))
+                        trend_info = (
+                            analyze_chart_trend(
+                                eff_ct,
+                                list(c_spec_i.get("categories") or []),
+                                ser_for_ov,
+                            )
+                            if want_arrow
+                            else None
+                        )
                         anchor_node = chart_frames[ci]
                         while anchor_node.getparent() is not None and anchor_node.getparent() is not sp_tree:
                             anchor_node = anchor_node.getparent()
-                        ins_idx = list(sp_tree).index(anchor_node) if anchor_node.getparent() is sp_tree else len(sp_tree)
-                        max_sp_id += 1
-                        inject_picture_box(
+                        max_sp_id = mount_chart_visual_overlays(
                             sp_tree,
                             sl_rels,
                             zmap,
-                            max_sp_id,
-                            f"openppt_chart_pedestal_{ci}",
-                            ped_png,
-                            ped_x,
-                            ped_y,
-                            ped_w,
-                            ped_h,
-                            prst="rect",
-                            corner_radius_in=None,
-                            preserve_rgba=True,
-                            insert_at=ins_idx,
-                            media_prefix="chped",
+                            max_sp_id + 1,
+                            pal_for_slide,
+                            callout_font,
+                            chart_type=eff_ct,
+                            chart_frame_el=anchor_node,
+                            gf_box_in=(cx_in, cy_in, cw_in, ch_in),
+                            container_box_in=(cx_in, cy_in, cw_in, ch_in),
+                            show_pedestal=bool(c_spec_i.get("show_pedestal", True)),
+                            trend_info=trend_info,
+                            name_prefix=f"openppt_s{s_idx}_ch{ci}",
+                            pedestal_name=f"openppt_chart_pedestal_{ci}",
+                            chart_spec=ov_spec_dict,
+                            has_internal_title=bool(str(c_spec_i.get("title") or "").strip()),
                         )
                         ct_defaults.setdefault("png", "image/png")
 
-                    raw_ser_c = c_spec_i.get("series")
-                    ser_for_pc = (
-                        [{"name": str(k), "values": list(v)} for k, v in raw_ser_c.items()]
-                        if isinstance(raw_ser_c, dict)
-                        else (raw_ser_c or [])
-                    )
-                    callout_txt = resolve_peak_callout(
-                        c_spec_i.get("peak_callout"),
-                        c_spec_i.get("categories"),
-                        ser_for_pc,
-                        str(c_spec_i.get("unit") or ""),
-                    )
-                    if callout_txt and cw_in >= 1.6 and ch_in >= 1.0:
-                        res_f, _ = substitute_cjk_or_latin_font(callout_font)
-                        m_txt = measure_text(callout_txt, res_f, 10.5, 4.0, 0.34, bold=True, margin_in=0.0, leading=1.15)
-                        badge_w = round(max(1.20, min(min(3.6, cw_in * 0.45), m_txt["max_width_pt"] / 72.0 + 0.36)), 3)
-                        badge_h = 0.32
-                        badge_x = round(cx_in + cw_in - badge_w - 0.14, 4)
-                        badge_y = round(max(0.25, cy_in + 0.06), 4)
-                        badge_fg = (
-                            pal_for_slide.highlight
-                            if wcag_contrast(pal_for_slide.highlight, pal_for_slide.card_bg) >= 4.5
-                            else ("FFFFFF" if slide_is_dark else best_text_on(pal_for_slide.card_bg, light_hex="FFFFFF", dark_hex=pal_for_slide.primary))
+                        # Also mount explicit peak_callout badge if requested and not already covered by peak_crown
+                        callout_txt = resolve_peak_callout(
+                            c_spec_i.get("peak_callout"),
+                            c_spec_i.get("categories"),
+                            ser_for_ov,
+                            str(c_spec_i.get("unit") or ""),
                         )
-                        max_sp_id += 1
-                        badge_sp = make_shape_sp(
-                            max_sp_id,
-                            f"openppt_chart_peak_callout_{ci}",
-                            badge_x,
-                            badge_y,
-                            badge_w,
-                            badge_h,
-                            prst="roundRect",
-                            corner_radius_in=0.16,
-                            solid_hex=pal_for_slide.card_bg,
-                            solid_alpha=0.95 if slide_is_dark else 0.98,
-                            border_hex=pal_for_slide.highlight,
-                            border_pt=1.25,
-                            border_alpha=0.95,
-                            glow_hex=pal_for_slide.highlight if slide_is_dark else None,
-                            glow_rad_pt=6.0,
-                            glow_alpha=0.35,
-                        )
-                        attach_text_body(
-                            badge_sp,
-                            [callout_txt],
-                            font_family=callout_font,
-                            font_pt=10.0,
-                            min_font_pt=8.0,
-                            bold=True,
-                            color_hex=badge_fg,
-                            align="ctr",
-                            anchor="ctr",
-                            l_ins_in=0.08,
-                            r_ins_in=0.08,
-                            t_ins_in=0.02,
-                            b_ins_in=0.02,
-                            box_in=(badge_w, badge_h),
-                            leading=1.15,
-                            space_after_pt=0.0,
-                        )
-                        sp_tree.append(badge_sp)
+                        if callout_txt and ov_style != "peak_crown" and trend_info is None:
+                            res_f, _ = substitute_cjk_or_latin_font(callout_font)
+                            m_txt = measure_text(callout_txt, res_f, 10.5, 4.0, 0.34, bold=True, margin_in=0.0, leading=1.15)
+                            badge_w = round(max(1.20, min(min(3.6, cw_in * 0.45), m_txt["max_width_pt"] / 72.0 + 0.36)), 3)
+                            badge_h = 0.32
+                            badge_x = round(cx_in + cw_in - badge_w - 0.14, 4)
+                            badge_y = round(max(0.25, cy_in + 0.06), 4)
+                            badge_fg = (
+                                pal_for_slide.highlight
+                                if wcag_contrast(pal_for_slide.highlight, pal_for_slide.card_bg) >= 4.5
+                                else ("FFFFFF" if slide_is_dark else best_text_on(pal_for_slide.card_bg, light_hex="FFFFFF", dark_hex=pal_for_slide.primary))
+                            )
+                            max_sp_id += 1
+                            badge_sp = make_shape_sp(
+                                max_sp_id,
+                                f"openppt_chart_peak_callout_{ci}",
+                                badge_x,
+                                badge_y,
+                                badge_w,
+                                badge_h,
+                                prst="roundRect",
+                                corner_radius_in=0.16,
+                                solid_hex=pal_for_slide.card_bg,
+                                solid_alpha=0.95 if slide_is_dark else 0.98,
+                                border_hex=pal_for_slide.highlight,
+                                border_pt=1.25,
+                                border_alpha=0.95,
+                                glow_hex=pal_for_slide.highlight if slide_is_dark else None,
+                                glow_rad_pt=6.0,
+                                glow_alpha=0.35,
+                            )
+                            attach_text_body(
+                                badge_sp,
+                                [callout_txt],
+                                font_family=callout_font,
+                                font_pt=10.0,
+                                min_font_pt=8.0,
+                                bold=True,
+                                color_hex=badge_fg,
+                                align="ctr",
+                                anchor="ctr",
+                                l_ins_in=0.08,
+                                r_ins_in=0.08,
+                                t_ins_in=0.02,
+                                b_ins_in=0.02,
+                                box_in=(badge_w, badge_h),
+                                leading=1.15,
+                                space_after_pt=0.0,
+                            )
+                            sp_tree.append(badge_sp)
 
         zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
         zmap[rels_p] = ET.tostring(sl_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
@@ -1923,6 +2076,7 @@ def audit_faithful_pptx(
     with zipfile.ZipFile(str(p), "r") as z:
         zmap = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
 
+    _prune_embedded_fonts_in_zmap(zmap)
     embedded_fonts = _extract_embedded_fonts(zmap)
     allowed_fonts = VERIFIED_WIN_FONTS | THEME_OR_SYMBOL_FONTS | embedded_fonts
     unverified_fonts: set[str] = set()

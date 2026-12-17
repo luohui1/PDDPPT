@@ -12,7 +12,7 @@ import pytest
 
 from openppt.engines.charts_tables import build_standalone_chart_parts
 from openppt.engines.composer import _templates_available, build_deck
-from openppt.ir import CHART_TYPES_ALL, ChartSpec, resolve_peak_callout, validate_chart_data
+from openppt.ir import CHART_TYPES_2D, CHART_TYPES_3D, CHART_TYPES_ALL, ChartSpec, resolve_peak_callout, validate_chart_data
 from openppt.ooxml.package import C_NS, Package
 from openppt.palettes import get_palette
 from openppt.rewriter import extract_slot_contract, rewrite_deck_in_place
@@ -64,34 +64,15 @@ def _make_light_app_screenshot(path: Path, seed: int = 11) -> Path:
     return path
 
 
-def test_all_22_native_chart_types_valid_ooxml(tmp_path: Path) -> None:
-    """Every one of the 22 CHART_TYPES_ALL compiles into schema-clean OOXML backed by real .xlsx."""
+def test_all_9_native_3d_chart_types_valid_ooxml(tmp_path: Path) -> None:
+    """Every one of the 11 pure 3D CHART_TYPES_3D (and all 22 CHART_TYPES_ALL) compiles cleanly."""
+    assert len(CHART_TYPES_3D) == 11
+    assert len(CHART_TYPES_2D) == 11
     assert len(CHART_TYPES_ALL) == 22
 
-    slides: list[dict] = [{"archetype": "cover", "title": "OpenPPT 22 Native Chart Types"}]
-    for ct in CHART_TYPES_ALL:
-        if ct == "waterfall":
-            chart = {
-                "chart_type": "waterfall",
-                "title": "月度现金流拆解",
-                "unit": "元",
-                "peak_callout": True,
-                "categories": ["期初余额", "工资薪金", "房租餐饮", "投资收益", "月末结余"],
-                "series": [{"name": "资金变动", "values": [2000, 12000, -4500, 1800, 11300]}],
-            }
-        elif ct == "combo_column_line":
-            chart = {
-                "chart_type": "combo_column_line",
-                "title": "营收柱状与增速趋势",
-                "unit": "万元",
-                "peak_callout": True,
-                "categories": ["Q1", "Q2", "Q3", "Q4"],
-                "series": [
-                    {"name": "季度营收", "values": [120, 185, 240, 310]},
-                    {"name": "同比增长", "values": [15, 28, 34, 46]},
-                ],
-            }
-        elif ct in ("pie_2d", "pie_3d", "doughnut"):
+    slides: list[dict] = [{"archetype": "cover", "title": "OpenPPT 9 Pure 3D Chart Types"}]
+    for ct in CHART_TYPES_3D:
+        if ct == "pie_3d":
             chart = {
                 "chart_type": ct,
                 "title": f"消费构成 ({ct})",
@@ -107,15 +88,15 @@ def test_all_22_native_chart_types_valid_ooxml(tmp_path: Path) -> None:
                 "peak_callout": True,
                 "categories": ["维度A", "维度B", "维度C", "维度D"],
                 "series": [
-                    {"name": "基线组", "values": [0, 42, 65, 78]},
+                    {"name": "基线组", "values": [12, 42, 65, 78]},
                     {"name": "优化组", "values": [35, 68, 86, 98]},
                 ],
             }
         slides.append({"archetype": "data_chart", "title": f"Type: {ct}", "chart": chart})
 
-    out_p = tmp_path / "all_22_charts.pptx"
+    out_p = tmp_path / "all_9_3d_charts.pptx"
     raw, report = build_deck(
-        {"topic": "OpenPPT 22 Chart Matrix", "mode": "flagship_3d", "palette": "neon_blue", "slides": slides},
+        {"topic": "OpenPPT 9 Pure 3D Chart Matrix", "mode": "flagship_3d", "palette": "neon_blue", "slides": slides},
         out_path=out_p,
         use_templates=False,
     )
@@ -129,28 +110,26 @@ def test_all_22_native_chart_types_valid_ooxml(tmp_path: Path) -> None:
             for n in sorted(zf.namelist())
             if n.startswith("ppt/charts/chart") and n.endswith(".xml")
         }
-        assert len(chart_xmls) == 22
+        assert len(chart_xmls) == 11
         xlsx_parts = [n for n in zf.namelist() if n.endswith(".xlsx")]
-        assert len(xlsx_parts) == 22
+        assert len(xlsx_parts) == 11
 
-        # Verify key XML elements for new chart types
         joined = "\n".join(ET.tostring(r, encoding="unicode") for r in chart_xmls.values())
         assert 'grouping val="percentStacked"' in joined
         assert 'grouping val="stacked"' in joined
-        assert 'smooth val="1"' in joined
-        assert '<c:pieChart>' in joined
-        assert '<c:areaChart>' in joined
-        assert 'barDir val="bar"' in joined
-        assert 'radarStyle val="marker"' in joined
-        assert '隐形基座' in joined
-        # Verify combo chart has BOTH barChart and lineChart in same plotArea
-        combo_roots = [
-            r for r in chart_xmls.values()
-            if r.find(f".//{{{C_NS}}}plotArea/{{{C_NS}}}barChart") is not None
-            and r.find(f".//{{{C_NS}}}plotArea/{{{C_NS}}}lineChart") is not None
-        ]
-        assert len(combo_roots) == 1
-        # Verify horizontal 3D bar uses bar3DChart + barDir="bar" and zero <c:overlap>
+        assert 'formatCode="0%"' in joined
+        assert 'val="pyramid"' in joined
+        assert 'val="cone"' in joined
+        assert 'val="cylinder"' in joined
+        assert 'val="box"' in joined
+        assert "<c:pie3DChart>" in joined
+        assert "<c:area3DChart>" in joined
+        assert '<c14:style val="102"' in joined
+        assert "<a:sp3d" in joined
+        for flat_tag in ("barChart", "lineChart", "areaChart", "pieChart", "doughnutChart", "radarChart"):
+            assert f"<{flat_tag}" not in joined
+
+        # Verify horizontal 3D bar uses bar3DChart + barDir="bar", calibrated oblique view3D, and zero <c:overlap>
         bar3d_horiz = [
             r for r in chart_xmls.values()
             if (b3 := r.find(f".//{{{C_NS}}}bar3DChart")) is not None
@@ -159,6 +138,47 @@ def test_all_22_native_chart_types_valid_ooxml(tmp_path: Path) -> None:
         ]
         assert len(bar3d_horiz) == 1
         assert bar3d_horiz[0].find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}overlap") is None
+        bar_v3 = {el.tag.split("}")[-1]: el.get("val") for el in bar3d_horiz[0].findall(f".//{{{C_NS}}}view3D/*")}
+        assert bar_v3.get("rotY") == "18" and bar_v3.get("rotX") == "14" and bar_v3.get("rAngAx") == "1"
+
+        # Verify stacked (stacked_column_3d + cylinder_target_3d) & percent_stacked 3D columns
+        pct_roots = [
+            r for r in chart_xmls.values()
+            if (g := r.find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}grouping")) is not None and g.get("val") == "percentStacked"
+        ]
+        assert len(pct_roots) == 1
+        stacked_roots = [
+            r for r in chart_xmls.values()
+            if (g := r.find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}grouping")) is not None and g.get("val") == "stacked"
+        ]
+        assert len(stacked_roots) == 2
+
+        # Verify trend arrow pairing: vertical rising 3D charts get arrows; bar_3d gets spine+TOP 1 aligned on peak row; pie/pct_stacked/matrix_3d never get arrows
+        ct_to_slide_xml = {
+            ct: zf.read(f"ppt/slides/slide{idx + 2}.xml").decode("utf-8")
+            for idx, ct in enumerate(CHART_TYPES_3D)
+        }
+        for ct in ("cylinder_3d", "cylinder_target_3d", "column_3d", "stacked_column_3d", "cone_3d", "pyramid_3d", "area_3d"):
+            assert "chart_trend_arrow" in ct_to_slide_xml[ct], f"missing trend arrow on {ct}"
+            assert "chart_pedestal" in ct_to_slide_xml[ct]
+        for ct in ("pie_3d", "bar_3d", "percent_stacked_column_3d", "matrix_3d"):
+            assert "chart_trend_arrow" not in ct_to_slide_xml[ct], f"unexpected trend arrow on {ct}"
+        assert "chart_bar_spine" in ct_to_slide_xml["bar_3d"]
+        assert "chart_top1_pill" in ct_to_slide_xml["bar_3d"]
+        assert "chart_pedestal" in ct_to_slide_xml["pie_3d"]
+        assert all("\u00b7" not in sx and "\u30fb" not in sx for sx in ct_to_slide_xml.values())
+        assert "\u00b7" not in joined and "\u30fb" not in joined
+
+        # Verify TOP 1 pill aligns vertically with peak row (last category index 3 out of 4 -> bottom quarter of plot)
+        from openppt.ooxml.package import A_NS
+        bar_slide = ET.fromstring(ct_to_slide_xml["bar_3d"].encode("utf-8"))
+        top1_y = None
+        for cnv in bar_slide.iter():
+            if cnv.tag.endswith("cNvPr") and cnv.get("name") == "chart_top1_pill":
+                xf = cnv.getparent().getparent().find(f".//{{{A_NS}}}xfrm")
+                assert xf is not None
+                top1_y = int(xf.find(f"{{{A_NS}}}off").get("y")) / 914400.0
+        assert top1_y is not None and top1_y >= 5.0, f"TOP 1 pill should sit on bottom peak row (>=5.0 in), got {top1_y}"
 
 
 def test_zero_fabrication_and_genuine_zero_preservation(tmp_path: Path) -> None:

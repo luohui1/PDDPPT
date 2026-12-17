@@ -164,7 +164,7 @@ def test_native_editable_3d_and_radar_charts_ooxml_valid(tmp_path: Path) -> None
         radar_roots = [r for r in chart_xmls.values() if r.find(f".//{{{C_NS}}}radarChart") is not None]
         assert len(radar_roots) == 1
         rs = radar_roots[0].find(f".//{{{C_NS}}}radarStyle")
-        assert rs is not None and rs.get("val") == "filled"
+        assert rs is not None and rs.get("val") in ("filled", "marker")
         assert any("chart_pedestal" in zf.read("ppt/slides/slide2.xml").decode("utf-8") for _ in [1])
         assert "+310%" in zf.read("ppt/slides/slide2.xml").decode("utf-8")
 

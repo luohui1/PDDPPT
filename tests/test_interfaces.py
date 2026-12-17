@@ -8,7 +8,6 @@ import urllib.request
 
 from openppt.cli import main as cli_main
 from openppt.mcp_server import handle_rpc_request
-from openppt.studio import create_studio_server
 from openppt.vault.credentials import get_secret
 
 
@@ -75,35 +74,6 @@ def test_mcp_rpc_roundtrip(tmp_path: Path) -> None:
     payload = json.loads(build_resp["result"]["content"][0]["text"])
     assert payload["audit"]["hard_issues"] == 0
     assert out_pptx.is_file()
-
-
-def test_studio_http_endpoints() -> None:
-    srv = create_studio_server("127.0.0.1", 0)
-    port = srv.server_address[1]
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/info", timeout=5) as r:
-            info = json.loads(r.read().decode("utf-8"))
-            assert len(info["palettes"]) == 12
-
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/export",
-            data=json.dumps({
-                "brief": {
-                    "topic": "Studio Export Test",
-                    "slides": [{"archetype": "cover", "title": "Studio Test"}],
-                }
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=10) as r:
-            blob = r.read()
-            assert blob[:2] == b"PK"
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 def test_source_contains_no_tokens() -> None:

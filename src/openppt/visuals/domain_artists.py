@@ -5,6 +5,7 @@ import io
 import math
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from ..ooxml.typography import resolve_font_path
@@ -684,3 +685,670 @@ def render_scientific_card_vignette(palette: Palette, title: str, idx: int, size
             d.line([(sw * 0.12, sh * 0.16), (sw * 0.12, sh * 0.82), (sw * 0.88, sh * 0.82)], fill=_rgb(palette.dark), width=2 * sc)
 
     return _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=False, scale=2, jpeg=False)
+
+
+# ---------------------------------------------------------------------------
+# 4. 4x-Supersampled 3D Chart Visual Accessories (Trend Arrow, Stage Pedestal, HUD Header)
+# ---------------------------------------------------------------------------
+
+def _horizontal_grad_masked(
+    size: tuple[int, int],
+    poly_pts: list[tuple[float, float]],
+    stops: list[tuple[float, tuple[int, int, int, int]]],
+) -> Image.Image:
+    """Create a horizontal multi-stop RGBA gradient clipped cleanly to an anti-aliased polygon."""
+    w, h = size
+    strip = Image.new("RGBA", (max(2, w), 1))
+    px = strip.load()
+    denom = max(1, w - 1)
+    sorted_stops = sorted(stops, key=lambda s: s[0])
+    for x in range(w):
+        t = x / denom
+        if t <= sorted_stops[0][0]:
+            px[x, 0] = sorted_stops[0][1]
+        elif t >= sorted_stops[-1][0]:
+            px[x, 0] = sorted_stops[-1][1]
+        else:
+            for i in range(len(sorted_stops) - 1):
+                t0, c0 = sorted_stops[i]
+                t1, c1 = sorted_stops[i + 1]
+                if t0 <= t <= t1:
+                    lt = (t - t0) / max(1e-6, t1 - t0)
+                    px[x, 0] = _lerp_c(c0, c1, lt)
+                    break
+    grad = strip.resize((w, h), Image.Resampling.BILINEAR)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).polygon(poly_pts, fill=255)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    out.paste(grad, (0, 0), mask)
+    return out
+
+
+def _directional_grad_masked(
+    size: tuple[int, int],
+    poly_pts: list[tuple[float, float]],
+    p_start: tuple[float, float],
+    p_end: tuple[float, float],
+    stops: list[tuple[float, tuple[int, int, int, int]]],
+    *,
+    mask_polys: list[list[tuple[float, float]]] | None = None,
+) -> Image.Image:
+    """Create a longitudinal multi-stop RGBA gradient along p_start -> p_end clipped cleanly to anti-aliased polygons."""
+    w, h = size
+    mask = Image.new("L", (w, h), 0)
+    md = ImageDraw.Draw(mask)
+    if poly_pts:
+        md.polygon(poly_pts, fill=255)
+    for mp in mask_polys or ():
+        if len(mp) >= 3:
+            md.polygon(mp, fill=255)
+    bbox = mask.getbbox()
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    if bbox is None:
+        return out
+
+    x0, y0, x1, y1 = bbox
+    dx = float(p_end[0] - p_start[0])
+    dy = float(p_end[1] - p_start[1])
+    denom = max(1e-6, dx * dx + dy * dy)
+    xs = np.arange(x0, x1, dtype=np.float32)[None, :] - float(p_start[0])
+    ys = np.arange(y0, y1, dtype=np.float32)[:, None] - float(p_start[1])
+    t = np.clip((xs * dx + ys * dy) / denom, 0.0, 1.0)
+
+    sorted_stops = sorted(stops, key=lambda s: s[0])
+    t_pts = np.array([s[0] for s in sorted_stops], dtype=np.float32)
+    rgba = np.zeros((y1 - y0, x1 - x0, 4), dtype=np.uint8)
+    for ch in range(4):
+        c_vals = np.array([s[1][ch] for s in sorted_stops], dtype=np.float32)
+        rgba[..., ch] = np.clip(np.interp(t, t_pts, c_vals), 0.0, 255.0).astype(np.uint8)
+
+    patch = Image.fromarray(rgba)
+    mask_crop = mask.crop((x0, y0, x1, y1))
+    out.paste(patch, (x0, y0), mask_crop)
+    return out
+
+
+def render_3d_trend_arrow_rgba(
+    palette: Palette,
+    *,
+    direction: str = "up",
+    size: tuple[int, int] = (960, 420),
+    start_norm: tuple[float, float] | None = None,
+    end_norm: tuple[float, float] | None = None,
+    c1_norm: tuple[float, float] | None = None,
+    c2_norm: tuple[float, float] | None = None,
+    accent_hex: str | None = None,
+) -> bytes:
+    """4x-supersampled C4D-style swept-wing beveled cubic-Bezier 3D glass-metallic ribbon arrow (RGBA)."""
+    dir_norm = "down" if str(direction).strip().lower() == "down" else "up"
+    tip_accent = clamp_hex(accent_hex) if accent_hex else clamp_hex(palette.highlight)
+    sn = (round(float(start_norm[0]), 3), round(float(start_norm[1]), 3)) if start_norm is not None else None
+    en = (round(float(end_norm[0]), 3), round(float(end_norm[1]), 3)) if end_norm is not None else None
+    c1n = (round(float(c1_norm[0]), 3), round(float(c1_norm[1]), 3)) if c1_norm is not None else None
+    c2n = (round(float(c2_norm[0]), 3), round(float(c2_norm[1]), 3)) if c2_norm is not None else None
+    ck = (
+        "trend_arrow_v4",
+        palette.primary,
+        palette.accent,
+        tip_accent,
+        palette.dark,
+        palette.is_dark_stage,
+        dir_norm,
+        size,
+        sn,
+        en,
+        c1n,
+        c2n,
+    )
+    if ck in _VIS_CACHE:
+        return _VIS_CACHE[ck]
+
+    def _draw(img: Image.Image, draw: ImageDraw.ImageDraw, sw: int, sh: int, sc: int) -> None:
+        is_dark = palette.is_dark_stage
+        flip_y = dir_norm == "down"
+        sc_u = sc * max(0.65, size[0] / 960.0)
+
+        if sn is not None and en is not None:
+            p0 = (sn[0] * sw, sn[1] * sh)
+            p3 = (en[0] * sw, en[1] * sh)
+            if c1n is not None and c2n is not None:
+                p1 = (c1n[0] * sw, c1n[1] * sh)
+                p2 = (c2n[0] * sw, c2n[1] * sh)
+            else:
+                p1 = (p0[0] + (p3[0] - p0[0]) * 0.36, p0[1] + (p3[1] - p0[1]) * 0.14)
+                p2 = (p0[0] + (p3[0] - p0[0]) * 0.72, p0[1] + (p3[1] - p0[1]) * 0.48)
+        else:
+            def _pt(nx: float, ny: float) -> tuple[float, float]:
+                return (nx * sw, (1.0 - ny if flip_y else ny) * sh)
+
+            p0 = _pt(0.08, 0.84)
+            p1 = _pt(0.36, 0.78)
+            p2 = _pt(0.62, 0.48)
+            p3 = _pt(0.86, 0.22)
+
+        def _bezier(t: float) -> tuple[float, float]:
+            u = 1.0 - t
+            x = (u ** 3) * p0[0] + 3 * (u ** 2) * t * p1[0] + 3 * u * (t ** 2) * p2[0] + (t ** 3) * p3[0]
+            y = (u ** 3) * p0[1] + 3 * (u ** 2) * t * p1[1] + 3 * u * (t ** 2) * p2[1] + (t ** 3) * p3[1]
+            return (x, y)
+
+        def _bezier_tan(t: float) -> tuple[float, float]:
+            u = 1.0 - t
+            dx = 3 * (u ** 2) * (p1[0] - p0[0]) + 6 * u * t * (p2[0] - p1[0]) + 3 * (t ** 2) * (p3[0] - p2[0])
+            dy = 3 * (u ** 2) * (p1[1] - p0[1]) + 6 * u * t * (p2[1] - p1[1]) + 3 * (t ** 2) * (p3[1] - p2[1])
+            mag = max(1e-6, math.hypot(dx, dy))
+            return (dx / mag, dy / mag)
+
+        n_samp = 128
+        pts: list[tuple[float, float]] = []
+        tans: list[tuple[float, float]] = []
+        arc_s: list[float] = [0.0]
+        for i in range(n_samp + 1):
+            t = i / n_samp
+            pt = _bezier(t)
+            pts.append(pt)
+            tans.append(_bezier_tan(t))
+            if i > 0:
+                arc_s.append(arc_s[-1] + math.hypot(pt[0] - pts[-2][0], pt[1] - pts[-2][1]))
+
+        total_len = max(1.0, arc_s[-1])
+        head_len = min(total_len * 0.27, 74.0 * sc_u)
+        wing_span = min(total_len * 0.145, 35.0 * sc_u)
+        hw_tail = 2.8 * sc_u
+        hw_neck = min(14.5 * sc_u, wing_span * 0.43)
+
+        neck_idx = max(10, n_samp - 18)
+        for i in range(10, n_samp):
+            if total_len - arc_s[i] <= head_len:
+                neck_idx = i
+                break
+
+        tip_pt = pts[-1]
+        neck_pt = pts[neck_idx]
+        dx_h = tip_pt[0] - neck_pt[0]
+        dy_h = tip_pt[1] - neck_pt[1]
+        mag_h = max(1e-6, math.hypot(dx_h, dy_h))
+        tx_e, ty_e = dx_h / mag_h, dy_h / mag_h
+        nx_e, ny_e = ty_e, -tx_e
+        if ny_e > 0:
+            nx_e, ny_e = -nx_e, -ny_e
+
+        top_edge: list[tuple[float, float]] = []
+        bot_edge: list[tuple[float, float]] = []
+        spec_spine: list[tuple[float, float]] = []
+        neck_len = max(1.0, arc_s[neck_idx])
+        for i in range(neck_idx + 1):
+            u = arc_s[i] / neck_len
+            tx_i, ty_i = tans[i]
+            nx_i, ny_i = ty_i, -tx_i
+            if nx_i * nx_e + ny_i * ny_e < 0:
+                nx_i, ny_i = -nx_i, -ny_i
+            hw = hw_tail + (hw_neck - hw_tail) * (u ** 1.12)
+            cx, cy = pts[i]
+            top_edge.append((cx + nx_i * hw, cy + ny_i * hw))
+            bot_edge.append((cx - nx_i * hw, cy - ny_i * hw))
+            if u >= 0.14:
+                spec_spine.append((cx + nx_i * (hw * 0.30), cy + ny_i * (hw * 0.30)))
+
+        # Swept-back falcon arrowhead wings for sharper competition-grade silhouette
+        wing_back = head_len * 0.23
+        wing_top = (
+            neck_pt[0] - tx_e * wing_back + nx_e * wing_span,
+            neck_pt[1] - ty_e * wing_back + ny_e * wing_span,
+        )
+        wing_bot = (
+            neck_pt[0] - tx_e * wing_back - nx_e * wing_span,
+            neck_pt[1] - ty_e * wing_back - ny_e * wing_span,
+        )
+        arrow_poly = top_edge + [wing_top, tip_pt, wing_bot] + list(reversed(bot_edge))
+
+        # Soft directional energy aura around crest and arrowhead
+        crest_pt = pts[int(neck_idx * 0.65)]
+        head_mid = ((neck_pt[0] + tip_pt[0]) * 0.5, (neck_pt[1] + tip_pt[1]) * 0.5)
+        _add_radial_glow(img, int(crest_pt[0]), int(crest_pt[1]), int(48 * sc_u), palette.accent, peak_alpha=64 if is_dark else 22)
+        _add_radial_glow(img, int(head_mid[0]), int(head_mid[1]), int(60 * sc_u), tip_accent, peak_alpha=122 if is_dark else 42)
+        d = ImageDraw.Draw(img, "RGBA")
+
+        c_tail = _rgb(palette.accent)
+        c_pearl = _rgb(mix_hex(palette.accent, "FFFFFF", 0.72))
+        c_tip = _rgb(mix_hex(tip_accent, "FFFFFF", 0.22) if is_dark else tip_accent)
+        c_wall_lo = _rgb(mix_hex(palette.primary, palette.dark, 0.62))
+        c_wall_mid = _rgb(mix_hex(palette.accent, palette.dark, 0.45))
+        c_wall_hi = _rgb(mix_hex(tip_accent, palette.dark, 0.44))
+
+        # Glowing concentric launch node ring + sleek tapered wake capsules at p0
+        r_launch = 7.5 * sc_u
+        d.ellipse(
+            [p0[0] - r_launch, p0[1] - r_launch, p0[0] + r_launch, p0[1] + r_launch],
+            fill=(*c_tail, 65 if is_dark else 45),
+            outline=(*c_tail, 175),
+            width=max(1, int(1.6 * sc_u)),
+        )
+        r_core = 3.2 * sc_u
+        d.ellipse(
+            [p0[0] - r_core, p0[1] - r_core, p0[0] + r_core, p0[1] + r_core],
+            fill=(255, 255, 255, 220),
+        )
+        tx0, ty0 = tans[0]
+        nx0, ny0 = ty0, -tx0
+        for dist_b, seg_l, whw, al_w in (
+            (13.0 * sc_u, 10.5 * sc_u, 2.2 * sc_u, 130),
+            (28.0 * sc_u, 8.0 * sc_u, 1.7 * sc_u, 80),
+            (40.0 * sc_u, 5.5 * sc_u, 1.2 * sc_u, 40),
+        ):
+            wx0, wy0 = p0[0] - tx0 * dist_b, p0[1] - ty0 * dist_b
+            wx1, wy1 = wx0 - tx0 * seg_l, wy0 - ty0 * seg_l
+            cap_poly = [
+                (wx0 + nx0 * whw, wy0 + ny0 * whw),
+                (wx0 - nx0 * whw, wy0 - ny0 * whw),
+                (wx1 - nx0 * whw * 0.65, wy1 - ny0 * whw * 0.65),
+                (wx1 + nx0 * whw * 0.65, wy1 + ny0 * whw * 0.65),
+            ]
+            d.polygon(cap_poly, fill=(*c_tail, al_w if is_dark else max(30, al_w - 30)))
+
+        # Layer 1: Unified seamless 3D extruded thickness wall
+        ext_dx = -3.4 * sc_u
+        ext_dy = 9.2 * sc_u
+
+        def _shift(pt: tuple[float, float]) -> tuple[float, float]:
+            return (pt[0] + ext_dx, pt[1] + ext_dy)
+
+        ext_polys: list[list[tuple[float, float]]] = [[_shift(pt) for pt in arrow_poly]]
+        for i in range(len(bot_edge) - 1):
+            ext_polys.append([bot_edge[i], bot_edge[i + 1], _shift(bot_edge[i + 1]), _shift(bot_edge[i])])
+        for e0, e1 in ((bot_edge[-1], wing_bot), (wing_bot, tip_pt), (wing_top, top_edge[-1])):
+            ext_polys.append([e0, e1, _shift(e1), _shift(e0)])
+
+        ext_layer = _directional_grad_masked(
+            (sw, sh),
+            ext_polys[0],
+            p0,
+            tip_pt,
+            [
+                (0.0, (*c_wall_lo, 20)),
+                (0.16, (*c_wall_lo, 195)),
+                (0.62, (*c_wall_mid, 232)),
+                (0.82, (*c_wall_hi, 242)),
+                (1.0, (*c_wall_hi, 248)),
+            ],
+            mask_polys=ext_polys[1:],
+        )
+        img.alpha_composite(ext_layer)
+
+        # Layer 2: Unified top luminous beveled glass-metallic ribbon + arrowhead (pearl bridge prevents complementary RGB mud)
+        top_layer = _directional_grad_masked(
+            (sw, sh),
+            arrow_poly,
+            p0,
+            tip_pt,
+            [
+                (0.0, (*c_tail, 75)),
+                (0.16, (*c_tail, 218)),
+                (0.54, (*c_tail, 244)),
+                (0.72, (*c_pearl, 250)),
+                (0.86, (*c_tip, 255)),
+                (1.0, _rgb(mix_hex(tip_accent, "FFFFFF", 0.58)) + (255,)),
+            ],
+        )
+        img.alpha_composite(top_layer)
+
+        # Layer 2.5: Split-facet dark/light Shading on Lower Arrowhead Half for True 3D Diamond Head
+        lower_facet = [neck_pt, tip_pt, wing_bot, bot_edge[-1]]
+        facet_ov = _directional_grad_masked(
+            (sw, sh),
+            lower_facet,
+            neck_pt,
+            tip_pt,
+            [
+                (0.0, (*c_wall_hi, 78)),
+                (1.0, (*c_wall_hi, 42)),
+            ],
+        )
+        img.alpha_composite(facet_ov)
+
+        # Layer 3: Specular highlight spine & crisp laser-beveled edges
+        rim_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        rd = ImageDraw.Draw(rim_ov)
+        if len(spec_spine) >= 2:
+            spec_curve = spec_spine + [neck_pt, tip_pt]
+            for i in range(len(spec_curve) - 1):
+                al_sp = round(65 + 140 * (i / max(1, len(spec_curve) - 1)))
+                rd.line([spec_curve[i], spec_curve[i + 1]], fill=(255, 255, 255, al_sp), width=max(2, int(2.1 * sc_u)))
+
+        hi_rim = _rgb(mix_hex(tip_accent, "FFFFFF", 0.78))
+        start_rim_i = max(1, len(top_edge) // 8)
+        for i in range(start_rim_i, len(top_edge) - 1):
+            t_r = (i - start_rim_i) / max(1, len(top_edge) - 1 - start_rim_i)
+            rd.line([top_edge[i], top_edge[i + 1]], fill=(*hi_rim, round(80 + 165 * t_r)), width=max(2, int(2.3 * sc_u)))
+        rd.line([top_edge[-1], wing_top, tip_pt], fill=(255, 255, 255, 245), width=max(2, int(2.6 * sc_u)))
+        rd.line([tip_pt, wing_bot, bot_edge[-1]], fill=(*c_tip, 220), width=max(2, int(1.8 * sc_u)))
+        img.alpha_composite(rim_ov)
+        _add_radial_glow(img, int(tip_pt[0]), int(tip_pt[1]), int(16 * sc_u), "FFFFFF", peak_alpha=150 if is_dark else 70)
+
+    out = _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=True, scale=4)
+    _VIS_CACHE[ck] = out
+    return out
+
+
+def render_holo_stage_pedestal_rgba(
+    palette: Palette,
+    *,
+    kind: str = "platform",
+    size: tuple[int, int] = (1400, 260),
+) -> bytes:
+    """3x-supersampled multi-layer isometric holographic stage pedestal ('platform' or 'disc')."""
+    kind_norm = "disc" if str(kind).strip().lower() == "disc" else "platform"
+    ck = (
+        "holo_ped_v3",
+        kind_norm,
+        palette.primary,
+        palette.accent,
+        palette.highlight,
+        palette.card_bg,
+        palette.dark,
+        palette.is_dark_stage,
+        size,
+    )
+    if ck in _VIS_CACHE:
+        return _VIS_CACHE[ck]
+
+    def _draw(img: Image.Image, draw: ImageDraw.ImageDraw, sw: int, sh: int, sc: int) -> None:
+        is_dark = palette.is_dark_stage
+        cx = sw * 0.5
+
+        if kind_norm == "disc":
+            cy = sh * 0.50
+            # Under-disc ambient drop shadow + upward spotlight bloom
+            sh_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(sh_ov)
+            rx_s, ry_s = sw * 0.42, sh * 0.34
+            sd.ellipse(
+                [cx - rx_s, cy - ry_s + 14 * sc, cx + rx_s, cy + ry_s + 14 * sc],
+                fill=_rgba(palette.dark, 155 if is_dark else 42),
+            )
+            sh_ov = sh_ov.filter(ImageFilter.GaussianBlur(max(4, 10 * sc)))
+            img.alpha_composite(sh_ov)
+            _add_radial_glow(img, int(cx), int(cy), int(sw * 0.38), palette.accent, peak_alpha=155 if is_dark else 52)
+            d = ImageDraw.Draw(img, "RGBA")
+
+            # Outer segmented telemetry ring + 24 degree calibration ticks
+            rx0, ry0 = sw * 0.46, sh * 0.37
+            for st_deg, en_deg in ((12, 78), (102, 168), (192, 258), (282, 348)):
+                d.arc(
+                    [cx - rx0, cy - ry0, cx + rx0, cy + ry0],
+                    start=st_deg,
+                    end=en_deg,
+                    fill=_rgba(palette.accent, 185 if is_dark else 135),
+                    width=max(2, int(2.4 * sc)),
+                )
+            for k in range(24):
+                ar = math.radians(k * 15)
+                is_card = (k % 6 == 0)
+                r_in = 0.92 if is_card else 0.96
+                r_out = 1.05 if is_card else 1.015
+                col_t = _rgba(palette.highlight if is_card else palette.accent, 230 if is_card else 135)
+                w_t = max(2, int((2.8 if is_card else 1.5) * sc))
+                d.line(
+                    [
+                        (cx + math.cos(ar) * rx0 * r_in, cy + math.sin(ar) * ry0 * r_in),
+                        (cx + math.cos(ar) * rx0 * r_out, cy + math.sin(ar) * ry0 * r_out),
+                    ],
+                    fill=col_t,
+                    width=w_t,
+                )
+
+            # Extruded 3D thickness rim beneath main disc
+            rx1, ry1 = sw * 0.38, sh * 0.30
+            ext_y = 11.0 * sc
+            d.ellipse(
+                [cx - rx1, cy - ry1 + ext_y, cx + rx1, cy + ry1 + ext_y],
+                fill=_rgba(mix_hex(palette.primary, palette.dark, 0.45), 225 if is_dark else 115),
+                outline=_rgba(palette.primary, 225),
+                width=max(2, int(2.4 * sc)),
+            )
+
+            # Main smoked-glass reflective projection disc
+            disc_fill = _rgba(mix_hex(palette.card_bg, palette.primary, 0.32), 215 if is_dark else 130)
+            d.ellipse(
+                [cx - rx1, cy - ry1, cx + rx1, cy + ry1],
+                fill=disc_fill,
+                outline=_rgba(mix_hex(palette.accent, "FFFFFF", 0.48), 240),
+                width=max(2, int(3.0 * sc)),
+            )
+
+            # Concentric scan rings & floor reflection core composited over smoked-glass disc
+            ring_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+            rg_d = ImageDraw.Draw(ring_ov)
+            rx2, ry2 = sw * 0.28, sh * 0.22
+            rg_d.ellipse(
+                [cx - rx2, cy - ry2, cx + rx2, cy + ry2],
+                fill=_rgba(palette.accent, 68 if is_dark else 38),
+                outline=_rgba(palette.highlight, 215),
+                width=max(2, int(2.1 * sc)),
+            )
+            rx3, ry3 = sw * 0.16, sh * 0.125
+            rg_d.ellipse(
+                [cx - rx3, cy - ry3, cx + rx3, cy + ry3],
+                fill=_rgba(palette.highlight, 84 if is_dark else 44),
+                outline=_rgba("FFFFFF" if is_dark else palette.primary, 195),
+                width=max(1, int(1.6 * sc)),
+            )
+            img.alpha_composite(ring_ov)
+            # Soft glowing center projector bloom & front specular highlight arc via alpha_composite
+            _add_radial_glow(img, int(cx), int(cy), int(rx2 * 0.85), palette.highlight, peak_alpha=105 if is_dark else 36)
+            arc_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+            ImageDraw.Draw(arc_ov).arc(
+                [cx - rx1, cy - ry1, cx + rx1, cy + ry1],
+                start=20,
+                end=160,
+                fill=_rgba("FFFFFF" if is_dark else palette.accent, 235),
+                width=max(2, int(2.6 * sc)),
+            )
+            img.alpha_composite(arc_ov)
+            return
+
+        # kind == "platform": Multi-layer isometric smoked-glass holographic stage platform
+        haze_h = int(sh * 0.34)
+        haze_w = int(sw * 0.84)
+        haze_strip = _vertical_grad(
+            haze_w,
+            max(2, haze_h),
+            _rgba(palette.accent, 0),
+            _rgba(palette.accent, 64 if is_dark else 22),
+        )
+        # Smooth horizontal cosine taper so haze never shows rectangular vertical edges
+        haze_arr = np.array(haze_strip, dtype=np.float32)
+        hx_taper = np.clip(np.sin(np.linspace(0.0, math.pi, haze_w, dtype=np.float32)), 0.0, 1.0)[None, :] ** 0.75
+        haze_arr[..., 3] *= hx_taper
+        img.alpha_composite(Image.fromarray(np.clip(haze_arr, 0, 255).astype(np.uint8)), (int(sw * 0.08), 0))
+
+        # Under-stage ambient drop shadow
+        sh_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sh_ov)
+        sd.polygon(
+            [(sw * 0.035, sh * 0.72), (sw * 0.965, sh * 0.72), (sw * 0.935, sh * 0.93), (sw * 0.065, sh * 0.93)],
+            fill=_rgba(palette.dark, 195 if is_dark else 46),
+        )
+        sh_ov = sh_ov.filter(ImageFilter.GaussianBlur(max(3, 7 * sc)))
+        img.alpha_composite(sh_ov)
+        _add_radial_glow(img, int(cx), int(sh * 0.56), int(sw * 0.34), palette.accent, peak_alpha=95 if is_dark else 28)
+        d = ImageDraw.Draw(img, "RGBA")
+
+        # Recessed sub-tier hardware dock plinth
+        sub_poly = [(sw * 0.056, sh * 0.74), (sw * 0.944, sh * 0.74), (sw * 0.926, sh * 0.86), (sw * 0.074, sh * 0.86)]
+        d.polygon(
+            sub_poly,
+            fill=_rgba(mix_hex(palette.dark, palette.primary, 0.25), 232 if is_dark else 75),
+            outline=_rgba(palette.primary, 175 if is_dark else 95),
+            width=max(1, int(1.6 * sc)),
+        )
+
+        # Smoked-glass perspective top deck
+        p_tl = (sw * 0.102, sh * 0.16)
+        p_tr = (sw * 0.898, sh * 0.16)
+        p_br = (sw * 0.968, sh * 0.61)
+        p_bl = (sw * 0.032, sh * 0.61)
+        deck_poly = [p_tl, p_tr, p_br, p_bl]
+        deck_fill = _horizontal_grad_masked(
+            (sw, sh),
+            deck_poly,
+            [
+                (0.0, _rgba(mix_hex(palette.dark, palette.primary, 0.42), 225 if is_dark else 115)),
+                (0.35, _rgba(mix_hex(palette.card_bg, palette.accent, 0.24), 212 if is_dark else 96)),
+                (0.50, _rgba(mix_hex(palette.card_bg, palette.accent, 0.36), 218 if is_dark else 104)),
+                (0.65, _rgba(mix_hex(palette.card_bg, palette.accent, 0.24), 212 if is_dark else 96)),
+                (1.0, _rgba(mix_hex(palette.dark, palette.primary, 0.42), 225 if is_dark else 115)),
+            ],
+        )
+        img.alpha_composite(deck_fill)
+
+        # Subtle glossy diagonal glass sheen across smoked top surface
+        sheen = _directional_grad_masked(
+            (sw, sh),
+            deck_poly,
+            (sw * 0.18, sh * 0.16),
+            (sw * 0.62, sh * 0.61),
+            [
+                (0.0, (255, 255, 255, 0)),
+                (0.42, (255, 255, 255, 26 if is_dark else 36)),
+                (0.58, (255, 255, 255, 0)),
+                (1.0, (255, 255, 255, 0)),
+            ],
+        )
+        img.alpha_composite(sheen)
+        # Converging perspective micro-grid lines & rails composited cleanly over smoked glass
+        grid_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(grid_ov)
+        grid_rgb = _rgb(palette.accent)
+        for k in range(1, 12):
+            u = k / 12.0
+            bx = p_tl[0] + (p_tr[0] - p_tl[0]) * u
+            fx = p_bl[0] + (p_br[0] - p_bl[0]) * u
+            gd.line([(bx, p_tl[1]), (fx, p_bl[1])], fill=(*grid_rgb, 112 if is_dark else 72), width=max(1, int(1.5 * sc)))
+        for v in (0.20, 0.44, 0.70, 0.88):
+            lx = p_tl[0] + (p_bl[0] - p_tl[0]) * v
+            rx = p_tr[0] + (p_br[0] - p_tr[0]) * v
+            yy = p_tl[1] + (p_bl[1] - p_tl[1]) * v
+            gd.line([(lx, yy), (rx, yy)], fill=_rgba(palette.highlight, round((78 + 48 * v) if is_dark else 65)), width=max(1, int(1.4 * sc)))
+
+        # Crisp back & slanted side deck rails
+        gd.line([p_tl, p_tr], fill=_rgba(palette.accent, 165 if is_dark else 135), width=max(1, int(1.8 * sc)))
+        gd.line([p_bl, p_tl], fill=_rgba(mix_hex(palette.accent, "FFFFFF", 0.35), 220), width=max(2, int(2.2 * sc)))
+        gd.line([p_tr, p_br], fill=_rgba(mix_hex(palette.accent, "FFFFFF", 0.35), 220), width=max(2, int(2.2 * sc)))
+        img.alpha_composite(grid_ov)
+
+        # Luminous beveled neon front lip
+        bev_poly = [p_bl, p_br, (sw * 0.946, sh * 0.745), (sw * 0.054, sh * 0.745)]
+        bev_fill = _horizontal_grad_masked(
+            (sw, sh),
+            bev_poly,
+            [
+                (0.0, _rgba(palette.primary, 238 if is_dark else 195)),
+                (0.5, _rgba(mix_hex(palette.primary, palette.accent, 0.65), 245 if is_dark else 210)),
+                (1.0, _rgba(palette.primary, 238 if is_dark else 195)),
+            ],
+        )
+        img.alpha_composite(bev_fill)
+        d = ImageDraw.Draw(img, "RGBA")
+
+        d.line([p_bl, p_br], fill=_rgba(mix_hex(palette.accent, "FFFFFF", 0.62), 248), width=max(2, int(3.2 * sc)))
+        d.line([(sw * 0.054, sh * 0.745), (sw * 0.946, sh * 0.745)], fill=_rgba(palette.accent, 195), width=max(1, int(1.8 * sc)))
+
+        # Centered optical hotspot flare & corner bracket ticks composited cleanly via separate RGBA overlay
+        flare_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        fd = ImageDraw.Draw(flare_ov)
+        flare_w = int(sw * 0.48)
+        for dx in range(-flare_w // 2, flare_w // 2 + 1, 2 * sc):
+            t_f = max(0.0, 1.0 - abs(dx) / max(1.0, flare_w * 0.5))
+            al_f = round(235 * (t_f ** 2.2))
+            if al_f > 2:
+                fd.ellipse([cx + dx - 3 * sc, p_bl[1] - 2.2 * sc, cx + dx + 3 * sc, p_bl[1] + 2.2 * sc], fill=(255, 255, 255, al_f))
+
+        # Precision chamfered corner bracket ticks aligned cleanly along outer bevel edges
+        fd.line([(p_bl[0], p_bl[1]), (p_bl[0] + 34 * sc, p_bl[1])], fill=(255, 255, 255, 238), width=max(2, int(2.8 * sc)))
+        fd.line([(p_bl[0], p_bl[1]), (sw * 0.054, sh * 0.745)], fill=_rgba(palette.highlight, 225), width=max(2, int(2.2 * sc)))
+        fd.line([(p_br[0], p_br[1]), (p_br[0] - 34 * sc, p_br[1])], fill=(255, 255, 255, 238), width=max(2, int(2.8 * sc)))
+        fd.line([(p_br[0], p_br[1]), (sw * 0.946, sh * 0.745)], fill=_rgba(palette.highlight, 225), width=max(2, int(2.2 * sc)))
+        img.alpha_composite(flare_ov)
+
+    out = _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=True, scale=3)
+    _VIS_CACHE[ck] = out
+    return out
+
+
+def render_hud_chart_header_rgba(
+    palette: Palette,
+    *,
+    size: tuple[int, int] = (1200, 84),
+) -> bytes:
+    """4x-supersampled chamfered glowing HUD header ribbon with top/bottom laser lines and corner ticks."""
+    ck = ("hud_ch_hdr_v2", palette.primary, palette.accent, palette.highlight, palette.card_bg, palette.stage_bg_alt, palette.is_dark_stage, size)
+    if ck in _VIS_CACHE:
+        return _VIS_CACHE[ck]
+
+    def _draw(img: Image.Image, draw: ImageDraw.ImageDraw, sw: int, sh: int, sc: int) -> None:
+        is_dark = palette.is_dark_stage
+        mx, my = 4.0 * sc, 6.0 * sc
+        inner_h = sh - 2 * my
+        cut = inner_h * 0.32
+        poly = [
+            (mx + cut, my),
+            (sw - mx, my),
+            (sw - mx, sh - my - cut),
+            (sw - mx - cut, sh - my),
+            (mx, sh - my),
+            (mx, my + cut),
+        ]
+
+        if is_dark:
+            stops = [
+                (0.0, _rgba(mix_hex(palette.primary, palette.accent, 0.34), 215)),
+                (0.42, _rgba(mix_hex(palette.card_bg, palette.primary, 0.45), 192)),
+                (1.0, _rgba(mix_hex(palette.card_bg, palette.dark, 0.35), 160)),
+            ]
+        else:
+            stops = [
+                (0.0, _rgba(mix_hex(palette.stage_bg_alt, palette.primary, 0.16), 240)),
+                (0.55, _rgba(palette.stage_bg_alt, 225)),
+                (1.0, _rgba("FFFFFF", 215)),
+            ]
+        ribbon = _horizontal_grad_masked((sw, sh), poly, stops)
+        img.alpha_composite(ribbon)
+        d = ImageDraw.Draw(img, "RGBA")
+
+        # Left glowing power bar
+        bar_w = 6.0 * sc
+        bar_col = palette.highlight if is_dark else palette.primary
+        d.polygon(
+            [(mx + 2 * sc, my + cut), (mx + 2 * sc + bar_w, my + cut * 0.4), (mx + 2 * sc + bar_w, sh - my - 3 * sc), (mx + 2 * sc, sh - my - 3 * sc)],
+            fill=_rgba(bar_col, 240),
+        )
+
+        # Top & bottom crisp laser edges
+        top_c = mix_hex(palette.accent, "FFFFFF", 0.35) if is_dark else palette.primary
+        bot_c = palette.accent if is_dark else palette.card_border
+        d.line([(mx + cut, my), (sw - mx, my)], fill=_rgba(top_c, 225 if is_dark else 200), width=max(2, int(2.2 * sc)))
+        d.line([(mx, sh - my), (sw - mx - cut, sh - my)], fill=_rgba(bot_c, 195), width=max(1, int(1.6 * sc)))
+        d.line([(mx, my + cut), (mx + cut, my)], fill=_rgba(top_c, 235), width=max(2, int(2.2 * sc)))
+        d.line([(sw - mx, sh - my - cut), (sw - mx - cut, sh - my)], fill=_rgba(bot_c, 195), width=max(2, int(2.0 * sc)))
+
+        # Optical laser hot spot on top edge around x = 20%
+        if is_dark:
+            hx = sw * 0.22
+            hr = sw * 0.16
+            for dx in range(-int(hr), int(hr) + 1, 2 * sc):
+                tf = max(0.0, 1.0 - abs(dx) / max(1.0, hr))
+                d.ellipse([hx + dx - 2.5 * sc, my - 2 * sc, hx + dx + 2.5 * sc, my + 2 * sc], fill=(255, 255, 255, round(235 * (tf ** 2.0))))
+
+        # Top-right micro HUD brackets & slant ticks
+        tick_c = _rgba(palette.highlight if is_dark else palette.accent, 210)
+        arm = 16.0 * sc
+        d.line([(sw - mx - arm, my), (sw - mx, my), (sw - mx, my + arm)], fill=tick_c, width=max(2, int(2.4 * sc)))
+        d.line([(mx, sh - my - arm * 0.7), (mx, sh - my), (mx + arm, sh - my)], fill=tick_c, width=max(2, int(2.4 * sc)))
+        for k in range(3):
+            tx = sw - mx - (28 + k * 14) * sc
+            d.line([(tx, my + 4 * sc), (tx - 6 * sc, my + 12 * sc)], fill=tick_c, width=max(1, int(1.8 * sc)))
+
+    out = _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=True, scale=4)
+    _VIS_CACHE[ck] = out
+    return out

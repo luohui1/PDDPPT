@@ -319,10 +319,12 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             return base + 26.0 + (6.0 if slide.get("charts") else 0.0)
         return 0.0
     if target_scene == "market_charts":
-        if sc == "market_charts" and slide.get("charts"):
-            return base + 26.0 + min(12.0, len(slide["charts"]) * 4.0)
-        if slide.get("charts") and sc not in ("finance_equity",):
-            return base + 14.0
+        n_ch = len(slide.get("charts", []))
+        spark_pen = 16.0 if n_ch >= 4 else 0.0
+        if sc == "market_charts" and n_ch:
+            return base + 26.0 + min(8.0, n_ch * 4.0) - spark_pen
+        if n_ch and sc not in ("finance_equity",):
+            return base + 14.0 - spark_pen
         if sc == "market_overview":
             return base + 6.0
         return 0.0
@@ -331,8 +333,10 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             return base + 25.0 + (12.0 if slide.get("charts") else 0.0)
         return 0.0
     if target_scene == "experimental_results":
-        if slide.get("charts"):
-            return base + 22.0 + min(10.0, len(slide["charts"]) * 4.0)
+        n_ch = len(slide.get("charts", []))
+        spark_pen = 16.0 if n_ch >= 4 else 0.0
+        if n_ch:
+            return base + 22.0 + min(8.0, n_ch * 4.0) - spark_pen
         if sc in ("case_impact", "patents_awards", "market_charts"):
             return base + 14.0
         return 0.0
@@ -496,10 +500,10 @@ def plan_flagship_deck(
 
         deck_ident = f"{d.get('name', '')} {d.get('rel', '')}"
         poison_pen = 0.0
-        if any(p in deck_ident for p in ("04-低碳时代", "D007")):
+        if any(p in deck_ident for p in ("04-低碳时代", "D007", "45-智星鸿运", "藻类")):
             aq_low = (anchor_query or "").lower()
-            if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007")):
-                poison_pen = 18.0
+            if not any(q in aq_low for q in ("04-低碳时代", "低碳", "d007", "45-智星鸿运", "智星鸿运", "藻类")):
+                poison_pen = 26.0
 
         used: set[int] = set()
         strong_cov = 0
