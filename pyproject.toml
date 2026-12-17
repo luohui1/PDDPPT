@@ -22,9 +22,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/luohui1/openppt"
-Repository = "https://github.com/luohui1/openppt"
-Issues = "https://github.com/luohui1/openppt/issues"
+Homepage = "https://github.com/luohui1/PDDPPT"
+Repository = "https://github.com/luohui1/PDDPPT"
+Issues = "https://github.com/luohui1/PDDPPT/issues"
 
 [project.optional-dependencies]
 render = ["PyMuPDF>=1.24", "rembg>=2.0.50", "onnxruntime>=1.17"]
@@ -33,6 +33,7 @@ vault = ["huggingface_hub>=0.24", "modelscope>=1.14", "python-dotenv>=1.0"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
+pddppt = "openppt.cli:main"
 openppt = "openppt.cli:main"
 
 [tool.setuptools.packages.find]

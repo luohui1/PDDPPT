@@ -29,7 +29,7 @@
 ---
 
 > [!NOTE]
-> **品牌与包名说明**：本项目品牌正式定名为 **PDDPPT**。为保证现有工作流与 Agent 生态平滑兼容，当前 GitHub 仓库地址（`luohui1/openppt`）、Python 包名（`openppt`）、CLI 命令（`openppt`）与 Agent Skill 标识（`openppt`）保持不变，下方所有安装与调用指令均可直接复制运行。
+> **命令行与包名兼容说明**：本项目 GitHub 仓库已升级为 **`luohui1/PDDPPT`**，安装后同时提供 **`pddppt`** 与 **`openppt`** 两个完全等价的 CLI 命令入口（Python 内部包名保持 `openppt` 兼容现有脚本与 Agent Skill），下方所有命令均可直接复制运行。
 
 ## 📖 项目简介
 
@@ -132,14 +132,14 @@ flowchart LR
 包含云端母版拉取（`vault`）、论文 PDF 提取（`PyMuPDF`）与 `u2net` 神经网络前景抠图（`rembg` + `onnxruntime`）全套能力：
 
 ```bash
-pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/openppt.git"
+pip install -U "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
 ```
 
 ### 方式二：克隆源码开发安装
 
 ```bash
-git clone https://github.com/luohui1/openppt.git
-cd openppt
+git clone https://github.com/luohui1/PDDPPT.git
+cd PDDPPT
 pip install -e ".[vault,render]"
 ```
 
@@ -164,17 +164,17 @@ openppt fonts --sync --verify
 使用通用 Skills CLI 一键挂载（支持 Claude Code、Codex、Cursor、Windsurf、Cline 等）：
 
 ```bash
-npx skills add luohui1/openppt
+npx skills add luohui1/PDDPPT
 ```
 
 或按你使用的客户端克隆至对应的全局 Skill 目录：
 
 ```bash
 # Codex / Cursor / Antigravity 全局通用目录
-git clone https://github.com/luohui1/openppt.git ~/.agents/skills/openppt
+git clone https://github.com/luohui1/PDDPPT.git ~/.agents/skills/pddppt
 
 # Claude Code 专属目录
-git clone https://github.com/luohui1/openppt.git ~/.claude/skills/openppt
+git clone https://github.com/luohui1/PDDPPT.git ~/.claude/skills/pddppt
 ```
 
 ### 2. 挂载为标准 MCP Server（`openppt mcp`）
@@ -353,7 +353,7 @@ openppt rewrite work/custom_assembled.pptx \
 ## 📁 仓库目录结构
 
 ```text
-openppt/
+PDDPPT/
 ├── SKILL.md                      # AI Agent 一轮高水准直出核心技能规范
 ├── pyproject.toml                # Python 包构建与可选依赖定义 (vault / render / cutout)
 ├── docs/assets/                  # 明暗自适应 PDDPPT Logo 与 PowerPoint COM 实拍成品展板
