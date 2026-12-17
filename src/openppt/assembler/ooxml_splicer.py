@@ -26,21 +26,6 @@ REL_TYPE_TAGS = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 
 CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
 AUDIO_VIDEO_EXTS = (".mp3", ".wav", ".m4a", ".wma", ".aac", ".ogg", ".mp4", ".avi", ".wmv", ".mov")
-INCOMPRESSIBLE_ZIP_EXTS = (
-    ".png", ".jpg", ".jpeg", ".webp", ".gif",
-    ".fntdata", ".odttf", ".ttf", ".otf",
-    ".xlsx", ".xlsm", ".mp4", ".mp3", ".wav", ".m4a",
-)
-
-
-def write_pptx_zip(out_pptx: str | Path, out_map: dict[str, bytes]) -> None:
-    """Write OOXML package map using ZIP_STORED for binary media/fonts and ZIP_DEFLATED for XML."""
-    out_p = Path(out_pptx)
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(str(out_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
-        for k, v in out_map.items():
-            ctype = zipfile.ZIP_STORED if k.lower().endswith(INCOMPRESSIBLE_ZIP_EXTS) else zipfile.ZIP_DEFLATED
-            zout.writestr(k, v, compress_type=ctype)
 
 
 def _rels_path_for(part_path: str) -> str:
@@ -213,79 +198,12 @@ def strip_audio_video_and_broken_slide_links(
         files_map[sp_path] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
 
 
-def _prune_unreferenced_slide_layouts(files_map: dict[str, bytes]) -> int:
-    """Prune slideLayouts not referenced by any slide while keeping >=1 layout per slideMaster."""
-    active_layouts: Set[str] = set()
-    for p, blob in files_map.items():
-        if p.startswith("ppt/slides/_rels/slide") and p.endswith(".xml.rels"):
-            owner = p.replace("/_rels/", "/").removesuffix(".rels")
-            if owner not in files_map:
-                continue
-            try:
-                r_root = ET.fromstring(blob)
-            except Exception:
-                continue
-            for rel in r_root:
-                if rel.get("TargetMode") == "External":
-                    continue
-                if (rel.get("Type") or "") == REL_TYPE_LAYOUT:
-                    active_layouts.add(_resolve_rel_target(owner, rel.get("Target", "")))
-
-    if not active_layouts:
-        return 0
-
-    pruned = 0
-    for mp in [k for k in list(files_map.keys()) if k.startswith("ppt/slideMasters/slideMaster") and k.endswith(".xml")]:
-        m_rels_p = _rels_path_for(mp)
-        if m_rels_p not in files_map:
-            continue
-        try:
-            m_root = ET.fromstring(files_map[mp])
-            m_rels = ET.fromstring(files_map[m_rels_p])
-        except Exception:
-            continue
-
-        layout_rels = [
-            rel for rel in list(m_rels)
-            if rel.get("TargetMode") != "External" and (rel.get("Type") or "") == REL_TYPE_LAYOUT
-        ]
-        if len(layout_rels) <= 1:
-            continue
-
-        kept_rids: Set[str] = set()
-        for rel in layout_rels:
-            tgt = _resolve_rel_target(mp, rel.get("Target", ""))
-            if tgt in active_layouts:
-                kept_rids.add(rel.get("Id") or "")
-        if not kept_rids:
-            kept_rids.add(layout_rels[0].get("Id") or "")
-
-        dropped_rids: Set[str] = set()
-        for rel in layout_rels:
-            rid = rel.get("Id") or ""
-            if rid not in kept_rids:
-                m_rels.remove(rel)
-                dropped_rids.add(rid)
-                pruned += 1
-
-        if dropped_rids:
-            lay_lst = m_root.find(f"{{{P_NS}}}sldLayoutIdLst")
-            if lay_lst is not None:
-                for lid in list(lay_lst):
-                    if lid.get(f"{{{R_NS}}}id") in dropped_rids:
-                        lay_lst.remove(lid)
-            files_map[mp] = ET.tostring(m_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
-            files_map[m_rels_p] = ET.tostring(m_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
-    return pruned
-
-
 def _gc_and_pack_pptx(
     files_map: dict[str, bytes],
     out_pptx: str | Path,
     max_raster_dim: int = 2048,
 ) -> dict[str, Any]:
-    """Run layout pruning, privacy sanitization, BFS reachability GC, and write compact `.pptx`."""
-    _prune_unreferenced_slide_layouts(files_map)
+    """Run privacy sanitization, BFS reachability garbage collection from `_rels/.rels`, and write compact `.pptx`."""
     sanitize_pptx_zmap(files_map, title="OpenPPT Assembled Scaffold")
     reachable: Set[str] = {"[Content_Types].xml", "_rels/.rels"}
     queue: list[str] = ["_rels/.rels"]
@@ -327,7 +245,10 @@ def _gc_and_pack_pptx(
             out_map[p] = files_map[p]
 
     out_p = Path(out_pptx)
-    write_pptx_zip(out_p, out_map)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(str(out_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for k, v in out_map.items():
+            zout.writestr(k, v)
     return {
         "parts_kept": len(out_map),
         "parts_dropped": max(0, len(files_map) - len(out_map)),
@@ -335,11 +256,42 @@ def _gc_and_pack_pptx(
     }
 
 
-def _pick_cleanest_existing_anchor_layout(anchor_map: dict[str, bytes]) -> str:
+def _pick_cleanest_existing_anchor_layout(
+    anchor_map: dict[str, bytes],
+    anchor_slides: Optional[list[str]] = None,
+) -> str:
+    # Identify which slideMaster(s) are actually used by the anchor deck's content slides
+    # so donor slides NEVER attach to an unused orphan white default Office slideMaster!
+    active_masters: Set[str] = set()
+    active_layouts: Set[str] = set()
+    slides_to_check = list(anchor_slides or [])
+    if len(slides_to_check) > 2:
+        slides_to_check = slides_to_check[1:-1] or slides_to_check
+    for sp in slides_to_check:
+        rp = _rels_path_for(sp)
+        if rp not in anchor_map:
+            continue
+        for r in ET.fromstring(anchor_map[rp]):
+            if r.get("Type") == REL_TYPE_LAYOUT:
+                lp = _resolve_rel_target(sp, r.get("Target", ""))
+                active_layouts.add(lp)
+                lrp = _rels_path_for(lp)
+                if lrp in anchor_map:
+                    for lr in ET.fromstring(anchor_map[lrp]):
+                        if lr.get("Type") == REL_TYPE_MASTER:
+                            active_masters.add(_resolve_rel_target(lp, lr.get("Target", "")))
+
     best_path: Optional[str] = None
     best_score = 10**9
     for k, blob in anchor_map.items():
         if k.startswith("ppt/slideLayouts/slideLayout") and k.endswith(".xml"):
+            lrp = _rels_path_for(k)
+            lay_master = ""
+            if lrp in anchor_map:
+                for lr in ET.fromstring(anchor_map[lrp]):
+                    if lr.get("Type") == REL_TYPE_MASTER:
+                        lay_master = _resolve_rel_target(k, lr.get("Target", ""))
+                        break
             root = ET.fromstring(blob)
             ltype = (root.get("type") or "").lower()
             sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
@@ -349,7 +301,9 @@ def _pick_cleanest_existing_anchor_layout(anchor_map: dict[str, bytes]) -> str:
                     ln = ch.tag.split("}")[-1]
                     if ln in ("sp", "pic", "grpSp", "graphicFrame") and ch.find(f".//{{{P_NS}}}ph") is None:
                         non_ph += 1
-            score = non_ph * 10 + (0 if ltype == "blank" else 3)
+            master_pen = 0 if (not active_masters or lay_master in active_masters) else 5000
+            active_lay_bonus = -2 if k in active_layouts else 0
+            score = master_pen + non_ph * 10 + (0 if ltype == "blank" else 3) + active_lay_bonus
             if score < best_score:
                 best_score = score
                 best_path = k
@@ -358,151 +312,15 @@ def _pick_cleanest_existing_anchor_layout(anchor_map: dict[str, bytes]) -> str:
     return best_path
 
 
-def _resolve_donor_theme_hex_map(
+def extract_inherited_bg_or_backdrops(
     donor_map: dict[str, bytes],
     slide_path: str,
-    layout_part: Optional[str],
-    master_part: Optional[str],
-) -> dict[str, str]:
-    """Build schemeClr alias -> 6-char hex lookup for `slide_path` using donor clrMap + theme."""
-    from ..palettes import apply_color_transforms
-
-    theme_part: Optional[str] = None
-    if master_part and _rels_path_for(master_part) in donor_map:
-        try:
-            for r in ET.fromstring(donor_map[_rels_path_for(master_part)]):
-                if r.get("TargetMode") != "External" and (r.get("Type") or "").endswith("/theme"):
-                    cand = _resolve_rel_target(master_part, r.get("Target", ""))
-                    if cand in donor_map:
-                        theme_part = cand
-                        break
-        except Exception:
-            pass
-    if not theme_part:
-        themes = sorted(k for k in donor_map if k.startswith("ppt/theme/theme") and k.endswith(".xml"))
-        theme_part = themes[0] if themes else None
-
-    raw_slots: dict[str, str] = {
-        "dk1": "000000",
-        "lt1": "FFFFFF",
-        "dk2": "1F2937",
-        "lt2": "E5E7EB",
-    }
-    if theme_part and theme_part in donor_map:
-        try:
-            t_root = ET.fromstring(donor_map[theme_part])
-            cs = t_root.find(f".//{{{A_NS}}}clrScheme")
-            if cs is not None:
-                for ch in cs:
-                    sname = ch.tag.split("}")[-1]
-                    if len(ch) == 0:
-                        continue
-                    cn = ch[0]
-                    cln = cn.tag.split("}")[-1]
-                    hx: Optional[str] = None
-                    if cln == "srgbClr":
-                        hx = (cn.get("val") or "").strip().upper()
-                    elif cln == "sysClr":
-                        hx = (cn.get("lastClr") or "").strip().upper()
-                        if not hx:
-                            hx = "FFFFFF" if "window" in (cn.get("val") or "").lower() and "text" not in (cn.get("val") or "").lower() else "000000"
-                    if hx and len(hx) == 6:
-                        eff, _ = apply_color_transforms(hx, [t for t in cn if isinstance(t.tag, str)])
-                        raw_slots[sname] = eff.upper()
-        except Exception:
-            pass
-
-    clr_map = {
-        "bg1": "lt1",
-        "tx1": "dk1",
-        "bg2": "lt2",
-        "tx2": "dk2",
-        "accent1": "accent1",
-        "accent2": "accent2",
-        "accent3": "accent3",
-        "accent4": "accent4",
-        "accent5": "accent5",
-        "accent6": "accent6",
-        "hlink": "hlink",
-        "folHlink": "folHlink",
-    }
-    if master_part and master_part in donor_map:
-        try:
-            cm = ET.fromstring(donor_map[master_part]).find(f"{{{P_NS}}}clrMap")
-            if cm is not None:
-                for k, v in cm.attrib.items():
-                    if k in clr_map and v:
-                        clr_map[k] = v
-        except Exception:
-            pass
-    for holder in (layout_part, slide_path):
-        if holder and holder in donor_map:
-            try:
-                ovr = ET.fromstring(donor_map[holder]).find(f"{{{P_NS}}}clrMapOvr/{{{A_NS}}}overrideClrMapping")
-                if ovr is not None:
-                    for k, v in ovr.attrib.items():
-                        if k in clr_map and v:
-                            clr_map[k] = v
-            except Exception:
-                pass
-
-    resolved = dict(raw_slots)
-    for alias, target in clr_map.items():
-        if target in raw_slots:
-            resolved[alias] = raw_slots[target]
-    return resolved
-
-
-def _resolve_scheme_colors_in_bg_el(bg_el: ET._Element, clr_lookup: dict[str, str]) -> ET._Element:
-    """Materialize `<a:schemeClr>` inside `<p:bg>` into `<a:srgbClr>` using the donor's own theme."""
-    from ..palettes import apply_color_transforms
-
-    bg_ref = bg_el.find(f"{{{P_NS}}}bgRef")
-    if bg_ref is not None and bg_el.find(f"{{{P_NS}}}bgPr") is None:
-        sc = bg_ref.find(f"{{{A_NS}}}schemeClr")
-        sr = bg_ref.find(f"{{{A_NS}}}srgbClr")
-        base_hx: Optional[str] = None
-        xforms: list[ET._Element] = []
-        if sc is not None:
-            key = (sc.get("val") or "").strip()
-            base_hx = clr_lookup.get(key)
-            xforms = [c for c in sc if isinstance(c.tag, str)]
-        elif sr is not None:
-            base_hx = (sr.get("val") or "").strip().upper()
-            xforms = [c for c in sr if isinstance(c.tag, str)]
-        if base_hx and len(base_hx) == 6:
-            eff_hx, _ = apply_color_transforms(base_hx, xforms)
-            new_bg = ET.Element(f"{{{P_NS}}}bg")
-            bg_pr = ET.SubElement(new_bg, f"{{{P_NS}}}bgPr")
-            sf = ET.SubElement(bg_pr, f"{{{A_NS}}}solidFill")
-            ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=eff_hx.upper())
-            ET.SubElement(bg_pr, f"{{{A_NS}}}effectLst")
-            return new_bg
-
-    for sc in list(bg_el.findall(f".//{{{A_NS}}}schemeClr")):
-        key = (sc.get("val") or "").strip()
-        if not key or key == "phClr" or key not in clr_lookup:
-            continue
-        parent = sc.getparent()
-        if parent is None:
-            continue
-        sr_new = ET.Element(f"{{{A_NS}}}srgbClr", val=clr_lookup[key].upper())
-        for child in list(sc):
-            sr_new.append(copy.deepcopy(child))
-        idx = list(parent).index(sc)
-        parent.remove(sc)
-        parent.insert(idx, sr_new)
-    return bg_el
-
-
-def _extract_inherited_bg_with_clr_map(
-    donor_map: dict[str, bytes],
-    slide_path: str,
-) -> Tuple[Optional[ET._Element], Optional[str], list[Tuple[ET._Element, str]], dict[str, str]]:
-    """Walk `slide -> slideLayout -> slideMaster` to materialize `<p:bg>`, backdrops, and donor theme colors."""
+) -> Tuple[Optional[ET._Element], Optional[str], list[Tuple[ET._Element, str]]]:
+    """Walk `slide -> slideLayout -> slideMaster` to materialize `<p:bg>` or full-canvas backdrops."""
     sl_root = ET.fromstring(donor_map[slide_path])
     cSld = sl_root.find(f"{{{P_NS}}}cSld")
-    slide_has_own_bg = cSld is not None and cSld.find(f"{{{P_NS}}}bg") is not None
+    if cSld is not None and cSld.find(f"{{{P_NS}}}bg") is not None:
+        return None, None, []
 
     layout_part: Optional[str] = None
     master_part: Optional[str] = None
@@ -518,21 +336,18 @@ def _extract_inherited_bg_with_clr_map(
                 master_part = _resolve_rel_target(layout_part, r.get("Target", ""))
                 break
 
-    clr_lookup = _resolve_donor_theme_hex_map(donor_map, slide_path, layout_part, master_part)
-
     found_bg: Optional[ET._Element] = None
     bg_owner: Optional[str] = None
-    if not slide_has_own_bg:
-        for anc in (layout_part, master_part):
-            if anc and anc in donor_map:
-                anc_root = ET.fromstring(donor_map[anc])
-                anc_csld = anc_root.find(f"{{{P_NS}}}cSld")
-                if anc_csld is not None:
-                    bg_el = anc_csld.find(f"{{{P_NS}}}bg")
-                    if bg_el is not None:
-                        found_bg = _resolve_scheme_colors_in_bg_el(copy.deepcopy(bg_el), clr_lookup)
-                        bg_owner = anc
-                        break
+    for anc in (layout_part, master_part):
+        if anc and anc in donor_map:
+            anc_root = ET.fromstring(donor_map[anc])
+            anc_csld = anc_root.find(f"{{{P_NS}}}cSld")
+            if anc_csld is not None:
+                bg_el = anc_csld.find(f"{{{P_NS}}}bg")
+                if bg_el is not None:
+                    found_bg = copy.deepcopy(bg_el)
+                    bg_owner = anc
+                    break
 
     pres_d = ET.fromstring(donor_map["ppt/presentation.xml"])
     sz_el = pres_d.find(f"{{{P_NS}}}sldSz")
@@ -545,13 +360,13 @@ def _extract_inherited_bg_with_clr_map(
             return res
         for ch in sp_tree:
             ln = ch.tag.split("}")[-1]
-            if ln not in ("pic", "sp", "grpSp") or ch.find(f".//{{{P_NS}}}ph") is not None:
+            if ln not in ("pic", "sp") or ch.find(f".//{{{P_NS}}}ph") is not None:
                 continue
-            xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm") if ln == "grpSp" else ch.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+            xf = ch.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
             ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
             if ext is None:
                 continue
-            if int(ext.get("cx", "0")) >= sw * 0.85 and int(ext.get("cy", "0")) >= sh * 0.85:
+            if int(ext.get("cx", "0")) >= sw * 0.88 and int(ext.get("cy", "0")) >= sh * 0.88:
                 tx = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
                 if not tx:
                     res.append(copy.deepcopy(ch))
@@ -566,15 +381,6 @@ def _extract_inherited_bg_with_clr_map(
                 for b_sh in _has_full_canvas_backdrop(anc_tree):
                     backdrops.append((b_sh, anc))
 
-    return found_bg, bg_owner, backdrops, clr_lookup
-
-
-def extract_inherited_bg_or_backdrops(
-    donor_map: dict[str, bytes],
-    slide_path: str,
-) -> Tuple[Optional[ET._Element], Optional[str], list[Tuple[ET._Element, str]]]:
-    """Walk `slide -> slideLayout -> slideMaster` to materialize `<p:bg>` or full-canvas backdrops."""
-    found_bg, bg_owner, backdrops, _ = _extract_inherited_bg_with_clr_map(donor_map, slide_path)
     return found_bg, bg_owner, backdrops
 
 
@@ -834,7 +640,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             elif old_sl.startswith("ppt/slides/_rels/slide") and old_sl.endswith(".xml.rels"):
                 del dest_map[old_sl]
 
-        clean_layout_path = _pick_cleanest_existing_anchor_layout(dest_map)
+        clean_layout_path = _pick_cleanest_existing_anchor_layout(dest_map, anchor_slides=anchor_slides)
         donor_cache: dict[str, Tuple[dict[str, bytes], list[str], dict[str, str], dict[str, str], Tuple[int, int]]] = {
             anchor_abs: (anchor_orig_map, anchor_slides, *_get_ct_lookup(anchor_orig_map), anchor_sz)
         }
@@ -923,19 +729,12 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             if not is_anchor:
                 _scale_top_level_shapes_if_needed(sl_root, d_sz, anchor_sz)
                 if bg_mode == "donor":
-                    inh_bg, bg_owner, inh_backdrops, donor_clr_lookup = _extract_inherited_bg_with_clr_map(d_map, orig_slide_part)
-                    cSld_cur = sl_root.find(f"{{{P_NS}}}cSld")
-                    own_bg = cSld_cur.find(f"{{{P_NS}}}bg") if cSld_cur is not None else None
-                    if own_bg is not None and cSld_cur is not None:
-                        resolved_own = _resolve_scheme_colors_in_bg_el(own_bg, donor_clr_lookup)
-                        if resolved_own is not own_bg:
-                            idx_bg = list(cSld_cur).index(own_bg)
-                            cSld_cur.remove(own_bg)
-                            cSld_cur.insert(idx_bg, resolved_own)
-                    elif inh_bg is not None and bg_owner is not None:
+                    inh_bg, bg_owner, inh_backdrops = extract_inherited_bg_or_backdrops(d_map, orig_slide_part)
+                    if inh_bg is not None and bg_owner is not None:
                         _import_foreign_rids_in_subtree(inh_bg, bg_owner)
-                        if cSld_cur is not None:
-                            cSld_cur.insert(0, inh_bg)
+                        cSld = sl_root.find(f"{{{P_NS}}}cSld")
+                        if cSld is not None:
+                            cSld.insert(0, inh_bg)
                             bg_transplanted += 1
                     if inh_backdrops:
                         sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
@@ -1023,34 +822,11 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
         strip_audio_video_and_broken_slide_links(dest_map, set(new_slide_paths), strip_av=True, drop_notes=True)
         gc_stats = _gc_and_pack_pptx(dest_map, target_out, max_raster_dim=2048)
 
-        distinct_srcs = {str(Path(it["src"]).resolve()) for it in seq if it.get("src")}
-        has_donors = any(it.get("source_role") == "donor" for it in seq) or len(distinct_srcs) > 1
-        hue_align_stats: Optional[dict[str, Any]] = None
-        if recipe.get("align_donor_hues", True) and has_donors:
-            from .full_stack_recolor import align_donor_slides_to_anchor_hue
-            align_seq = [
-                (
-                    it
-                    if it.get("source_role")
-                    else {
-                        **it,
-                        "source_role": (
-                            "anchor"
-                            if str(Path(it["src"]).resolve()) == anchor_abs
-                            else "donor"
-                        ),
-                    }
-                )
-                for it in seq
-            ]
-            hue_align_stats = align_donor_slides_to_anchor_hue(target_out, target_out, align_seq)
-
         return {
             "out_pptx": str(Path(target_out).resolve()),
             "slides": len(new_slide_paths),
             "bg_transplanted": bg_transplanted,
             "donors_recolored": len(recolored_srcs),
-            "hue_align": hue_align_stats,
             **gc_stats,
         }
     finally:

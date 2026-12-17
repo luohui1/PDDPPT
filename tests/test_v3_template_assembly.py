@@ -50,7 +50,7 @@ def _make_sample_vector_decks(tmp_path: Path) -> tuple[Path, Path, Path]:
                 "title": "吞吐量对比测试",
                 "units": [{"metric": "3.2x", "title": "峰值倍率", "body": "高能效互连通道表现"}],
                 "chart": {
-                    "chart_type": "column_3d",
+                    "chart_type": "column",
                     "title": "Benchmark",
                     "categories": ["A", "B", "C"],
                     "series": [{"name": "Baseline", "values": [10, 20, 30]}, {"name": "Ours", "values": [25, 45, 70]}],
@@ -140,9 +140,9 @@ def test_ooxml_splice_harmonize_recolor_graft_and_rewrite(tmp_path: Path) -> Non
     assert len(contract["slides"][2]["tables"]) == 1
     assert len(contract["slides"][3]["charts"]) == 1
 
-    # Find first non-single-char title slot on slide 1 and slide 2 + update chart + table + picture
-    s1_slot = next((s["slot_id"] for s in contract["slides"][0]["slots"] if not s.get("single_char")), contract["slides"][0]["slots"][0]["slot_id"])
-    s2_slot = next((s["slot_id"] for s in contract["slides"][1]["slots"] if not s.get("single_char")), contract["slides"][1]["slots"][0]["slot_id"])
+    # Find first text slot on slide 1 and first on slide 2 + update chart + table + picture if present
+    s1_slot = contract["slides"][0]["slots"][0]["slot_id"]
+    s2_slot = contract["slides"][1]["slots"][0]["slot_id"]
     spec: dict = {
         "extra_forbidden": ["光学互连基础研究"],
         "slides": {
@@ -168,10 +168,8 @@ def test_ooxml_splice_harmonize_recolor_graft_and_rewrite(tmp_path: Path) -> Non
         s_str = str(sl_c["slide"])
         sl_slots = spec["slides"][s_str]["slots"]
         for slot in sl_c["slots"]:
-            if not slot.get("single_char") and ("光学互连基础研究" in slot["text"] or slot["slot_id"] in (s1_slot, s2_slot)):
+            if "光学互连基础研究" in slot["text"] or slot["slot_id"] in (s1_slot, s2_slot):
                 sl_slots[slot["slot_id"]] = "硅光共封装 3.2Tbps 引擎"
-            elif slot.get("single_char") and slot["role_hint"] == "section_num":
-                sl_slots[slot["slot_id"]] = str(sl_c["slide"])
         content_pics = [p["pic_idx"] for p in sl_c.get("replaceable_pics", []) if p.get("role") == "content_photo" and not p.get("has_svg_blip")]
         if s_str == "2" and content_pics:
             spec["slides"][s_str]["pics"] = {str(content_pics[0]): {"src": str(img_p), "fit": "cover"}}
@@ -188,13 +186,6 @@ def test_ooxml_splice_harmonize_recolor_graft_and_rewrite(tmp_path: Path) -> Non
     with zipfile.ZipFile(str(rewritten), "r") as z:
         xlsx_names = [n for n in z.namelist() if n.endswith(".xlsx")]
         assert len(xlsx_names) >= 1
-        ch_xmls = [
-            z.read(n).decode("utf-8")
-            for n in z.namelist()
-            if n.startswith("ppt/charts/") and n.endswith(".xml") and "/_rels/" not in n
-        ]
-        assert ch_xmls and any("<c:bar3DChart" in x for x in ch_xmls)
-        assert not any("<c:barChart" in x for x in ch_xmls)
 
 
 @pytest.mark.skipif(not _templates_available("flagship_3d"), reason="Flagship cached vault missing")

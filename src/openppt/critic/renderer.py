@@ -68,8 +68,9 @@ def build_contact_sheet(
 
     pad = 24
     border = 2
+    hdr_h = 34
     cell_w = tw + border * 2
-    cell_h = th + border * 2
+    cell_h = hdr_h + th + border * 2
     grid_cols = min(cols, len(paths)) if len(paths) < cols else cols
     rows = max(1, math.ceil(len(paths) / grid_cols))
 
@@ -77,7 +78,7 @@ def build_contact_sheet(
     canvas_h = pad + rows * (cell_h + pad)
     canvas = Image.new("RGB", (canvas_w, canvas_h), bg_rgb)
     draw = ImageDraw.Draw(canvas)
-    font = _load_badge_font(max(14, round(tw * 0.032)))
+    font = _load_badge_font(max(13, round(tw * 0.027)))
 
     for idx, png_p in enumerate(paths, start=1):
         r_idx = (idx - 1) // grid_cols
@@ -85,31 +86,17 @@ def build_contact_sheet(
         cx = pad + c_idx * (cell_w + pad)
         cy = pad + r_idx * (cell_h + pad)
 
-        draw.rectangle((cx, cy, cx + cell_w - 1, cy + cell_h - 1), fill=border_rgb)
+        draw.rounded_rectangle((cx, cy, cx + cell_w - 1, cy + cell_h - 1), radius=8, fill=pill_bg, outline=border_rgb, width=border)
+        s_num = _parse_slide_index(png_p, idx)
+        label = f"S{s_num:02d}"
+        bbox = draw.textbbox((0, 0), label, font=font)
+        draw.text((cx + 12 - bbox[0], cy + (hdr_h - (bbox[3] - bbox[1])) // 2 - bbox[1]), label, fill=pill_fg, font=font)
+
         with Image.open(png_p) as im:
             rgb = im.convert("RGB")
             if rgb.size != (tw, th):
                 rgb = rgb.resize((tw, th), Image.Resampling.LANCZOS)
-            canvas.paste(rgb, (cx + border, cy + border))
-
-        s_num = _parse_slide_index(png_p, idx)
-        label = f"S{s_num:02d}"
-        bbox = draw.textbbox((0, 0), label, font=font)
-        text_w = bbox[2] - bbox[0]
-        text_h = bbox[3] - bbox[1]
-        px0 = cx + border + 10
-        py0 = cy + border + 10
-        pad_x, pad_y = 10, 5
-        px1 = px0 + text_w + pad_x * 2
-        py1 = py0 + text_h + pad_y * 2
-        draw.rounded_rectangle(
-            (px0, py0, px1, py1),
-            radius=8,
-            fill=pill_bg,
-            outline=pill_outline,
-            width=1,
-        )
-        draw.text((px0 + pad_x - bbox[0], py0 + pad_y - bbox[1]), label, fill=pill_fg, font=font)
+            canvas.paste(rgb, (cx + border, cy + hdr_h))
 
     canvas.save(out_p, format="PNG")
     return str(out_p)

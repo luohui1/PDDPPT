@@ -15,8 +15,8 @@ dependencies = [
   "numpy>=1.26",
   "openpyxl>=3.1",
   "Pillow>=10.0",
-  "opencv-python-headless>=4.8",
   "pydantic>=2.6",
+  "PyMuPDF>=1.24",
   "python-pptx>=1.0",
 ]
 
@@ -26,7 +26,8 @@ Repository = "https://github.com/luohui1/openppt"
 Issues = "https://github.com/luohui1/openppt/issues"
 
 [project.optional-dependencies]
-render = ["PyMuPDF>=1.24"]
+render = ["PyMuPDF>=1.24", "rembg>=2.0.50", "onnxruntime>=1.17"]
+cutout = ["rembg>=2.0.50", "onnxruntime>=1.17"]
 vault = ["huggingface_hub>=0.24", "modelscope>=1.14", "python-dotenv>=1.0"]
 dev = ["pytest>=8.0"]
 

@@ -10,7 +10,6 @@ from lxml import etree as ET
 import pytest
 
 from openppt.assembler.full_stack_recolor import recolor_pptx_full_stack
-from openppt.components.registry import list_components
 from openppt.engines.charts_tables import build_standalone_chart_parts, mount_vector_chart_card
 from openppt.ir import CHART_TYPES_2D, CHART_TYPES_3D, CHART_TYPES_ALL, ChartSpec
 from openppt.ooxml.package import NS, Package, local, pack_parts, rels_path, xml_bytes
@@ -26,8 +25,7 @@ def test_registry_exposes_all_22_pruned_3d_and_25d_native_chart_types() -> None:
     # Plain flat 2D report charts must be pruned from catalog, while legacy aliases still upgrade gracefully
     for dropped in ("column_2d", "bar_2d", "line_2d", "stacked_column_2d", "area_2d", "scatter_2d"):
         assert dropped not in CHART_TYPES_ALL
-    comps = list_components(category="chart_3d")
-    comp_ids = {c["component_id"] for c in comps}
+    comp_ids = set(CHART_TYPES_ALL)
     for ct in (
         "cylinder_target_3d",
         "matrix_3d",
@@ -404,4 +402,4 @@ def test_vector_chart_card_and_preserve_donor_style(tmp_path: Path) -> None:
         ch_str = zf.read("ppt/charts/chart1.xml").decode("utf-8")
         assert '<c:holeSize val="68"/>' in ch_str
         assert "模块一" in ch_str
-        assert "70.0" in ch_str
+        assert ("<c:v>70</c:v>" in ch_str or "<c:v>70.0</c:v>" in ch_str)

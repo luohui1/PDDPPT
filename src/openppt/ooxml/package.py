@@ -100,19 +100,11 @@ def resolve_target(owner: str, target: str) -> str:
     return resolved
 
 
-_STORED_PACK_EXTS = (
-    ".png", ".jpg", ".jpeg", ".webp", ".gif",
-    ".fntdata", ".odttf", ".ttf", ".otf",
-    ".xlsx", ".xlsm", ".mp4", ".mp3", ".wav", ".m4a",
-)
-
-
 def pack_parts(parts: dict[str, bytes]) -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name in sorted(parts):
-            ctype = zipfile.ZIP_STORED if name.lower().endswith(_STORED_PACK_EXTS) else zipfile.ZIP_DEFLATED
-            zf.writestr(name, parts[name], compress_type=ctype)
+            zf.writestr(name, parts[name])
     return out.getvalue()
 
 

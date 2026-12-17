@@ -5,13 +5,12 @@ import json
 import math
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 
 import numpy as np
 from PIL import Image
 
-from ..palettes import PALETTES, StyleMode, clamp_hex, derive_custom_palette, get_palette, oklch_to_hex
+from ..palettes import PALETTES, StyleMode, clamp_hex, derive_custom_palette, oklch_to_hex
 
 SHOT_ARCHETYPES: dict[str, dict[str, Any]] = {
     # --- Flagship 3D Hardware & Industrial Archetypes ---
@@ -205,29 +204,6 @@ SHOT_ARCHETYPES: dict[str, dict[str, Any]] = {
         ),
         "summary_zh": "多尺度从微观分子晶格到宏观器件的纯净学术 3D 机理渲染",
     },
-    # --- Consumer Hardware Archetypes ---
-    "consumer_product_studio": {
-        "mode": "flagship_3d",
-        "domain": "consumer_hardware",
-        "recommended_medium": "product_studio_render",
-        "lens_angle": "50mm clean commercial product studio prime lens with soft diffused key light",
-        "composition_en": (
-            "Clean industrial consumer product studio render showcasing ergonomic silhouette, "
-            "tactile matte polymer or brushed metal finish, subtle indicator glow, and refined contact shadow"
-        ),
-        "summary_zh": "消费级硬件棚拍精修产品图，展现亲肤材质细节、工业设计美感与柔和光影",
-    },
-    "consumer_lifestyle_scene": {
-        "mode": "flagship_3d",
-        "domain": "consumer_hardware",
-        "recommended_medium": "lifestyle_scene",
-        "lens_angle": "35mm warm natural lifestyle editorial lens at f/2.0 with shallow depth of field",
-        "composition_en": (
-            "Authentic everyday consumer usage scene in a warm sunlit home or outdoor setting "
-            "showing natural human or pet interaction with the compact wearable or smart device"
-        ),
-        "summary_zh": "真实居家或户外生活化使用场景画面，展现用户在温暖自然环境中的产品体验",
-    },
 }
 
 _HARDWARE_SCENE_SEQUENCES: dict[str, tuple[str, ...]] = {
@@ -418,41 +394,6 @@ _DEFAULT_SCIENTIFIC_SEQUENCE: tuple[str, ...] = (
     "multiscale_pathway_render",
 )
 
-_CONSUMER_SCENE_SEQUENCES: dict[str, tuple[str, ...]] = {
-    "cover": (
-        "consumer_product_studio",
-        "consumer_lifestyle_scene",
-        "hero_device_showcase",
-    ),
-    "closing": (
-        "consumer_lifestyle_scene",
-        "consumer_product_studio",
-        "hero_device_showcase",
-    ),
-    "pain_points": (
-        "consumer_lifestyle_scene",
-        "consumer_product_studio",
-        "app_ui_feature_screen",
-    ),
-    "tech_architecture": (
-        "consumer_product_studio",
-        "app_ui_feature_screen",
-        "consumer_lifestyle_scene",
-    ),
-    "process_workflow": (
-        "app_ui_feature_screen",
-        "consumer_lifestyle_scene",
-        "consumer_product_studio",
-    ),
-}
-
-_DEFAULT_CONSUMER_SEQUENCE: tuple[str, ...] = (
-    "consumer_product_studio",
-    "consumer_lifestyle_scene",
-    "hero_device_showcase",
-    "app_ui_feature_screen",
-)
-
 _STYLE_ALIASES: dict[str, str] = {
     "crimson_award": "talent_crimson",
     "teal_lab": "biomed_teal",
@@ -500,21 +441,6 @@ _BUSINESS_KEYWORDS: tuple[str, ...] = (
     "商业", "品牌", "营销", "零售", "消费", "金融", "理财", "投资", "运营",
     "服务", "教育", "培训", "文旅", "社区", "增长", "供应链", "咨询",
     "commerce", "retail", "brand", "service",
-)
-
-_CONSUMER_HARDWARE_KEYWORDS: tuple[str, ...] = (
-    "项圈", "宠物", "智能穿戴", "手环", "手表", "耳机", "音箱", "智能家居",
-    "便携", "咖啡机", "美容仪", "智能眼镜", "自行车", "滑板车", "消费电子",
-    "家用", "卧室", "户外", "pet", "collar", "wearable", "smartwatch",
-    "earbuds", "headphone", "speaker", "gadget", "smart home", "consumer",
-    "tracker", "lifestyle", "camera",
-)
-
-_SCIENTIFIC_KEYWORDS: tuple[str, ...] = (
-    "科研", "学术", "论文", "基金", "国家自然", "实验", "表征", "催化",
-    "分子", "光谱", "晶体", "脑科学", "机理", "假说", "对照组", "电化学",
-    "hypothesis", "assay", "catalysis", "spectroscopy", "microscopy",
-    "molecule", "scientific", "research", "experiment", "nsfc",
 )
 
 
@@ -571,62 +497,6 @@ def classify_visual_domain(
     return best_dom
 
 
-def infer_project_archetype(
-    topic: str,
-    feature_texts: list[str] | None = None,
-    *,
-    mode: str = "flagship_3d",
-) -> str:
-    """Infer high-level project archetype: software_saas, consumer_hardware, industrial_deeptech, or scientific_research."""
-    scores: dict[str, int] = {
-        "software_saas": 0,
-        "consumer_hardware": 0,
-        "industrial_deeptech": 0,
-        "scientific_research": 0,
-    }
-
-    def _score_text(text: str, weight: int) -> None:
-        low = str(text or "").lower()
-        if not low:
-            return
-        if re.search(r"(?<![a-z])apps?(?![a-z])", low):
-            scores["software_saas"] += 2 * weight
-        for kw in _SOFTWARE_KEYWORDS:
-            if kw in low:
-                scores["software_saas"] += weight
-        for kw in _CONSUMER_HARDWARE_KEYWORDS:
-            if kw in low:
-                scores["consumer_hardware"] += weight
-        for kw in _HARDWARE_KEYWORDS:
-            if kw in low:
-                scores["industrial_deeptech"] += weight
-        for kw in _BIOMED_KEYWORDS:
-            if kw in low:
-                scores["scientific_research"] += weight
-        for kw in _SCIENTIFIC_KEYWORDS:
-            if kw in low:
-                scores["scientific_research"] += weight
-
-    _score_text(topic, 3)
-    for ft in feature_texts or []:
-        _score_text(ft, 1)
-
-    if mode == "scientific":
-        if scores["software_saas"] >= 3 and scores["software_saas"] > max(
-            scores["scientific_research"], scores["industrial_deeptech"]
-        ):
-            return "software_saas"
-        return "scientific_research"
-
-    best = max(
-        ("software_saas", "consumer_hardware", "industrial_deeptech", "scientific_research"),
-        key=lambda k: scores[k],
-    )
-    if scores[best] == 0:
-        return "software_saas"
-    return best
-
-
 def _resolve_palette_lock(
     *,
     mode: str,
@@ -662,15 +532,13 @@ def _resolve_palette_lock(
         style_name = "warm_heritage"
     elif mapped_style in PALETTES:
         pal = PALETTES[mapped_style]
-        if eff_mode == "flagship_3d" and pal.mode != "flagship_3d" and not pal.is_dark_stage:
-            pal = PALETTES["neon_blue"]
         style_name = pal.name
     else:
         pal = PALETTES["nsfc_navy"] if eff_mode == "scientific" else PALETTES["neon_blue"]
         style_name = pal.name
 
-    is_light = eff_mode == "scientific" or not pal.is_dark_stage
-    backdrop_hex = clamp_hex(pal.stage_bg)
+    is_light_stage = (eff_mode == "scientific") or (not pal.is_dark_stage)
+    backdrop_hex = "FFFFFF" if is_light_stage else clamp_hex(pal.stage_bg)
     primary_hex = clamp_hex(pal.primary)
     accent_hex = clamp_hex(pal.accent)
     highlight_hex = clamp_hex(pal.highlight)
@@ -682,7 +550,7 @@ def _resolve_palette_lock(
         "accent_hex": f"#{accent_hex}",
         "highlight_hex": f"#{highlight_hex}",
         "rim_light_hex": f"#{accent_hex}",
-        "polarity": "light" if is_light else "dark",
+        "polarity": "light" if is_light_stage else "dark",
     }
 
 
@@ -692,49 +560,32 @@ def _select_shot_archetype(
     mode: str,
     *,
     domain: str = "hardware_industrial",
-    project_archetype: str = "",
     feature_subject: str = "",
 ) -> str:
     sc = (target_scene or "general_layout").strip().lower()
-    eff_arch = project_archetype or (
-        "scientific_research"
-        if mode == "scientific" and domain != "software_app"
-        else ("software_saas" if domain == "software_app" else "industrial_deeptech")
-    )
-    feat_low = feature_subject.lower()
-
-    if eff_arch == "scientific_research" or (mode == "scientific" and eff_arch != "software_saas"):
-        if any(k in feat_low for k in ("显微", "电镜", "荧光", "信号", "图谱", "实验结果", "microscop", "signal", "data", "plot", "assay")):
-            return "microscopy_or_signal_evidence"
-        if any(k in feat_low for k in ("装置", "光路", "实验台", "rig", "apparatus", "setup", "bench")):
-            return "schematic_experimental_rig"
+    if mode == "scientific" and domain != "software_app":
         seq = _SCIENTIFIC_SCENE_SEQUENCES.get(sc, _DEFAULT_SCIENTIFIC_SEQUENCE)
         return seq[card_seq_idx % len(seq)]
 
-    if eff_arch == "software_saas" or domain == "software_app":
-        if any(k in feat_low for k in ("流程", "链路", "架构", "步骤", "闭环", "识别", "转换", "画布", "workflow", "pipeline", "canvas", "architecture", "node")) and sc not in ("cover", "closing"):
+    if domain == "software_app":
+        feat_low = feature_subject.lower()
+        if any(k in feat_low for k in ("流程", "链路", "架构", "步骤", "闭环", "识别", "转换", "workflow", "pipeline")) and sc not in ("cover", "closing"):
             return "product_workflow_diagram"
-        if any(k in feat_low for k in ("预算", "看板", "报表", "统计", "净值", "余额", "趋势", "分析", "budget", "analytics", "dashboard", "metric")) and sc not in ("cover",):
+        if any(k in feat_low for k in ("预算", "看板", "报表", "统计", "净值", "余额", "趋势", "分析", "budget", "analytics", "dashboard")) and sc not in ("cover",):
             return "app_analytics_dashboard"
         if any(k in feat_low for k in ("痛点", "场景", "日常", "消费", "手工", "咖啡", "生活", "办公", "usage", "scenario")) and sc not in ("cover",):
             return "contextual_usage_illustration"
-        if any(k in feat_low for k in ("录入", "记账", "首页", "登录", "弹窗", "截图", "界面", "列表", "账单", "screen", "ui", "console")):
+        if any(k in feat_low for k in ("录入", "记账", "首页", "登录", "弹窗", "截图", "界面", "列表", "账单")):
             return "app_ui_feature_screen"
         seq = _SOFTWARE_SCENE_SEQUENCES.get(sc, _DEFAULT_SOFTWARE_SEQUENCE)
         return seq[card_seq_idx % len(seq)]
 
-    if eff_arch == "consumer_hardware":
-        if any(k in feat_low for k in ("app", "手机", "小程序", "界面", "看板", "配对", "dashboard", "companion", "screen")):
-            return "app_ui_feature_screen"
-        if any(k in feat_low for k in ("居家", "户外", "宠物", "佩戴", "生活", "日常", "痛点", "场景", "home", "outdoor", "pet", "lifestyle", "usage", "daily")):
-            return "consumer_lifestyle_scene"
-        if any(k in feat_low for k in ("外观", "材质", "结构", "工业设计", "产品", "硬件", "design", "product", "studio", "shell")):
-            return "consumer_product_studio"
-        seq = _CONSUMER_SCENE_SEQUENCES.get(sc, _DEFAULT_CONSUMER_SEQUENCE)
+    if domain == "business_service":
+        seq = _BUSINESS_SCENE_SEQUENCES.get(sc, _DEFAULT_BUSINESS_SEQUENCE)
         return seq[card_seq_idx % len(seq)]
 
-    if domain == "business_service" and eff_arch != "industrial_deeptech":
-        seq = _BUSINESS_SCENE_SEQUENCES.get(sc, _DEFAULT_BUSINESS_SEQUENCE)
+    if domain in ("biomed_wetlab", "scientific_general"):
+        seq = _SCIENTIFIC_SCENE_SEQUENCES.get(sc, _DEFAULT_SCIENTIFIC_SEQUENCE)
         return seq[card_seq_idx % len(seq)]
 
     seq = _HARDWARE_SCENE_SEQUENCES.get(sc, _DEFAULT_HARDWARE_SEQUENCE)
@@ -843,17 +694,10 @@ def _extract_user_slide_texts(
     return rw_texts, b_units
 
 
-_GENERIC_DONOR_NOISE_RE = re.compile(
-    r"(在此输入|点击添加|单击此处|请输入|这里输入|更换文字|添加小标题|Lorem ipsum|Donor\d+)",
-    re.IGNORECASE,
-)
-
-
 def _resolve_slot_feature_subject(
     *,
     topic: str,
     domain: str,
-    project_archetype: str = "",
     target_scene: str,
     card_seq_idx: int,
     total_cards: int,
@@ -861,7 +705,6 @@ def _resolve_slot_feature_subject(
     slots: list[dict[str, Any]],
     rw_texts: dict[str, str],
     brief_units: list[dict[str, str]],
-    local_context_text: str = "",
 ) -> str:
     """Resolve what functional subject this picture slot represents before choosing archetype/medium."""
     bx, by, bw, bh = box_pt
@@ -919,20 +762,8 @@ def _resolve_slot_feature_subject(
         if parts:
             return _strip_middle_dots(" / ".join(parts))
 
-    clean_local = _strip_middle_dots(str(local_context_text or "").strip())
-    if clean_local and not _GENERIC_DONOR_NOISE_RE.search(clean_local):
-        return clean_local
-
     clean_topic = _strip_middle_dots(topic.strip()) or "当前主题"
-    if project_archetype == "consumer_hardware":
-        pool_ch = (
-            "核心产品工业设计外观与材质细节展示",
-            "真实家庭或户外环境中的自然使用场景",
-            "配套移动端应用实时监测与交互界面",
-        )
-        return f"{clean_topic} | {pool_ch[card_seq_idx % len(pool_ch)]}"
-
-    if domain == "software_app" or project_archetype == "software_saas":
+    if domain == "software_app":
         roles_by_scene = {
             "cover": ("核心首页与产品主视觉展示",),
             "pain_points": (
@@ -983,6 +814,7 @@ def _build_prompt_en(
     palette_lock: dict[str, str],
     safe_focal_zone: str,
     aspect_ratio: float,
+    is_cutout: bool = False,
 ) -> str:
     arch = SHOT_ARCHETYPES[shot_archetype]
     is_sci = palette_lock["mode"] == "scientific"
@@ -1001,7 +833,6 @@ def _build_prompt_en(
         focal_desc = "Center the primary subject cleanly inside the frame with balanced breathing room around the outer perimeter."
 
     med = arch.get("recommended_medium", "hardware_render")
-    is_light_pol = palette_lock.get("polarity") == "light"
     if is_sci:
         medium_desc = "studio scientific 3D visualization" if med == "scientific_figure" else "clean light-stage product UI visual"
         lighting = (
@@ -1012,40 +843,36 @@ def _build_prompt_en(
     elif med == "ui_screenshot":
         medium_desc = "high-clarity digital product UI showcase or real application screen capture"
         lighting = (
-            f"Crisp frameless product viewport harmonized with stage backdrop ({palette_lock['backdrop_hex']}), "
+            f"Frameless floating viewport presentation harmonized with dark obsidian stage backdrop ({palette_lock['backdrop_hex']}), "
             f"clean subtle bezel accent in {palette_lock['accent_hex']}, and razor-sharp interface contrast (if supplying a real "
             f"light-mode or dark-mode app screenshot, set kind='ui_screenshot' in rewrite_spec)."
         )
     elif med == "workflow_diagram":
-        medium_desc = "modern translucent 2.5D product workflow architecture or node canvas visual"
+        medium_desc = "modern translucent 2.5D product workflow architecture visual"
         lighting = (
-            f"Stage backdrop ({palette_lock['backdrop_hex']}) with structured glass/vector nodes, crisp directional flow connectors "
+            f"Dark stage backdrop ({palette_lock['backdrop_hex']}) with structured glass nodes, crisp directional flow connectors "
             f"in {palette_lock['accent_hex']}, and highlighted milestone states in {palette_lock['highlight_hex']}."
-        )
-    elif med == "product_studio_render":
-        medium_desc = "clean industrial consumer product studio render"
-        lighting = (
-            f"Clean studio backdrop calibrated to {palette_lock['backdrop_hex']} with soft diffused key light, "
-            f"accurate material texture, and subtle accent trim in {palette_lock['accent_hex']}."
-        )
-    elif med == "lifestyle_scene":
-        medium_desc = "authentic consumer lifestyle usage photography"
-        lighting = (
-            f"Warm natural daylight or inviting home/outdoor atmosphere harmonized with {palette_lock['backdrop_hex']} "
-            f"and subtle environmental accents in {palette_lock['accent_hex']}."
         )
     elif med == "scene_illustration":
         medium_desc = "realistic editorial lifestyle and contextual product photography"
         lighting = (
-            f"{'Clean natural studio' if is_light_pol else 'Low-key atmospheric'} lighting calibrated to match "
-            f"{palette_lock['backdrop_hex']} stage depth, with natural tones and subtle glow in {palette_lock['accent_hex']}."
+            f"Low-key atmospheric lighting calibrated to match {palette_lock['backdrop_hex']} stage depth, with natural skin tones "
+            f"and subtle environmental glow in {palette_lock['accent_hex']}."
+        )
+    elif is_cutout:
+        medium_desc = "isolated hero 3D flagship product cutout render"
+        lighting = (
+            f"Isolated complete 3D hero subject centered with 80% frame fill and zero cropped edges on a clean, "
+            f"uniform solid neutral studio backdrop (#1E293B or #E2E8F0 — NO pitch-black smoky void so neural "
+            f"foreground segmentation isolates the subject cleanly), illuminated with crisp volumetric rim light "
+            f"in {palette_lock['rim_light_hex']} and vibrant specular highlights in {palette_lock['highlight_hex']}."
         )
     else:
         medium_desc = "cinematic industrial 3D flagship render"
         lighting = (
-            f"Seamless deep stage backdrop ({palette_lock['backdrop_hex']}) with sculpted volumetric "
-            f"rim light in {palette_lock['rim_light_hex']}, specular highlights in {palette_lock['highlight_hex']}, "
-            f"and recessed structural shadow tone in {palette_lock['primary_hex']}."
+            f"Luminous atmospheric 3D stage depth ({palette_lock['primary_hex']} to {palette_lock['backdrop_hex']} — "
+            f"NEVER a dead pitch-black void) with bright sculpted volumetric rim light in {palette_lock['rim_light_hex']} "
+            f"and high-contrast specular highlights in {palette_lock['highlight_hex']}."
         )
 
     prompt = (
@@ -1067,22 +894,28 @@ def _build_prompt_zh(
     shot_archetype: str,
     palette_lock: dict[str, str],
     safe_focal_zone: str,
+    is_cutout: bool = False,
 ) -> str:
     arch = SHOT_ARCHETYPES[shot_archetype]
     clean_subj = _strip_middle_dots((feature_subject or topic).strip()) or "核心功能视觉呈现"
     zone_zh = {
         "center-right": "主体构图偏中右，左侧保留干净负空间用于排版文字",
         "center-left": "主体构图偏中左，右侧保留干净负空间用于排版文字",
-        "center": "核心主体居中呈现，四周保留适当呼吸余量",
+        "center": "核心主体完整居中占画面80%，四周留白绝不裁切边缘",
     }.get(safe_focal_zone, "核心主体居中呈现")
-    if palette_lock["mode"] == "scientific":
-        bg_zh = f"纯净学术白底 ({palette_lock['backdrop_hex']})，配 {palette_lock['primary_hex']} 与 {palette_lock['accent_hex']} 学术配色"
+    if palette_lock["mode"] == "scientific" or palette_lock.get("polarity") == "light":
+        bg_zh = f"纯净明亮白底 ({palette_lock['backdrop_hex']})，配 {palette_lock['primary_hex']} 与 {palette_lock['accent_hex']} 配色"
     elif arch.get("recommended_medium") == "ui_screenshot":
         bg_zh = (
-            f"深邃舞台配色 ({palette_lock['backdrop_hex']}) 承载高清 UI 界面（真实白底/深色 App 截图可标注 kind=ui_screenshot 自动加圆角设备框融合）"
+            f"通透舞台配色 ({palette_lock['backdrop_hex']}) 承载高清 UI 界面（真实白底/深色 App 截图可标注 kind=ui_screenshot 自动加圆角设备框融合）"
+        )
+    elif is_cutout:
+        bg_zh = (
+            f"【悬浮3D主体层 - 引擎自动神经元抠图】干净均匀纯色高对比摄影棚背景（#1E293B 或 #E2E8F0，严禁黑黢黢死黑烟雾背景），"
+            f"配 {palette_lock['rim_light_hex']} 亮轮廓光与 {palette_lock['highlight_hex']} 锐利高光以便引擎100%分离主体"
         )
     else:
-        bg_zh = f"深邃暗场背景 ({palette_lock['backdrop_hex']})，配 {palette_lock['rim_light_hex']} 轮廓光与 {palette_lock['highlight_hex']} 锐利高光"
+        bg_zh = f"通透立体光影层次背景（{palette_lock['primary_hex']} 渐变体积光，严禁大面积死黑暗沉背景），配 {palette_lock['rim_light_hex']} 轮廓光与 {palette_lock['highlight_hex']} 锐利高光"
     return _strip_middle_dots(
         f"功能内容「{clean_subj}」：{arch['summary_zh']}；{bg_zh}；{zone_zh}；无水痕、无拼图分格、无乱码字符。"
     )
@@ -1136,7 +969,6 @@ def compile_visual_constraints(
                     feature_texts.append(f"{u.get('title', '')} {u.get('body', '')}")
 
     domain = classify_visual_domain(eff_topic, feature_texts, mode=eff_mode)
-    project_archetype = infer_project_archetype(eff_topic, feature_texts, mode=eff_mode)
 
     palette_lock = _resolve_palette_lock(
         mode=eff_mode,
@@ -1160,7 +992,6 @@ def compile_visual_constraints(
         target_scene = (
             scene_by_slide.get(s_no)
             or str(slide_rec.get("target_scene") or "")
-            or str(slide_rec.get("slide_communicative_role") or "")
             or ("cover" if s_no == 1 else "general_layout")
         )
         slots = slide_rec.get("slots") or []
@@ -1174,7 +1005,7 @@ def compile_visual_constraints(
         candidates = [
             pic
             for pic in (slide_rec.get("replaceable_pics") or [])
-            if pic.get("role") in ("content_photo", "cutout_subject_photo") and not pic.get("has_svg_blip")
+            if pic.get("role") == "content_photo" and not pic.get("has_svg_blip")
         ]
         if not candidates:
             continue
@@ -1196,80 +1027,72 @@ def compile_visual_constraints(
             box_pt = (bx, by, bw, bh)
             box_area = bw * bh
 
-            local_context_text = str(pic.get("local_context_text") or "").strip()
-            slide_comm_role = str(pic.get("slide_communicative_role") or target_scene).strip().lower()
             aspect_ratio = round(bw / bh, 3)
             rec_px = _recommended_px(bw, bh)
             feature_subject = _resolve_slot_feature_subject(
                 topic=eff_topic,
                 domain=domain,
-                project_archetype=project_archetype,
-                target_scene=slide_comm_role,
+                target_scene=target_scene,
                 card_seq_idx=card_seq_idx,
                 total_cards=len(candidates),
                 box_pt=box_pt,
                 slots=slots,
                 rw_texts=rw_texts,
                 brief_units=brief_units,
-                local_context_text=local_context_text,
             )
-            has_ctx = bool(rw_texts or brief_units or (local_context_text and not _GENERIC_DONOR_NOISE_RE.search(local_context_text)))
             shot_archetype = _select_shot_archetype(
-                slide_comm_role,
+                target_scene,
                 card_seq_idx,
                 eff_mode,
                 domain=domain,
-                project_archetype=project_archetype,
-                feature_subject=feature_subject if has_ctx else "",
+                feature_subject=feature_subject if (rw_texts or brief_units) else "",
             )
             arch_meta = SHOT_ARCHETYPES[shot_archetype]
             rec_medium = str(arch_meta.get("recommended_medium") or "hardware_render")
-            safe_focal_zone = _resolve_safe_focal_zone(box_pt, slots, slide_size_pt, slide_comm_role)
+            safe_focal_zone = _resolve_safe_focal_zone(box_pt, slots, slide_size_pt, target_scene)
 
+            is_orig_cutout = float(pic.get("alpha_frac") or 0.0) >= 0.12 or bool(pic.get("is_floating_hero"))
             if eff_mode == "scientific":
                 blend_mode = "raw"
             elif rec_medium == "ui_screenshot":
                 blend_mode = "ui_device_frame"
-            elif (
-                box_area >= slide_area * 0.22
-                or (slide_comm_role in ("cover", "closing") and (box_area >= largest_area * 0.98 or box_area >= slide_area * 0.14))
-            ):
+            elif is_orig_cutout or target_scene in ("cover", "toc", "section_divider", "closing"):
+                blend_mode = "cutout"
+            elif box_area >= slide_area * 0.22:
                 blend_mode = "stage_vignette"
             else:
                 blend_mode = "hud_chamfer_card"
 
+            is_cutout_slot = blend_mode == "cutout"
             prompt_en = _build_prompt_en(
                 topic=eff_topic,
                 feature_subject=feature_subject,
                 shot_archetype=shot_archetype,
                 palette_lock=palette_lock,
-                safe_focal_zone=safe_focal_zone,
+                safe_focal_zone="center" if is_cutout_slot else safe_focal_zone,
                 aspect_ratio=aspect_ratio,
+                is_cutout=is_cutout_slot,
             )
             prompt_zh = _build_prompt_zh(
                 topic=eff_topic,
                 feature_subject=feature_subject,
                 shot_archetype=shot_archetype,
                 palette_lock=palette_lock,
-                safe_focal_zone=safe_focal_zone,
+                safe_focal_zone="center" if is_cutout_slot else safe_focal_zone,
+                is_cutout=is_cutout_slot,
             )
 
             neg_rules = (
                 NEGATIVE_RULES_APP
-                if (project_archetype in ("software_saas", "consumer_hardware") or domain in ("software_app", "business_service"))
+                if domain in ("software_app", "business_service")
                 else NEGATIVE_RULES_DEFAULT
             )
 
             constraints.append({
                 "slide": s_no,
                 "pic_idx": int(pic.get("pic_idx", card_seq_idx)),
-                "role": str(pic.get("role") or "content_photo"),
-                "is_donor_subject_risk": bool(pic.get("is_donor_subject_risk")),
                 "target_scene": target_scene,
-                "slide_communicative_role": slide_comm_role,
-                "local_context_text": local_context_text,
                 "domain": domain,
-                "project_archetype": project_archetype,
                 "feature_subject": feature_subject,
                 "recommended_medium": rec_medium,
                 "shot_archetype": shot_archetype,
@@ -1298,42 +1121,9 @@ def compute_dhash_64(im: Image.Image) -> int:
     return h
 
 
-def compute_center_dhash_64(im: Image.Image, crop_frac: float = 0.70) -> int:
-    """Compute a 64-bit dHash over the center crop (default 70% width x 70% height)."""
-    w, h = im.size
-    if w < 16 or h < 16:
-        return compute_dhash_64(im)
-    cw = max(9, int(round(w * crop_frac)))
-    ch = max(8, int(round(h * crop_frac)))
-    x0 = max(0, (w - cw) // 2)
-    y0 = max(0, (h - ch) // 2)
-    cropped = im.crop((x0, y0, min(w, x0 + cw), min(h, y0 + ch)))
-    return compute_dhash_64(cropped)
-
-
 def hamming_distance_64(a: int, b: int) -> int:
     """Return Hamming bit distance between two 64-bit integer perceptual hashes."""
     return ((int(a) ^ int(b)) & 0xFFFFFFFFFFFFFFFF).bit_count()
-
-
-def audit_visual_submission(
-    rewrite_spec: dict[str, Any] | str | Path,
-    contract: dict[str, Any] | str | Path | None = None,
-    *,
-    mode: str = "flagship_3d",
-    project_archetype: str | None = None,
-    neutralized_pics: set[tuple[int, int]] | None = None,
-) -> dict[str, Any]:
-    """Audit all required content_photo and cutout_subject_photo slots across slides."""
-    with tempfile.TemporaryDirectory(prefix="openppt_vv_") as tmp_dir:
-        return _verify_visual_assets_with_tmp(
-            rewrite_spec,
-            contract,
-            mode=mode,
-            comp_tmp_dir=Path(tmp_dir),
-            project_archetype=project_archetype,
-            neutralized_pics=neutralized_pics,
-        )
 
 
 def verify_visual_assets(
@@ -1341,35 +1131,13 @@ def verify_visual_assets(
     contract: dict[str, Any] | str | Path | None = None,
     *,
     mode: str = "flagship_3d",
-    project_archetype: str | None = None,
-    neutralized_pics: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
-    """Audit all required content_photo & cutout_subject_photo slots (omissions, residue, polarity & UI screenshots)."""
-    return audit_visual_submission(
-        rewrite_spec,
-        contract,
-        mode=mode,
-        project_archetype=project_archetype,
-        neutralized_pics=neutralized_pics,
-    )
-
-
-def _verify_visual_assets_with_tmp(
-    rewrite_spec: dict[str, Any] | str | Path,
-    contract: dict[str, Any] | str | Path | None,
-    *,
-    mode: str,
-    comp_tmp_dir: Path,
-    project_archetype: str | None = None,
-    neutralized_pics: set[tuple[int, int]] | None = None,
-) -> dict[str, Any]:
+    """Audit all required content_photo slots (omissions, missing files, blanks, duplicates, polarity & UI screenshots)."""
     spec = _load_json_or_dict(rewrite_spec) or {}
     c_data = _load_json_or_dict(contract)
     eff_mode = "scientific" if mode == "scientific" else "flagship_3d"
-    neutralized_set = set(neutralized_pics or set())
 
     contract_pic_ar: dict[tuple[int, int], float] = {}
-    contract_pic_box: dict[tuple[int, int], tuple[float, float]] = {}
     required_map: dict[tuple[int, int], dict[str, Any]] = {}
     c_topic = ""
     if isinstance(c_data, dict):
@@ -1382,48 +1150,31 @@ def _verify_visual_assets_with_tmp(
                 bw, bh = float(box[2]), float(box[3])
                 if p_idx >= 0 and bw > 0.0 and bh > 0.0:
                     contract_pic_ar[(s_no, p_idx)] = bw / bh
-                    contract_pic_box[(s_no, p_idx)] = (bw, bh)
-                if p_idx >= 0 and pic.get("role") in ("content_photo", "cutout_subject_photo") and not pic.get("has_svg_blip"):
+                if p_idx >= 0 and pic.get("role") == "content_photo" and not pic.get("has_svg_blip"):
                     required_map[(s_no, p_idx)] = pic
 
     spec_topic = str(spec.get("title") or c_topic or "").strip()
-    feature_texts: list[str] = []
+    is_app_domain = classify_visual_domain(spec_topic, mode=eff_mode) in ("software_app", "business_service")
+
     raw_slides = spec.get("slides", {})
     slide_entry_map: dict[int, dict[str, Any]] = {}
     if isinstance(raw_slides, dict):
         for sk, sv in raw_slides.items():
             if isinstance(sv, dict):
                 slide_entry_map[int(sk)] = sv
-                for v in (sv.get("slots") or {}).values():
-                    feature_texts.append(str(v.get("t") or v.get("text") or "") if isinstance(v, dict) else str(v or ""))
     elif isinstance(raw_slides, list):
         for item in raw_slides:
             if isinstance(item, dict) and "slide" in item:
                 slide_entry_map[int(item["slide"])] = item
-                for v in (item.get("slots") or {}).values():
-                    feature_texts.append(str(v.get("t") or v.get("text") or "") if isinstance(v, dict) else str(v or ""))
-
-    eff_archetype = project_archetype or infer_project_archetype(spec_topic, feature_texts, mode=eff_mode)
-    is_app_domain = (
-        eff_archetype == "software_saas"
-        or classify_visual_domain(spec_topic, feature_texts, mode=eff_mode) in ("software_app", "business_service")
-    )
-    style_hint = str(spec.get("style") or (c_data.get("resolved_style") if isinstance(c_data, dict) else "") or "")
-    resolved_pal = get_palette(style_hint or ("nsfc_navy" if eff_mode == "scientific" else "neon_blue"), mode=eff_mode)
-    is_light_stage = (
-        eff_mode == "scientific"
-        or str(spec.get("stage_polarity") or "").strip().lower() == "light"
-        or (bool(style_hint) and not resolved_pal.is_dark_stage)
-    )
 
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
-    replaced_slots: list[dict[str, Any]] = []
-    hidden_slots: list[dict[str, Any]] = []
-    omitted_slots: list[dict[str, Any]] = []
+    replaced_slots: list[dict[str, int]] = []
+    hidden_slots: list[dict[str, int]] = []
+    omitted_slots: list[dict[str, int]] = []
     checked_images = 0
     checked_screenshots = 0
-    seen_entries: list[dict[str, Any]] = []
+    seen_hashes: list[tuple[int, int, int]] = []
 
     def _audit_submitted_pic(s_no: int, pic_idx: int, pv: Any) -> None:
         nonlocal checked_images, checked_screenshots
@@ -1434,56 +1185,6 @@ def _verify_visual_assets_with_tmp(
             else ""
         )
         fit_mode = str(pv.get("fit") or "cover").strip().lower() if isinstance(pv, dict) else "cover"
-        comp_raw = str(pv.get("component") or "").strip() if isinstance(pv, dict) else ""
-        comp_sig: tuple[str, str] | None = None
-        if comp_raw:
-            comp_short = comp_raw.split(":", 1)[-1].strip().lower()
-            props_val = dict(pv.get("props") or {}) if isinstance(pv, dict) and isinstance(pv.get("props"), dict) else {}
-            canonical_props_sig = json.dumps(
-                props_val,
-                sort_keys=True,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                default=str,
-            )
-            comp_sig = (comp_short, canonical_props_sig)
-        if not src_raw and comp_raw:
-            try:
-                from ..components.registry import render_visual_component
-
-                slot_ar = contract_pic_ar.get((s_no, pic_idx), 1.6)
-                target_w = max(960, min(2000, int(round(1000 * slot_ar))))
-                comp_style = str(
-                    spec.get("style")
-                    or (c_data.get("resolved_style") if isinstance(c_data, dict) else None)
-                    or ("nsfc_navy" if eff_mode == "scientific" else "neon_blue")
-                )
-                comp_short = comp_raw.split(":", 1)[-1].lower()
-                props_val = dict(pv.get("props") or {}) if isinstance(pv.get("props"), dict) else {}
-                comp_png = comp_tmp_dir / f"vv_s{s_no:02d}_p{pic_idx:02d}_{comp_short}.png"
-                render_visual_component(
-                    comp_raw,
-                    props_val,
-                    style=comp_style,
-                    mode=eff_mode,
-                    out_path=comp_png,
-                    size=(target_w, 1000),
-                    slot_box_pt=contract_pic_box.get((s_no, pic_idx)),
-                )
-                src_raw = str(comp_png)
-                if not explicit_kind and comp_short == "ui_dashboard":
-                    raw_ls = props_val.get("light_surface")
-                    if raw_ls is None or bool(raw_ls):
-                        explicit_kind = "ui_screenshot"
-            except Exception as exc:
-                errors.append({
-                    "type": "invalid_visual_component",
-                    "slide": s_no,
-                    "pic_idx": pic_idx,
-                    "component": comp_raw,
-                    "message": f"Failed to render declarative component {comp_raw!r}: {exc}",
-                })
-                return
         checked_images += 1
         img_path = Path(src_raw) if src_raw else None
         if img_path is None or not img_path.is_file():
@@ -1509,16 +1210,8 @@ def _verify_visual_assets_with_tmp(
 
                 stem_low = img_path.stem.lower()
                 is_ui_screenshot = (
-                    explicit_kind in ("ui_screenshot", "screenshot", "app_ui", "web_ui", "dashboard")
-                    or any(tok in stem_low for tok in ("screenshot", "ui_screen", "app_ui", "dashboard", "界面截图"))
-                    or (
-                        eff_archetype == "software_saas"
-                        and min(w_px, h_px) >= 240
-                        and (
-                            (h_px / max(1.0, float(w_px))) >= 1.48
-                            or (edge_mean >= 3.5 and gray_std >= 18.0)
-                        )
-                    )
+                    explicit_kind in ("ui_screenshot", "screenshot", "app_ui", "paper_figure")
+                    or any(tok in stem_low for tok in ("screenshot", "ui_screen", "app_ui", "界面截图", "fig_"))
                     or (is_app_domain and (h_px / max(1.0, float(w_px))) >= 1.48 and min(w_px, h_px) >= 240)
                 )
 
@@ -1553,20 +1246,11 @@ def _verify_visual_assets_with_tmp(
                     })
 
                 dhash = compute_dhash_64(im)
-                center_dhash = compute_center_dhash_64(im, 0.70)
-                for prev in seen_entries:
-                    prev_s = prev["slide"]
-                    prev_p = prev["pic_idx"]
+                for prev_s, prev_p, prev_h in seen_hashes:
                     if (prev_s, prev_p) == (s_no, pic_idx):
                         continue
-                    prev_comp_sig = prev["comp_sig"]
-                    dist = hamming_distance_64(dhash, prev["dhash"])
-                    center_dist = hamming_distance_64(center_dhash, prev["center_dhash"])
-                    if comp_sig is not None and prev_comp_sig is not None:
-                        is_dup = comp_sig == prev_comp_sig
-                    else:
-                        is_dup = dist <= 4 and center_dist <= 5
-                    if is_dup:
+                    dist = hamming_distance_64(dhash, prev_h)
+                    if dist <= 4:
                         errors.append({
                             "type": "duplicate_lazy_reuse",
                             "slide": s_no,
@@ -1574,24 +1258,28 @@ def _verify_visual_assets_with_tmp(
                             "src": src_raw,
                             "duplicate_of": {"slide": prev_s, "pic_idx": prev_p},
                             "hamming_distance": dist,
-                            "center_hamming_distance": center_dist,
                             "message": (
-                                f"Image is perceptually identical (dHash distance {dist}, center distance {center_dist}) "
+                                f"Image is perceptually identical (dHash distance {dist} <= 4) "
                                 f"to slide {prev_s} pic {prev_p}."
                             ),
                         })
                         break
-                seen_entries.append({
-                    "slide": s_no,
-                    "pic_idx": pic_idx,
-                    "dhash": dhash,
-                    "center_dhash": center_dhash,
-                    "comp_sig": comp_sig,
-                })
+                seen_hashes.append((s_no, pic_idx, dhash))
 
-                if not is_ui_screenshot:
+                is_cutout_blend = (
+                    isinstance(pv, dict) and str(pv.get("blend") or pv.get("blend_mode") or "").lower() == "cutout"
+                ) or (
+                    (s_no, pic_idx) in required_map
+                    and (
+                        float(required_map[(s_no, pic_idx)].get("alpha_frac") or 0.0) >= 0.12
+                        or s_no == 1
+                    )
+                )
+                c_resolved_style = str((c_data or {}).get("resolved_style") or "").lower() if isinstance(c_data, dict) else ""
+                is_light_flagship = c_resolved_style in ("cobalt_light", "emerald_fresh")
+                if not is_ui_screenshot and not is_cutout_blend and not is_light_flagship:
                     rgba = np.asarray(im.convert("RGBA"), dtype=np.uint8)
-                    if not is_light_stage:
+                    if eff_mode == "flagship_3d":
                         bh_px = max(1, int(round(h_px * 0.10)))
                         bw_px = max(1, int(round(w_px * 0.10)))
                         border_mask = np.zeros((h_px, w_px), dtype=bool)
@@ -1663,70 +1351,37 @@ def _verify_visual_assets_with_tmp(
     visited_keys: set[tuple[int, int]] = set()
     for s_no, p_idx in sorted(required_map):
         visited_keys.add((s_no, p_idx))
-        pic_meta = required_map[(s_no, p_idx)]
-        pic_role = str(pic_meta.get("role") or "content_photo")
         sl_spec = slide_entry_map.get(s_no) or {}
         hide_pics = {int(x) for x in (sl_spec.get("hide_pics") or [])}
-        keep_pics = {int(x) for x in (sl_spec.get("keep_pics") or [])}
-        motif_displaced: set[int] = set()
-        for cm in (sl_spec.get("craft_motifs") or []):
-            if isinstance(cm, dict):
-                for rpi in (cm.get("replace_pic_idxs") or []):
-                    try:
-                        motif_displaced.add(int(rpi))
-                    except (TypeError, ValueError):
-                        pass
-        pics_raw = sl_spec.get("pics") or {}
+        pics_raw = sl_spec.get("pics") or sl_spec.get("pictures") or {}
         pics_norm = {int(k): v for k, v in pics_raw.items()} if isinstance(pics_raw, dict) else {}
 
         if p_idx in hide_pics:
-            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "hide_pics"})
-            continue
-        if p_idx in motif_displaced:
-            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "replaced_by_craft_motif"})
-            continue
-        if (s_no, p_idx) in neutralized_set:
-            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "neutralized_donor_residue"})
-            continue
-        if p_idx in keep_pics:
-            hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "explicitly_kept"})
+            hidden_slots.append({"slide": s_no, "pic_idx": p_idx})
             continue
         if p_idx in pics_norm:
             pv = pics_norm[p_idx]
             if isinstance(pv, dict) and pv.get("hide"):
-                hidden_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role, "reason": "pic_hide"})
+                hidden_slots.append({"slide": s_no, "pic_idx": p_idx})
                 continue
-            replaced_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role})
+            replaced_slots.append({"slide": s_no, "pic_idx": p_idx})
             _audit_submitted_pic(s_no, p_idx, pv)
         else:
-            omitted_slots.append({"slide": s_no, "pic_idx": p_idx, "role": pic_role})
-            if pic_role == "cutout_subject_photo":
-                errors.append({
-                    "type": "unreplaced_donor_residue",
-                    "slide": s_no,
-                    "pic_idx": p_idx,
-                    "role": pic_role,
-                    "message": (
-                        f"Slide {s_no} pic {p_idx} is a cutout_subject_photo donor residue that was neither "
-                        f"replaced in pics, hidden in hide_pics, nor neutralized."
-                    ),
-                })
-            else:
-                errors.append({
-                    "type": "omitted_content_photo",
-                    "slide": s_no,
-                    "pic_idx": p_idx,
-                    "role": pic_role,
-                    "message": (
-                        f"Slide {s_no} pic {p_idx} is a required content_photo slot that was neither "
-                        f"replaced in pics nor declared in hide_pics."
-                    ),
-                })
+            omitted_slots.append({"slide": s_no, "pic_idx": p_idx})
+            errors.append({
+                "type": "omitted_content_photo",
+                "slide": s_no,
+                "pic_idx": p_idx,
+                "message": (
+                    f"Slide {s_no} pic {p_idx} is a required content_photo slot that was neither "
+                    f"replaced in pics nor declared in hide_pics."
+                ),
+            })
 
     for s_no in sorted(slide_entry_map):
         sl_spec = slide_entry_map[s_no]
         hide_pics = {int(x) for x in (sl_spec.get("hide_pics") or [])}
-        pics_raw = sl_spec.get("pics") or {}
+        pics_raw = sl_spec.get("pics") or sl_spec.get("pictures") or {}
         if not isinstance(pics_raw, dict):
             continue
         for pk, pv in sorted(pics_raw.items(), key=lambda kv: int(kv[0])):
@@ -1735,22 +1390,18 @@ def _verify_visual_assets_with_tmp(
                 continue
             visited_keys.add((s_no, pic_idx))
             if pic_idx in hide_pics or (isinstance(pv, dict) and pv.get("hide")):
-                hidden_slots.append({"slide": s_no, "pic_idx": pic_idx, "role": "custom", "reason": "hide_pics"})
+                hidden_slots.append({"slide": s_no, "pic_idx": pic_idx})
                 continue
-            replaced_slots.append({"slide": s_no, "pic_idx": pic_idx, "role": "custom"})
+            replaced_slots.append({"slide": s_no, "pic_idx": pic_idx})
             _audit_submitted_pic(s_no, pic_idx, pv)
 
     return {
-        "project_archetype": eff_archetype,
         "checked_images": checked_images,
         "checked_screenshots": checked_screenshots,
         "required_slots_count": len(required_map),
         "replaced_slots_count": len(replaced_slots),
         "hidden_slots_count": len(hidden_slots),
         "omitted_slots_count": len(omitted_slots),
-        "replaced": replaced_slots,
-        "explicitly_hidden_or_neutralized": hidden_slots,
-        "unreplaced_donor_residue": omitted_slots,
         "replaced_slots": replaced_slots,
         "hidden_slots": hidden_slots,
         "omitted_slots": omitted_slots,
