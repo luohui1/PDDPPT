@@ -65,10 +65,10 @@ def _make_light_app_screenshot(path: Path, seed: int = 11) -> Path:
 
 
 def test_all_9_native_3d_chart_types_valid_ooxml(tmp_path: Path) -> None:
-    """Every one of the 9 pure 3D CHART_TYPES_3D (and all 15 CHART_TYPES_ALL) compiles cleanly."""
-    assert len(CHART_TYPES_3D) == 9
-    assert len(CHART_TYPES_2D) == 6
-    assert len(CHART_TYPES_ALL) == 15
+    """Every one of the 11 pure 3D CHART_TYPES_3D (and all 22 CHART_TYPES_ALL) compiles cleanly."""
+    assert len(CHART_TYPES_3D) == 11
+    assert len(CHART_TYPES_2D) == 11
+    assert len(CHART_TYPES_ALL) == 22
 
     slides: list[dict] = [{"archetype": "cover", "title": "OpenPPT 9 Pure 3D Chart Types"}]
     for ct in CHART_TYPES_3D:
@@ -110,9 +110,9 @@ def test_all_9_native_3d_chart_types_valid_ooxml(tmp_path: Path) -> None:
             for n in sorted(zf.namelist())
             if n.startswith("ppt/charts/chart") and n.endswith(".xml")
         }
-        assert len(chart_xmls) == 9
+        assert len(chart_xmls) == 11
         xlsx_parts = [n for n in zf.namelist() if n.endswith(".xlsx")]
-        assert len(xlsx_parts) == 9
+        assert len(xlsx_parts) == 11
 
         joined = "\n".join(ET.tostring(r, encoding="unicode") for r in chart_xmls.values())
         assert 'grouping val="percentStacked"' in joined
@@ -141,27 +141,27 @@ def test_all_9_native_3d_chart_types_valid_ooxml(tmp_path: Path) -> None:
         bar_v3 = {el.tag.split("}")[-1]: el.get("val") for el in bar3d_horiz[0].findall(f".//{{{C_NS}}}view3D/*")}
         assert bar_v3.get("rotY") == "18" and bar_v3.get("rotX") == "14" and bar_v3.get("rAngAx") == "1"
 
-        # Verify stacked & percent_stacked 3D columns use oblique yaw + plastic material + flush bevel
-        for grp_mode in ("stacked", "percentStacked"):
-            grp_roots = [
-                r for r in chart_xmls.values()
-                if (g := r.find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}grouping")) is not None and g.get("val") == grp_mode
-            ]
-            assert len(grp_roots) == 1
-            gv3 = {el.tag.split("}")[-1]: el.get("val") for el in grp_roots[0].findall(f".//{{{C_NS}}}view3D/*")}
-            assert gv3.get("rotY") == "20" and gv3.get("rotX") == "15" and gv3.get("rAngAx") == "1"
-            g_xml = ET.tostring(grp_roots[0], encoding="unicode")
-            assert 'prstMaterial="plastic"' in g_xml and 'h="0"' in g_xml
+        # Verify stacked (stacked_column_3d + cylinder_target_3d) & percent_stacked 3D columns
+        pct_roots = [
+            r for r in chart_xmls.values()
+            if (g := r.find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}grouping")) is not None and g.get("val") == "percentStacked"
+        ]
+        assert len(pct_roots) == 1
+        stacked_roots = [
+            r for r in chart_xmls.values()
+            if (g := r.find(f".//{{{C_NS}}}bar3DChart/{{{C_NS}}}grouping")) is not None and g.get("val") == "stacked"
+        ]
+        assert len(stacked_roots) == 2
 
-        # Verify trend arrow pairing: vertical rising 3D charts get arrows; bar_3d gets spine+TOP 1 aligned on peak row; pie/pct_stacked never get arrows
+        # Verify trend arrow pairing: vertical rising 3D charts get arrows; bar_3d gets spine+TOP 1 aligned on peak row; pie/pct_stacked/matrix_3d never get arrows
         ct_to_slide_xml = {
             ct: zf.read(f"ppt/slides/slide{idx + 2}.xml").decode("utf-8")
             for idx, ct in enumerate(CHART_TYPES_3D)
         }
-        for ct in ("cylinder_3d", "column_3d", "stacked_column_3d", "cone_3d", "pyramid_3d", "area_3d"):
+        for ct in ("cylinder_3d", "cylinder_target_3d", "column_3d", "stacked_column_3d", "cone_3d", "pyramid_3d", "area_3d"):
             assert "chart_trend_arrow" in ct_to_slide_xml[ct], f"missing trend arrow on {ct}"
             assert "chart_pedestal" in ct_to_slide_xml[ct]
-        for ct in ("pie_3d", "bar_3d", "percent_stacked_column_3d"):
+        for ct in ("pie_3d", "bar_3d", "percent_stacked_column_3d", "matrix_3d"):
             assert "chart_trend_arrow" not in ct_to_slide_xml[ct], f"unexpected trend arrow on {ct}"
         assert "chart_bar_spine" in ct_to_slide_xml["bar_3d"]
         assert "chart_top1_pill" in ct_to_slide_xml["bar_3d"]

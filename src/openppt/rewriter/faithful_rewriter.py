@@ -25,7 +25,7 @@ from ..engines.charts_tables import (
     build_standalone_chart_parts,
     mount_chart_visual_overlays,
 )
-from ..ir import CHART_TYPES_ALL, resolve_peak_callout, validate_chart_data
+from ..ir import CHART_TYPE_ALIASES, CHART_TYPES_ALL, resolve_peak_callout, validate_chart_data
 from ..ooxml.package import A_NS, C_NS, CT_NS, P_NS, R_NS, REL_NS
 from ..ooxml.primitives import attach_text_body, make_shape_sp
 from ..ooxml.typography import measure_text, substitute_cjk_or_latin_font
@@ -1383,7 +1383,8 @@ def _resolve_upgrade_chart_type(
     *,
     is_dark_stage: bool,
 ) -> str:
-    ct_s = str(raw_chart_type or "").strip().lower()
+    ct_s = str(raw_chart_type or "").strip().lower().replace("-", "_").replace(" ", "_")
+    ct_s = CHART_TYPE_ALIASES.get(ct_s, ct_s)
     if ct_s in CHART_TYPES_ALL:
         return ct_s
     return _infer_3d_chart_type_from_donor(donor_xml_bytes, is_dark_stage=is_dark_stage)
@@ -1497,7 +1498,14 @@ def update_chart_in_place(
         elif isinstance(raw_ser, list):
             for s in raw_ser:
                 if isinstance(s, dict):
-                    spec_series.append({"name": str(s.get("name", "Series")), "values": list(s.get("values", []))})
+                    s_entry: dict[str, Any] = {
+                        "name": str(s.get("name", "Series")),
+                        "values": list(s.get("values", [])),
+                    }
+                    for opt_k in ("x_values", "x", "sizes", "bubble_sizes", "error", "errors", "axis"):
+                        if opt_k in s and s[opt_k] is not None:
+                            s_entry[opt_k] = s[opt_k]
+                    spec_series.append(s_entry)
         eff_mode = "flagship_3d" if is_dark_stage else "scientific"
         eff_pal_name = str(palette_name or ("neon_blue" if is_dark_stage else "nsfc_navy"))
         pal = _adapt_palette_to_slide_polarity(get_palette(eff_pal_name, mode=eff_mode), is_dark_stage)
@@ -1506,22 +1514,35 @@ def update_chart_in_place(
         raw_pc = chart_spec.get("peak_callout", "")
         clean_pc: str | bool = raw_pc if isinstance(raw_pc, bool) else _strip_middle_dots(str(raw_pc or ""))
         eff_title = _strip_middle_dots(str(chart_spec.get("title") or donor_title or ""))
-        c_payload = {
+        clean_cats = [_strip_middle_dots(str(c)) for c in (eff_cats or [])]
+        c_payload: dict[str, Any] = {
             "chart_type": eff_ct,
             "title": eff_title,
             "unit": _strip_middle_dots(str(chart_spec.get("unit") or "")),
-            "categories": [_strip_middle_dots(str(c)) for c in (eff_cats or [])],
+            "secondary_unit": _strip_middle_dots(str(chart_spec.get("secondary_unit") or "")),
+            "categories": clean_cats,
             "series": spec_series,
             "peak_callout": clean_pc,
             "show_pedestal": bool(chart_spec.get("show_pedestal", True)),
             "show_trend_arrow": chart_spec.get("show_trend_arrow", False),
+            "overlay_style": str(chart_spec.get("overlay_style") or "auto"),
             "colors": list(chart_spec.get("colors") or []),
             "compact_labels": chart_spec.get("compact_labels"),
             "hide_data_labels": bool(chart_spec.get("hide_data_labels", False)),
             "num_fmt": str(chart_spec.get("num_fmt") or ""),
+            "secondary_num_fmt": str(chart_spec.get("secondary_num_fmt") or ""),
+            "reference_line": chart_spec.get("reference_line"),
+            "target_value": chart_spec.get("target_value"),
+            "center_kpi": chart_spec.get("center_kpi", ""),
+            "center_label": _strip_middle_dots(str(chart_spec.get("center_label") or "")),
+            "x_axis_title": _strip_middle_dots(str(chart_spec.get("x_axis_title") or "")),
+            "y_axis_title": _strip_middle_dots(str(chart_spec.get("y_axis_title") or "")),
+            "connect_line": bool(chart_spec.get("connect_line", False)),
+            "waterfall_totals": list(chart_spec.get("waterfall_totals") or []),
+            "preserve_donor_style": bool(chart_spec.get("preserve_donor_style", False)),
         }
         inc_title = bool(chart_spec.get("include_internal_title", True))
-        chart_bytes, xlsx_bytes = build_standalone_chart_parts(
+        _, xlsx_bytes = build_standalone_chart_parts(
             c_payload,
             pal,
             chart_font,
@@ -1529,6 +1550,65 @@ def update_chart_in_place(
             include_internal_title=inc_title,
             chart_box_pt=chart_box_pt,
         )
+        chart_bytes: bytes | None = None
+        if bool(chart_spec.get("preserve_donor_style", False)) and clean_cats and spec_series:
+            try:
+                d_root = ET.fromstring(donor_bytes)
+                d_sers = d_root.findall(f".//{{{C_NS}}}ser")
+                if d_sers and all(s.find(f"{{{C_NS}}}val") is not None for s in d_sers):
+                    for d_si, d_ser in enumerate(d_sers):
+                        src_s = spec_series[min(d_si, len(spec_series) - 1)]
+                        col_l = chr(65 + ((d_si + 1) % 26)) if d_si < 25 else "B"
+                        tx_f = d_ser.find(f"{{{C_NS}}}tx/{{{C_NS}}}strRef/{{{C_NS}}}f")
+                        if tx_f is not None:
+                            tx_f.text = f"Sheet1!${col_l}$1"
+                        for tx_v in d_ser.findall(f"{{{C_NS}}}tx//{{{C_NS}}}v"):
+                            tx_v.text = _strip_middle_dots(str(src_s["name"]))
+                        cat_node = d_ser.find(f"{{{C_NS}}}cat")
+                        if cat_node is not None:
+                            for child_c in list(cat_node):
+                                cat_node.remove(child_c)
+                            sr_c = ET.SubElement(cat_node, f"{{{C_NS}}}strRef")
+                            ET.SubElement(sr_c, f"{{{C_NS}}}f").text = f"Sheet1!$A$2:$A${len(clean_cats) + 1}"
+                            sc_c = ET.SubElement(sr_c, f"{{{C_NS}}}strCache")
+                            ET.SubElement(sc_c, f"{{{C_NS}}}ptCount", val=str(len(clean_cats)))
+                            for ci_c, c_lbl in enumerate(clean_cats):
+                                pt_c = ET.SubElement(sc_c, f"{{{C_NS}}}pt", idx=str(ci_c))
+                                ET.SubElement(pt_c, f"{{{C_NS}}}v").text = c_lbl
+                        val_node = d_ser.find(f"{{{C_NS}}}val")
+                        if val_node is not None:
+                            for child_v in list(val_node):
+                                val_node.remove(child_v)
+                            nr_v = ET.SubElement(val_node, f"{{{C_NS}}}numRef")
+                            ET.SubElement(nr_v, f"{{{C_NS}}}f").text = f"Sheet1!${col_l}$2:${col_l}${len(clean_cats) + 1}"
+                            nc_v = ET.SubElement(nr_v, f"{{{C_NS}}}numCache")
+                            ET.SubElement(nc_v, f"{{{C_NS}}}formatCode").text = "General"
+                            ET.SubElement(nc_v, f"{{{C_NS}}}ptCount", val=str(len(clean_cats)))
+                            for ci_v, v_num in enumerate(src_s["values"][: len(clean_cats)]):
+                                pt_v = ET.SubElement(nc_v, f"{{{C_NS}}}pt", idx=str(ci_v))
+                                ET.SubElement(pt_v, f"{{{C_NS}}}v").text = str(float(v_num))
+                    if eff_title:
+                        t_runs = d_root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}t")
+                        if t_runs:
+                            t_runs[0].text = eff_title
+                            for extra_tr in t_runs[1:]:
+                                extra_tr.text = ""
+                    ext_d = d_root.find(f"{{{C_NS}}}externalData")
+                    if ext_d is None:
+                        ext_d = ET.SubElement(d_root, f"{{{C_NS}}}externalData")
+                    ext_d.set(f"{{{R_NS}}}id", "rId1")
+                    chart_bytes = ET.tostring(d_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            except Exception:
+                chart_bytes = None
+        if chart_bytes is None:
+            chart_bytes, xlsx_bytes = build_standalone_chart_parts(
+                c_payload,
+                pal,
+                chart_font,
+                xlsx_rel_id="rId1",
+                include_internal_title=inc_title,
+                chart_box_pt=chart_box_pt,
+            )
 
         target_xlsx = xlsx_part
         if not target_xlsx:
@@ -4175,7 +4255,7 @@ def _rewrite_deck_in_place_with_tmp(
                         and ch_in >= 1.0
                     )
                     eff_trend_info = trend_info if (cw_in >= 2.8 and ch_in >= 1.65) else None
-                    if (show_ped or eff_trend_info) and cw_in >= 1.5 and ch_in >= 1.0:
+                    if (show_ped or eff_trend_info or eff_ct == "doughnut_kpi") and cw_in >= 1.5 and ch_in >= 1.0:
                         max_sp_id = mount_chart_visual_overlays(
                             sp_tree,
                             sl_rels,
@@ -4191,8 +4271,11 @@ def _rewrite_deck_in_place_with_tmp(
                             trend_info=eff_trend_info,
                             name_prefix=f"openppt_chart_{ci}",
                             pedestal_name=f"openppt_chart_pedestal_{ci}",
+                            chart_spec=c_spec_i,
+                            has_internal_title=inc_internal_title,
                         ) - 1
-                        ct_defaults.setdefault("png", "image/png")
+                        if show_ped or eff_trend_info:
+                            ct_defaults.setdefault("png", "image/png")
 
                     raw_pc_flag = c_spec_i.get("peak_callout")
                     callout_txt = resolve_peak_callout(

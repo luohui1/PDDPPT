@@ -777,18 +777,20 @@ def render_3d_trend_arrow_rgba(
     end_norm: tuple[float, float] | None = None,
     c1_norm: tuple[float, float] | None = None,
     c2_norm: tuple[float, float] | None = None,
+    accent_hex: str | None = None,
 ) -> bytes:
-    """3x-supersampled C4D-style beveled cubic-Bezier 3D ribbon arrow (transparent RGBA)."""
+    """4x-supersampled C4D-style swept-wing beveled cubic-Bezier 3D glass-metallic ribbon arrow (RGBA)."""
     dir_norm = "down" if str(direction).strip().lower() == "down" else "up"
+    tip_accent = clamp_hex(accent_hex) if accent_hex else clamp_hex(palette.highlight)
     sn = (round(float(start_norm[0]), 3), round(float(start_norm[1]), 3)) if start_norm is not None else None
     en = (round(float(end_norm[0]), 3), round(float(end_norm[1]), 3)) if end_norm is not None else None
     c1n = (round(float(c1_norm[0]), 3), round(float(c1_norm[1]), 3)) if c1_norm is not None else None
     c2n = (round(float(c2_norm[0]), 3), round(float(c2_norm[1]), 3)) if c2_norm is not None else None
     ck = (
-        "trend_arrow_v3",
+        "trend_arrow_v4",
         palette.primary,
         palette.accent,
-        palette.highlight,
+        tip_accent,
         palette.dark,
         palette.is_dark_stage,
         dir_norm,
@@ -850,10 +852,10 @@ def render_3d_trend_arrow_rgba(
                 arc_s.append(arc_s[-1] + math.hypot(pt[0] - pts[-2][0], pt[1] - pts[-2][1]))
 
         total_len = max(1.0, arc_s[-1])
-        head_len = min(total_len * 0.28, 76.0 * sc_u)
-        wing_span = min(total_len * 0.15, 37.0 * sc_u)
-        hw_tail = 3.5 * sc_u
-        hw_neck = min(16.5 * sc_u, wing_span * 0.46)
+        head_len = min(total_len * 0.27, 74.0 * sc_u)
+        wing_span = min(total_len * 0.145, 35.0 * sc_u)
+        hw_tail = 2.8 * sc_u
+        hw_neck = min(14.5 * sc_u, wing_span * 0.43)
 
         neck_idx = max(10, n_samp - 18)
         for i in range(10, n_samp):
@@ -881,14 +883,15 @@ def render_3d_trend_arrow_rgba(
             nx_i, ny_i = ty_i, -tx_i
             if nx_i * nx_e + ny_i * ny_e < 0:
                 nx_i, ny_i = -nx_i, -ny_i
-            hw = hw_tail + (hw_neck - hw_tail) * (u ** 1.06)
+            hw = hw_tail + (hw_neck - hw_tail) * (u ** 1.12)
             cx, cy = pts[i]
             top_edge.append((cx + nx_i * hw, cy + ny_i * hw))
             bot_edge.append((cx - nx_i * hw, cy - ny_i * hw))
-            if u >= 0.18:
-                spec_spine.append((cx + nx_i * (hw * 0.34), cy + ny_i * (hw * 0.34)))
+            if u >= 0.14:
+                spec_spine.append((cx + nx_i * (hw * 0.30), cy + ny_i * (hw * 0.30)))
 
-        wing_back = head_len * 0.16
+        # Swept-back falcon arrowhead wings for sharper competition-grade silhouette
+        wing_back = head_len * 0.23
         wing_top = (
             neck_pt[0] - tx_e * wing_back + nx_e * wing_span,
             neck_pt[1] - ty_e * wing_back + ny_e * wing_span,
@@ -902,37 +905,50 @@ def render_3d_trend_arrow_rgba(
         # Soft directional energy aura around crest and arrowhead
         crest_pt = pts[int(neck_idx * 0.65)]
         head_mid = ((neck_pt[0] + tip_pt[0]) * 0.5, (neck_pt[1] + tip_pt[1]) * 0.5)
-        _add_radial_glow(img, int(crest_pt[0]), int(crest_pt[1]), int(50 * sc_u), palette.accent, peak_alpha=68 if is_dark else 24)
-        _add_radial_glow(img, int(head_mid[0]), int(head_mid[1]), int(62 * sc_u), palette.highlight, peak_alpha=115 if is_dark else 42)
+        _add_radial_glow(img, int(crest_pt[0]), int(crest_pt[1]), int(48 * sc_u), palette.accent, peak_alpha=64 if is_dark else 22)
+        _add_radial_glow(img, int(head_mid[0]), int(head_mid[1]), int(60 * sc_u), tip_accent, peak_alpha=122 if is_dark else 42)
         d = ImageDraw.Draw(img, "RGBA")
 
-        c_tail = _rgb(palette.primary)
-        c_mid = _rgb(palette.accent)
-        c_tip = _rgb(mix_hex(palette.highlight, "FFFFFF", 0.30) if is_dark else palette.highlight)
-        c_wall_lo = _rgb(mix_hex(palette.primary, palette.dark, 0.65))
-        c_wall_hi = _rgb(mix_hex(palette.accent, palette.dark, 0.42))
+        c_tail = _rgb(palette.accent)
+        c_pearl = _rgb(mix_hex(palette.accent, "FFFFFF", 0.72))
+        c_tip = _rgb(mix_hex(tip_accent, "FFFFFF", 0.22) if is_dark else tip_accent)
+        c_wall_lo = _rgb(mix_hex(palette.primary, palette.dark, 0.62))
+        c_wall_mid = _rgb(mix_hex(palette.accent, palette.dark, 0.45))
+        c_wall_hi = _rgb(mix_hex(tip_accent, palette.dark, 0.44))
 
-        # Sleek tapered capsule wake trailing behind p0
+        # Glowing concentric launch node ring + sleek tapered wake capsules at p0
+        r_launch = 7.5 * sc_u
+        d.ellipse(
+            [p0[0] - r_launch, p0[1] - r_launch, p0[0] + r_launch, p0[1] + r_launch],
+            fill=(*c_tail, 65 if is_dark else 45),
+            outline=(*c_tail, 175),
+            width=max(1, int(1.6 * sc_u)),
+        )
+        r_core = 3.2 * sc_u
+        d.ellipse(
+            [p0[0] - r_core, p0[1] - r_core, p0[0] + r_core, p0[1] + r_core],
+            fill=(255, 255, 255, 220),
+        )
         tx0, ty0 = tans[0]
         nx0, ny0 = ty0, -tx0
-        for wi, (dist_b, seg_l, whw, al_w) in enumerate((
-            (12.0 * sc_u, 11.0 * sc_u, 2.5 * sc_u, 130),
-            (28.0 * sc_u, 8.5 * sc_u, 1.9 * sc_u, 82),
-            (41.0 * sc_u, 6.0 * sc_u, 1.4 * sc_u, 42),
-        )):
+        for dist_b, seg_l, whw, al_w in (
+            (13.0 * sc_u, 10.5 * sc_u, 2.2 * sc_u, 130),
+            (28.0 * sc_u, 8.0 * sc_u, 1.7 * sc_u, 80),
+            (40.0 * sc_u, 5.5 * sc_u, 1.2 * sc_u, 40),
+        ):
             wx0, wy0 = p0[0] - tx0 * dist_b, p0[1] - ty0 * dist_b
             wx1, wy1 = wx0 - tx0 * seg_l, wy0 - ty0 * seg_l
             cap_poly = [
                 (wx0 + nx0 * whw, wy0 + ny0 * whw),
                 (wx0 - nx0 * whw, wy0 - ny0 * whw),
-                (wx1 - nx0 * whw * 0.7, wy1 - ny0 * whw * 0.7),
-                (wx1 + nx0 * whw * 0.7, wy1 + ny0 * whw * 0.7),
+                (wx1 - nx0 * whw * 0.65, wy1 - ny0 * whw * 0.65),
+                (wx1 + nx0 * whw * 0.65, wy1 + ny0 * whw * 0.65),
             ]
-            d.polygon(cap_poly, fill=(*c_mid, al_w if is_dark else max(30, al_w - 30)))
+            d.polygon(cap_poly, fill=(*c_tail, al_w if is_dark else max(30, al_w - 30)))
 
         # Layer 1: Unified seamless 3D extruded thickness wall
-        ext_dx = -3.8 * sc_u
-        ext_dy = 10.5 * sc_u
+        ext_dx = -3.4 * sc_u
+        ext_dy = 9.2 * sc_u
 
         def _shift(pt: tuple[float, float]) -> tuple[float, float]:
             return (pt[0] + ext_dx, pt[1] + ext_dy)
@@ -949,52 +965,67 @@ def render_3d_trend_arrow_rgba(
             p0,
             tip_pt,
             [
-                (0.0, (*c_wall_lo, 0)),
-                (0.14, (*c_wall_lo, 195)),
-                (0.70, (*c_wall_hi, 238)),
-                (1.0, (*c_wall_hi, 246)),
+                (0.0, (*c_wall_lo, 20)),
+                (0.16, (*c_wall_lo, 195)),
+                (0.62, (*c_wall_mid, 232)),
+                (0.82, (*c_wall_hi, 242)),
+                (1.0, (*c_wall_hi, 248)),
             ],
             mask_polys=ext_polys[1:],
         )
         img.alpha_composite(ext_layer)
 
-        # Layer 2: Unified top luminous beveled ribbon + arrowhead (zero neck seam)
+        # Layer 2: Unified top luminous beveled glass-metallic ribbon + arrowhead (pearl bridge prevents complementary RGB mud)
         top_layer = _directional_grad_masked(
             (sw, sh),
             arrow_poly,
             p0,
             tip_pt,
             [
-                (0.0, (*c_tail, 0)),
-                (0.11, (*c_tail, 195)),
-                (0.46, (*c_mid, 244)),
-                (0.84, (*c_tip, 255)),
-                (1.0, _rgb(mix_hex(palette.highlight, "FFFFFF", 0.56)) + (255,)),
+                (0.0, (*c_tail, 75)),
+                (0.16, (*c_tail, 218)),
+                (0.54, (*c_tail, 244)),
+                (0.72, (*c_pearl, 250)),
+                (0.86, (*c_tip, 255)),
+                (1.0, _rgb(mix_hex(tip_accent, "FFFFFF", 0.58)) + (255,)),
             ],
         )
         img.alpha_composite(top_layer)
-        d = ImageDraw.Draw(img, "RGBA")
 
-        # Layer 3: Specular highlight spine & crisp beveled edges (composited cleanly without alpha overwrite)
+        # Layer 2.5: Split-facet dark/light Shading on Lower Arrowhead Half for True 3D Diamond Head
+        lower_facet = [neck_pt, tip_pt, wing_bot, bot_edge[-1]]
+        facet_ov = _directional_grad_masked(
+            (sw, sh),
+            lower_facet,
+            neck_pt,
+            tip_pt,
+            [
+                (0.0, (*c_wall_hi, 78)),
+                (1.0, (*c_wall_hi, 42)),
+            ],
+        )
+        img.alpha_composite(facet_ov)
+
+        # Layer 3: Specular highlight spine & crisp laser-beveled edges
         rim_ov = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         rd = ImageDraw.Draw(rim_ov)
         if len(spec_spine) >= 2:
-            spec_curve = spec_spine + [((neck_pt[0] + tip_pt[0]) * 0.5 + nx_e * (4.0 * sc_u), (neck_pt[1] + tip_pt[1]) * 0.5 + ny_e * (4.0 * sc_u)), tip_pt]
+            spec_curve = spec_spine + [neck_pt, tip_pt]
             for i in range(len(spec_curve) - 1):
-                al_sp = round(55 + 110 * (i / max(1, len(spec_curve) - 1)))
-                rd.line([spec_curve[i], spec_curve[i + 1]], fill=(255, 255, 255, al_sp), width=max(2, int(2.2 * sc_u)))
+                al_sp = round(65 + 140 * (i / max(1, len(spec_curve) - 1)))
+                rd.line([spec_curve[i], spec_curve[i + 1]], fill=(255, 255, 255, al_sp), width=max(2, int(2.1 * sc_u)))
 
-        hi_rim = _rgb(mix_hex(palette.highlight, "FFFFFF", 0.78))
-        start_rim_i = max(1, len(top_edge) // 7)
+        hi_rim = _rgb(mix_hex(tip_accent, "FFFFFF", 0.78))
+        start_rim_i = max(1, len(top_edge) // 8)
         for i in range(start_rim_i, len(top_edge) - 1):
             t_r = (i - start_rim_i) / max(1, len(top_edge) - 1 - start_rim_i)
-            rd.line([top_edge[i], top_edge[i + 1]], fill=(*hi_rim, round(70 + 165 * t_r)), width=max(2, int(2.4 * sc_u)))
-        rd.line([top_edge[-1], wing_top, tip_pt], fill=(255, 255, 255, 238), width=max(2, int(2.6 * sc_u)))
-        rd.line([tip_pt, wing_bot, bot_edge[-1]], fill=(*c_mid, 215), width=max(2, int(1.8 * sc_u)))
+            rd.line([top_edge[i], top_edge[i + 1]], fill=(*hi_rim, round(80 + 165 * t_r)), width=max(2, int(2.3 * sc_u)))
+        rd.line([top_edge[-1], wing_top, tip_pt], fill=(255, 255, 255, 245), width=max(2, int(2.6 * sc_u)))
+        rd.line([tip_pt, wing_bot, bot_edge[-1]], fill=(*c_tip, 220), width=max(2, int(1.8 * sc_u)))
         img.alpha_composite(rim_ov)
-        _add_radial_glow(img, int(tip_pt[0]), int(tip_pt[1]), int(15 * sc_u), "FFFFFF", peak_alpha=140 if is_dark else 65)
+        _add_radial_glow(img, int(tip_pt[0]), int(tip_pt[1]), int(16 * sc_u), "FFFFFF", peak_alpha=150 if is_dark else 70)
 
-    out = _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=True, scale=3)
+    out = _supersampled_png_or_jpg(size[0], size[1], _draw, rgba=True, scale=4)
     _VIS_CACHE[ck] = out
     return out
 

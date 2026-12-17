@@ -68,7 +68,7 @@ def test_list_components_covers_all_three_families() -> None:
     assert all(m["mode"] == "flagship_3d" for m in f3d_motifs)
     assert len(list_components(category="visual_card", mode="scientific")) == 4
     assert len(list_components(category="chart_3d", mode="flagship_3d")) == len(CHART_TYPES_ALL)
-    assert len(list_components(category="chart_2d")) == 6
+    assert len(list_components(category="chart_2d")) == 11
     assert "native_diagram" not in by_cat
     assert list_components(category="native_diagram") == []
     with pytest.raises(ValueError):

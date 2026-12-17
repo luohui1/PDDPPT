@@ -936,9 +936,12 @@ def test_resolve_upgrade_chart_type_preserves_explicit_2d_types() -> None:
         f'<c:chartSpace xmlns:c="{C_NS}"><c:chart><c:plotArea>'
         "<c:pie3DChart/></c:plotArea></c:chart></c:chartSpace>"
     ).encode("utf-8")
-    for explicit_ct in ("column_2d", "line_2d", "bar_2d", "area_2d", "doughnut_2d", "stacked_column_2d"):
+    for explicit_ct in ("doughnut_2d", "doughnut_kpi", "progress_bar_2d", "glow_area_2d", "combo_column_line", "gauge_half_25d", "butterfly_25d", "funnel_25d"):
         assert _resolve_upgrade_chart_type(explicit_ct, pie_donor, is_dark_stage=False) == explicit_ct
         assert _resolve_upgrade_chart_type(explicit_ct, pie_donor, is_dark_stage=True) == explicit_ct
+    assert _resolve_upgrade_chart_type("column_2d", pie_donor, is_dark_stage=False) == "column_3d"
+    assert _resolve_upgrade_chart_type("line_2d", pie_donor, is_dark_stage=False) == "glow_area_2d"
+    assert _resolve_upgrade_chart_type("bar_2d", pie_donor, is_dark_stage=False) == "progress_bar_2d"
     assert _resolve_upgrade_chart_type("auto", pie_donor, is_dark_stage=False) == "pie_3d"
     assert _resolve_upgrade_chart_type("auto", pie_donor, is_dark_stage=True) == "pie_3d"
     assert _resolve_upgrade_chart_type(None, pie_donor, is_dark_stage=False) == "pie_3d"

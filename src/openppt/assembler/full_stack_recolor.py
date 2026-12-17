@@ -26,6 +26,7 @@ from ..palettes import (
     get_palette,
     hex_to_oklch,
     mix_hex,
+    oklab_distance,
     oklch_to_hex,
     relative_luminance,
 )
@@ -497,6 +498,47 @@ def infer_source_band(color_family: str | None) -> str:
     return "blue"
 
 
+def _extract_sppr_hex(sp_pr: Optional[ET._Element]) -> Optional[str]:
+    if sp_pr is None or sp_pr.find("a:noFill", NS) is not None:
+        return None
+    gf = sp_pr.find("a:gradFill", NS)
+    if gf is not None:
+        gs_els = gf.findall("a:gsLst/a:gs", NS)
+        if gs_els:
+            mid = gs_els[len(gs_els) // 2]
+            sc = mid.find("a:srgbClr", NS)
+            if sc is not None and sc.get("val"):
+                return clamp_hex(sc.get("val"))
+            for gs in gs_els:
+                sc = gs.find("a:srgbClr", NS)
+                if sc is not None and sc.get("val"):
+                    return clamp_hex(sc.get("val"))
+    sf = sp_pr.find("a:solidFill/a:srgbClr", NS)
+    if sf is not None and sf.get("val"):
+        return clamp_hex(sf.get("val"))
+    ln_sf = sp_pr.find("a:ln/a:solidFill/a:srgbClr", NS)
+    if ln_sf is not None and ln_sf.get("val"):
+        return clamp_hex(ln_sf.get("val"))
+    return None
+
+
+def _is_muted_track_sppr(sp_pr: Optional[ET._Element]) -> bool:
+    if sp_pr is None:
+        return False
+    sf_clr = sp_pr.find("a:solidFill/a:srgbClr", NS)
+    if sf_clr is None or not sf_clr.get("val"):
+        return False
+    val = clamp_hex(sf_clr.get("val"))
+    al = sf_clr.find("a:alpha", NS)
+    if al is not None:
+        try:
+            if int(al.get("val") or "100000") <= 28000:
+                return True
+        except ValueError:
+            pass
+    return val in {"E2E8F0", "CBD5E1", "F1F5F9"}
+
+
 def _apply_series_srgb(sp_pr: ET._Element, hex_c: str, *, line_only: bool = False, dark_hex: str = "0F172A") -> int:
     """Assign a distinct series color to a chart `<c:spPr>` element without collapsing gradients."""
     hx = clamp_hex(hex_c)
@@ -512,10 +554,20 @@ def _apply_series_srgb(sp_pr: ET._Element, hex_c: str, *, line_only: bool = Fals
         sf = ET.Element(A + "solidFill")
         ET.SubElement(sf, A + "srgbClr", val=hx)
         ln.insert(0, sf)
+        eff = sp_pr.find("a:effectLst", NS)
+        if eff is not None:
+            for esc in eff.findall(".//a:srgbClr", NS):
+                if (esc.get("val") or "").upper() != "000000":
+                    esc.set("val", hx)
         return 1
+
+    # Preserve intentional transparent masks/spacers (waterfall base, funnel pad, half-gauge mask)
+    if sp_pr.find("a:noFill", NS) is not None and sp_pr.find("a:gradFill", NS) is None and sp_pr.find("a:solidFill", NS) is None:
+        return 0
 
     gf = sp_pr.find("a:gradFill", NS)
     if gf is not None:
+        is_radial_orb = gf.find("a:path", NS) is not None
         gs_els = gf.findall("a:gsLst/a:gs", NS)
         n_gs = len(gs_els)
         for gi, gs in enumerate(gs_els):
@@ -525,7 +577,7 @@ def _apply_series_srgb(sp_pr: ET._Element, hex_c: str, *, line_only: bool = Fals
                     alpha_els = [ch for ch in list(old) if local(ch) == "alpha"]
                     gs.remove(old)
                     if gi == 0 and n_gs >= 2:
-                        sc_hex = mix_hex(hx, "FFFFFF", 0.24)
+                        sc_hex = mix_hex(hx, "FFFFFF", 0.56 if is_radial_orb else 0.14)
                     elif gi == n_gs - 1 and n_gs >= 2:
                         sc_hex = mix_hex(hx, dark_hex, 0.36)
                     else:
@@ -539,6 +591,11 @@ def _apply_series_srgb(sp_pr: ET._Element, hex_c: str, *, line_only: bool = Fals
             for sc in ln.findall(".//a:srgbClr", NS):
                 sc.set("val", mix_hex(hx, "FFFFFF", 0.30))
                 changed += 1
+        eff = sp_pr.find("a:effectLst", NS)
+        if eff is not None:
+            for esc in eff.findall(".//a:srgbClr", NS):
+                if (esc.get("val") or "").upper() != "000000":
+                    esc.set("val", hx)
         return max(1, changed)
 
     sf = sp_pr.find("a:solidFill", NS)
@@ -593,12 +650,13 @@ def recolor_chart_xml_bytes(
         root.find(f".//{{{NS['c']}}}{tag}") is not None
         for tag in ("pieChart", "pie3DChart", "doughnutChart", "ofPieChart")
     )
-    if len(ser_nodes) < 2 and not is_circular:
+    has_multi_dpt = any(len(s.findall("c:dPt", NS)) >= 2 for s in ser_nodes)
+    if len(ser_nodes) < 2 and not is_circular and not has_multi_dpt:
         return recolor_xml_bytes(xml_bytes, preset, src_band_name)
 
     pal = get_palette(to_style)
     dark_anchor = pal.dark if pal.is_dark_stage else pal.primary
-    n_needed = max(6, len(ser_nodes) if not is_circular else 12)
+    n_needed = max(8, len(ser_nodes) if not is_circular else 12)
     distinct = ensure_distinct_chart_series(pal.chart_series, pal.card_bg, count=n_needed)
     changed = 0
 
@@ -606,9 +664,24 @@ def recolor_chart_xml_bytes(
         ser0 = ser_nodes[0]
         dpts = ser0.findall("c:dPt", NS)
         if dpts:
-            for pi, dpt in enumerate(dpts):
-                p_hex = distinct[pi % len(distinct)]
+            active_pi = 0
+            for dpt in dpts:
                 dsp = dpt.find("c:spPr", NS)
+                if dsp is not None and dsp.find("a:noFill", NS) is not None:
+                    continue
+                if _is_muted_track_sppr(dsp):
+                    sf_t = dsp.find("a:solidFill", NS)
+                    if sf_t is not None:
+                        for ch in list(sf_t):
+                            sf_t.remove(ch)
+                        if pal.is_dark_stage:
+                            ET.SubElement(ET.SubElement(sf_t, A + "srgbClr", val="94A3B8"), A + "alpha", val="22000")
+                        else:
+                            ET.SubElement(sf_t, A + "srgbClr", val="E2E8F0")
+                        changed += 1
+                    continue
+                p_hex = distinct[active_pi % len(distinct)]
+                active_pi += 1
                 if dsp is None:
                     dsp = ET.SubElement(dpt, C + "spPr")
                 changed += _apply_series_srgb(dsp, p_hex, line_only=False, dark_hex=dark_anchor)
@@ -616,19 +689,78 @@ def recolor_chart_xml_bytes(
             sp_pr = _ensure_ser_sppr(ser0)
             changed += _apply_series_srgb(sp_pr, distinct[0], line_only=False, dark_hex=dark_anchor)
     else:
-        for si, ser in enumerate(ser_nodes):
-            s_hex = distinct[si % len(distinct)]
+        vis_si = 0
+        for ser in ser_nodes:
             parent = ser.getparent()
             is_line = parent is not None and local(parent) in ("lineChart", "line3DChart", "scatterChart")
             sp_pr = _ensure_ser_sppr(ser)
+            if not is_line and sp_pr.find("a:noFill", NS) is not None and sp_pr.find("a:gradFill", NS) is None and sp_pr.find("a:solidFill", NS) is None:
+                continue
+            if not is_line and _is_muted_track_sppr(sp_pr):
+                sf_t = sp_pr.find("a:solidFill", NS)
+                if sf_t is not None:
+                    for ch in list(sf_t):
+                        sf_t.remove(ch)
+                    if pal.is_dark_stage:
+                        ET.SubElement(ET.SubElement(sf_t, A + "srgbClr", val="94A3B8"), A + "alpha", val="18000")
+                    else:
+                        ET.SubElement(sf_t, A + "srgbClr", val="E2E8F0")
+                    changed += 1
+                continue
+            sp3d_el = sp_pr.find("a:sp3d", NS)
+            if not is_line and sp3d_el is not None and sp3d_el.get("prstMaterial") == "clear":
+                glass_tint = mix_hex(pal.accent, "FFFFFF", 0.45)
+                changed += _apply_series_srgb(sp_pr, glass_tint, line_only=False, dark_hex=pal.primary)
+                continue
+
+            s_hex = distinct[vis_si % len(distinct)]
+            vis_si += 1
             changed += _apply_series_srgb(sp_pr, s_hex, line_only=is_line, dark_hex=dark_anchor)
             mk_sp = ser.find("c:marker/c:spPr", NS)
             if mk_sp is not None:
                 changed += _apply_series_srgb(mk_sp, s_hex, line_only=False, dark_hex=dark_anchor)
-            for dpt in ser.findall("c:dPt", NS):
-                dsp = dpt.find("c:spPr", NS)
-                if dsp is not None:
-                    changed += _apply_series_srgb(dsp, s_hex, line_only=is_line, dark_hex=dark_anchor)
+
+            dpts = ser.findall("c:dPt", NS)
+            if dpts:
+                orig_dpt_colors = [_extract_sppr_hex(d.find("c:spPr", NS)) for d in dpts]
+                valid_orig = [c for c in orig_dpt_colors if c is not None]
+                uniq_groups: list[str] = []
+                for c_o in valid_orig:
+                    if not any(oklab_distance(c_o, g_c) < 0.08 for g_c in uniq_groups):
+                        uniq_groups.append(c_o)
+
+                if len(uniq_groups) >= 3:
+                    # Multi-hue per-point series (3D crystal orbs, waterfall total/pos/neg, funnel tiers)
+                    for dpt, orig_c in zip(dpts, orig_dpt_colors):
+                        dsp = dpt.find("c:spPr", NS)
+                        if dsp is None or orig_c is None:
+                            continue
+                        g_idx = next((gi for gi, gc in enumerate(uniq_groups) if oklab_distance(orig_c, gc) < 0.08), 0)
+                        p_hex = distinct[g_idx % len(distinct)]
+                        changed += _apply_series_srgb(dsp, p_hex, line_only=is_line, dark_hex=dark_anchor)
+                elif len(uniq_groups) == 2:
+                    # Peak-spotlight single series (N-1 regular bars + 1 contrasting peak bar)
+                    counts = [
+                        sum(1 for c_o in valid_orig if oklab_distance(c_o, g_c) < 0.08)
+                        for g_c in uniq_groups
+                    ]
+                    base_g = 0 if counts[0] >= counts[1] else 1
+                    contrast_hex = next(
+                        (c_d for c_d in (pal.highlight, *distinct[1:], pal.accent) if oklab_distance(c_d, s_hex) >= 0.14),
+                        distinct[1 % len(distinct)],
+                    )
+                    for dpt, orig_c in zip(dpts, orig_dpt_colors):
+                        dsp = dpt.find("c:spPr", NS)
+                        if dsp is None or orig_c is None:
+                            continue
+                        is_base_pt = oklab_distance(orig_c, uniq_groups[base_g]) < 0.08
+                        p_hex = mix_hex(s_hex, dark_anchor, 0.14) if is_base_pt else contrast_hex
+                        changed += _apply_series_srgb(dsp, p_hex, line_only=is_line, dark_hex=dark_anchor)
+                else:
+                    for dpt in dpts:
+                        dsp = dpt.find("c:spPr", NS)
+                        if dsp is not None:
+                            changed += _apply_series_srgb(dsp, s_hex, line_only=is_line, dark_hex=dark_anchor)
 
     # Recolor non-series elements (axes, titles, gridlines, legend) outside <c:ser>
     ser_ids = {id(s) for s in ser_nodes}

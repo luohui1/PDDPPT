@@ -54,12 +54,19 @@ _CHART_DISPLAY_NAMES: dict[str, tuple[str, str]] = {
     "pyramid_3d": ("3D 金字塔柱状图 (Pyramid 3D)", "Faceted 3D pyramid chart highlighting hierarchical scaling across tiers."),
     "pie_3d": ("3D 立体饼图 (Pie 3D)", "Single-series 3D tilted pie chart visualizing composition shares."),
     "area_3d": ("3D 立体面积图 (Area 3D)", "Layered 3D ribbon area chart depicting continuous trend evolution."),
-    "column_2d": ("出版级 2D 分组柱状图 (Column 2D)", "Crisp 2D grouped column chart suited for scientific benchmarks and clean SaaS decks."),
-    "bar_2d": ("出版级 2D 横向条形图 (Bar 2D)", "Clean 2D horizontal bar chart for precise category rankings and exact comparisons."),
-    "line_2d": ("出版级 2D 折线标记图 (Line 2D)", "High-precision 2D line chart with markers and distinct series colors for temporal or ablation trends."),
-    "stacked_column_2d": ("出版级 2D 堆叠柱状图 (Stacked Column 2D)", "Clean 2D 100%-overlap stacked column chart for composition breakdown."),
-    "area_2d": ("出版级 2D 趋势面积图 (Area 2D)", "Clean 2D layered area chart for trajectory comparison without 3D distortion."),
-    "doughnut_2d": ("出版级 2D 环形占比图 (Doughnut 2D)", "Minimalist 2D doughnut chart for crisp proportional summaries on light or SaaS slides."),
+    "cylinder_target_3d": ("3D 玻璃套筒目标达成柱 (Glass Sleeve Target Cylinder 3D)", "Lumetric 3D inner progress cylinder encased in a frosted translucent 3D target glass sleeve."),
+    "matrix_3d": ("真三轴 3D 纵深沙盘柱阵 (3-Axis Spatial Matrix 3D)", "Isometric X-Y-Z 3-axis spatial 3D tower matrix across category and series depth axes."),
+    "doughnut_2d": ("2.5D 晶钻环形占比图 (Crystal Doughnut Ring)", "58%-hole 2.5D beveled crystal doughnut chart for multi-domain composition breakdown."),
+    "doughnut_kpi": ("圆心大字环形仪表图 (Hero Center-KPI Ring)", "68%-hole jewel doughnut ring paired with a native editable center KPI metric and caption."),
+    "progress_bar_2d": ("满格暗轨横向进度条图 (Capsule Track Benchmark Bar)", "Horizontal 2.5D gradient ranking bars embedded inside full-width muted capsule tracks."),
+    "combo_column_line": ("2.5D 双Y轴柱线组合图 (Dual-Axis Column + Line)", "Primary Y-axis 2.5D beveled columns paired with secondary Y-axis glowing growth rate curve."),
+    "glow_area_2d": ("2.5D 霓虹渐变面积曲线图 (Glow Area Curtain)", "Top-lit vertical fade-to-transparent area curtain paired with crisp hollow-marker neon trajectory line."),
+    "radar_2d": ("2.5D 多维能力填充雷达图 (Filled Multi-Axis Radar)", "Translucent multi-series spiderweb polygon radar with glowing perimeter strokes."),
+    "waterfall_2d": ("2.5D 增减瀑布与消融阶梯图 (Waterfall & Ablation Bridge)", "2.5D beveled stacked bridge chart highlighting start/end totals alongside positive/negative step deltas."),
+    "bubble_2d": ("3D 晶球三维指标气泡矩阵图 (3D Crystal Orb Bubble Matrix)", "Continuous X-Y-Size 3D radial-lit crystal orb matrix mapping three quantitative dimensions."),
+    "gauge_half_25d": ("2.5D 180度半环发光仪表盘 (180-Deg Semicircle HUD Gauge)", "Upper 180-degree beveled gauge arch with hidden lower half and native editable center KPI readout."),
+    "butterfly_25d": ("2.5D 左右双向镜像蝴蝶 PK 图 (Diverging Mirror Butterfly PK)", "Symmetric left-vs-right 2.5D beveled horizontal bar duel across shared benchmark dimensions."),
+    "funnel_25d": ("2.5D 立体倒角转化漏斗图 (2.5D Conversion Funnel Pyramid)", "Centered tapering 2.5D crystal funnel stages paired with stage-to-stage conversion bridge badges."),
 }
 
 
@@ -359,18 +366,32 @@ def _chart_3d_schema() -> dict[str, Any]:
 
 
 def _chart_3d_example(chart_type: str) -> dict[str, Any]:
-    if chart_type in ("pie_3d", "doughnut_2d"):
+    is_2d_ct = not chart_type.endswith("_3d")
+    if chart_type in ("pie_3d", "doughnut_2d", "doughnut_kpi", "gauge_half_25d"):
         return {
             "chart_type": chart_type,
             "title": "核心业务算力资源占比分布",
             "unit": "%",
+            "center_kpi": "94.6%",
+            "center_label": "核心达标率",
             "categories": ["推理服务", "预训练集群", "多模态检索", "仿真验证"],
             "series": [{"name": "资源占比", "values": [42.0, 28.0, 18.0, 12.0]}],
             "peak_callout": True,
-            "show_pedestal": not chart_type.endswith("_2d"),
+            "show_pedestal": not is_2d_ct,
             "show_trend_arrow": False,
         }
-    if chart_type in ("stacked_column_3d", "percent_stacked_column_3d", "area_3d", "stacked_column_2d", "area_2d"):
+    if chart_type == "funnel_25d":
+        return {
+            "chart_type": chart_type,
+            "title": "企业客户全链路商用转化漏斗",
+            "unit": "家",
+            "categories": ["线索触达", "POC实测", "合同签约", "全栈增购"],
+            "series": [{"name": "客户数", "values": [1200.0, 740.0, 410.0, 245.0]}],
+            "peak_callout": True,
+            "show_pedestal": False,
+            "show_trend_arrow": False,
+        }
+    if chart_type in ("stacked_column_3d", "percent_stacked_column_3d", "area_3d", "glow_area_2d", "matrix_3d"):
         return {
             "chart_type": chart_type,
             "title": "各季度系统吞吐构成演进对比",
@@ -381,8 +402,8 @@ def _chart_3d_example(chart_type: str) -> dict[str, Any]:
                 {"name": "边缘协同节点", "values": [18.0, 24.0, 31.0, 44.0]},
             ],
             "peak_callout": True,
-            "show_pedestal": not chart_type.endswith("_2d"),
-            "show_trend_arrow": False if chart_type.endswith("_2d") else "auto",
+            "show_pedestal": not is_2d_ct,
+            "show_trend_arrow": False if is_2d_ct else "auto",
         }
     return {
         "chart_type": chart_type,
@@ -394,8 +415,8 @@ def _chart_3d_example(chart_type: str) -> dict[str, Any]:
             {"name": "行业均值", "values": [95.0, 150.0, 210.0, 290.0]},
         ],
         "peak_callout": True,
-        "show_pedestal": not chart_type.endswith("_2d"),
-        "show_trend_arrow": False if chart_type.endswith("_2d") else "auto",
+        "show_pedestal": not is_2d_ct,
+        "show_trend_arrow": False if is_2d_ct else "auto",
     }
 
 
@@ -403,7 +424,7 @@ def _chart_3d_catalog() -> list[dict[str, Any]]:
     schema = _chart_3d_schema()
     out: list[dict[str, Any]] = []
     for ct in _get_chart_types_all():
-        is_2d = ct.endswith("_2d")
+        is_2d = not ct.endswith("_3d")
         disp_name, desc = _CHART_DISPLAY_NAMES.get(
             ct, (f"图表 ({ct})", f"Native editable OOXML chart component ({ct}).")
         )

@@ -198,7 +198,7 @@ def _make_recolor_fixture_pptx() -> bytes:
 
     chart_spec = ChartSpec(
         title="Revenue Cohorts",
-        chart_type="column_2d",
+        chart_type="column_3d",
         categories=["Q1", "Q2", "Q3", "Q4"],
         series=[
             {"name": "Enterprise", "values": [120, 145, 168, 195]},
@@ -292,26 +292,32 @@ def test_recolor_pptx_preserves_card_neutrality_and_chart_series_distinctness(tm
 
 
 def test_chart_type_aliases_and_peak_callout():
-    assert len(CHART_TYPES_3D) == 9
-    assert len(CHART_TYPES_2D) == 6
-    assert len(CHART_TYPES_ALL) == 15
+    assert len(CHART_TYPES_3D) == 11
+    assert len(CHART_TYPES_2D) == 11
+    assert len(CHART_TYPES_ALL) == 22
 
     alias_cases = {
-        "line": "line_2d",
-        "line_markers": "line_2d",
-        "line_2d": "line_2d",
-        "column_2d": "column_2d",
-        "2d_column": "column_2d",
-        "column_clustered": "column_2d",
-        "bar_2d": "bar_2d",
-        "bar_clustered": "bar_2d",
-        "stacked_column_2d": "stacked_column_2d",
-        "area_2d": "area_2d",
+        "line": "glow_area_2d",
+        "line_markers": "glow_area_2d",
+        "line_2d": "glow_area_2d",
+        "column_2d": "column_3d",
+        "2d_column": "column_3d",
+        "column_clustered": "column_3d",
+        "bar_2d": "progress_bar_2d",
+        "bar_clustered": "progress_bar_2d",
+        "stacked_column_2d": "stacked_column_3d",
+        "area_2d": "glow_area_2d",
+        "scatter_2d": "bubble_2d",
         "doughnut": "doughnut_2d",
         "doughnut_2d": "doughnut_2d",
         "pie_2d": "doughnut_2d",
         "column_3d": "column_3d",
         "cylinder_3d": "cylinder_3d",
+        "target_cylinder": "cylinder_target_3d",
+        "xyz_bar_3d": "matrix_3d",
+        "half_gauge": "gauge_half_25d",
+        "tornado": "butterfly_25d",
+        "funnel": "funnel_25d",
     }
     for raw, expected in alias_cases.items():
         cs = ChartSpec(
@@ -340,11 +346,11 @@ def test_smart_auto_chart_resolution():
     assert resolve_chart_type(
         ChartSpec(title="Sci", chart_type="auto", categories=trend_cats, series=multi_series),
         resolve_palette("academic_purple"),
-    ) == "line_2d"
+    ) == "glow_area_2d"
     assert resolve_chart_type(
         ChartSpec(title="SaaS", chart_type="auto", categories=cat_cats, series=multi_series),
         resolve_palette("cobalt_light"),
-    ) == "column_2d"
+    ) == "combo_column_line"
     assert resolve_chart_type(
         ChartSpec(title="Dark3D", chart_type="auto", categories=cat_cats, series=[multi_series[0]]),
         resolve_palette("neon_blue"),
@@ -356,7 +362,7 @@ def test_all_15_chart_types_compile_valid_ooxml_and_xlsx(chart_type: str):
     pal = resolve_palette("cobalt_light" if chart_type in CHART_TYPES_2D else "neon_blue")
     series = (
         [{"name": "Series A", "values": [42.0, 58.0, 74.0, 66.0]}]
-        if chart_type in {"pie_3d", "doughnut_2d"}
+        if chart_type in {"pie_3d", "doughnut_2d", "doughnut_kpi", "gauge_half_25d", "funnel_25d"}
         else [
             {"name": "Model V2", "values": [42.0, 58.0, 74.0, 66.0]},
             {"name": "Baseline", "values": [31.0, 39.0, 46.0, 50.0]},
@@ -378,19 +384,26 @@ def test_all_15_chart_types_compile_valid_ooxml_and_xlsx(chart_type: str):
     if chart_type in CHART_TYPES_2D:
         assert "view3D" not in tags
         assert "floor" not in tags
-        if chart_type == "line_2d":
-            assert "lineChart" in tags
-        elif chart_type == "area_2d":
-            assert "areaChart" in tags
+        if chart_type == "glow_area_2d":
+            assert "areaChart" in tags and "lineChart" in tags
         elif chart_type == "doughnut_2d":
             assert "doughnutChart" in tags
             hole = next((el for el in root.iter() if local(el.tag) == "holeSize"), None)
             assert hole is not None and hole.get("val") == "58"
+        elif chart_type == "doughnut_kpi":
+            assert "doughnutChart" in tags
+            hole = next((el for el in root.iter() if local(el.tag) == "holeSize"), None)
+            assert hole is not None and hole.get("val") == "68"
+        elif chart_type == "gauge_half_25d":
+            assert "doughnutChart" in tags
+            hole = next((el for el in root.iter() if local(el.tag) == "holeSize"), None)
+            assert hole is not None and hole.get("val") == "70"
+        elif chart_type == "radar_2d":
+            assert "radarChart" in tags
+        elif chart_type == "bubble_2d":
+            assert "bubbleChart" in tags
         else:
             assert "barChart" in tags
-            if chart_type == "stacked_column_2d":
-                overlap = next((el for el in root.iter() if local(el.tag) == "overlap"), None)
-                assert overlap is not None and overlap.get("val") == "100"
     else:
         assert "view3D" in tags
 
@@ -407,7 +420,7 @@ def test_light_2d_deck_suppresses_cyber_pedestals_and_validates():
                 "title": "ARR & NRR Trajectory",
                 "chart": {
                     "title": "Quarterly Expansion",
-                    "chart_type": "line_2d",
+                    "chart_type": "glow_area_2d",
                     "categories": ["Q1", "Q2", "Q3", "Q4"],
                     "series": [
                         {"name": "ARR ($M)", "values": [18.4, 22.1, 27.6, 33.9]},

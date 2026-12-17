@@ -144,15 +144,17 @@ def _bind_data_frames(contract, slide, entry):
                             t_box = target.get("box_pt") or [0, 0, 320, 220]
                             is_mini_chart = len(charts) >= 4 and float(t_box[2]) < 215.0 and float(t_box[3]) < 118.0
                             break
-                    eff_ct = "column_2d" if is_mini_chart else "cylinder_3d"
+                    eff_ct = "progress_bar_2d" if is_mini_chart else "cylinder_3d"
                 bound_chart: dict[str, Any] = {
                     "title": chart_obj.title or _strip_md(slide.get("title") or ""),
                     "categories": cats,
                     "series": series,
-                    "chart_type": "column_2d" if (is_mini_chart and eff_ct.endswith("_3d") and "chart_type" not in chart) else eff_ct,
+                    "chart_type": "progress_bar_2d" if (is_mini_chart and eff_ct.endswith("_3d") and "chart_type" not in chart) else eff_ct,
                 }
                 if chart_obj.unit:
                     bound_chart["unit"] = chart_obj.unit
+                if chart_obj.secondary_unit:
+                    bound_chart["secondary_unit"] = chart_obj.secondary_unit
                 if "peak_callout" in chart:
                     bound_chart["peak_callout"] = chart_obj.peak_callout
                 elif chart_obj.peak_callout and not is_mini_chart:
@@ -163,6 +165,8 @@ def _bind_data_frames(contract, slide, entry):
                     bound_chart["show_pedestal"] = False
                 if "show_trend_arrow" in chart:
                     bound_chart["show_trend_arrow"] = chart_obj.show_trend_arrow
+                if chart_obj.overlay_style and chart_obj.overlay_style != "auto":
+                    bound_chart["overlay_style"] = chart_obj.overlay_style
                 if chart_obj.colors:
                     bound_chart["colors"] = list(chart_obj.colors)
                 if chart_obj.compact_labels is not None:
@@ -171,6 +175,26 @@ def _bind_data_frames(contract, slide, entry):
                     bound_chart["hide_data_labels"] = bool(chart["hide_data_labels"])
                 if chart_obj.num_fmt:
                     bound_chart["num_fmt"] = chart_obj.num_fmt
+                if chart_obj.secondary_num_fmt:
+                    bound_chart["secondary_num_fmt"] = chart_obj.secondary_num_fmt
+                if chart_obj.reference_line is not None:
+                    bound_chart["reference_line"] = chart_obj.reference_line
+                if chart_obj.target_value is not None:
+                    bound_chart["target_value"] = chart_obj.target_value
+                if chart_obj.center_kpi:
+                    bound_chart["center_kpi"] = chart_obj.center_kpi
+                if chart_obj.center_label:
+                    bound_chart["center_label"] = chart_obj.center_label
+                if chart_obj.x_axis_title:
+                    bound_chart["x_axis_title"] = chart_obj.x_axis_title
+                if chart_obj.y_axis_title:
+                    bound_chart["y_axis_title"] = chart_obj.y_axis_title
+                if chart_obj.connect_line:
+                    bound_chart["connect_line"] = True
+                if chart_obj.waterfall_totals:
+                    bound_chart["waterfall_totals"] = list(chart_obj.waterfall_totals)
+                if chart_obj.preserve_donor_style:
+                    bound_chart["preserve_donor_style"] = True
                 entry["charts"] = {str(target_ci): bound_chart}
     entry["hide_charts"] = [i for i in range(len(charts)) if str(i) not in entry.get("charts", {})]
 
