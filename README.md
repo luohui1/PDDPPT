@@ -23,7 +23,8 @@
 [Agent 接入](#agent-skill) |
 [实战指南](#workflows) |
 [图表与母版库](#charts-and-vaults) |
-[使用许可](#copyright-policy)
+[使用许可](#copyright-policy) |
+[Star 趋势](#star-history)
 
 </div>
 
@@ -192,14 +193,52 @@ git clone https://github.com/luohui1/PDDPPT.git ~/.claude/skills/pddppt
 }
 ```
 
-### 3. 开箱即用的 Agent 提示词示例
+### 3. 一键复制的 Agent 提示词模板
 
-挂载 Skill 后，直接向你的 Agent 发送自然语言指令即可：
+点击代码块右上角即可一键复制，替换 `【...】` 中的主题或路径后直接发给 Claude Code、Codex、Cursor 或 Antigravity：
 
-- **3D 硬科技 / 创新创业路演提示词**：
-  > 「请使用 openppt 技能，为《微脉智影——经自然腔道柔性磁导航肺结节手术机器人》制作一套 8 页 3D 旗舰路演 PPTX。先运行 `catalog` 挑选契合医疗硬科技的立体母版并保留原色，主视觉生成带透明主体的产品渲染图，包含核心痛点、系统架构、临床三维图表与术式对比表，完成后渲染缩略图总览。」
-- **真实 arXiv 论文组会精读提示词**：
-  > 「请使用 openppt 技能汇报论文 `arXiv:2501.12948`（DeepSeek-R1）。先用 `paper-figs` 提取论文高清架构图与训练曲线原图，再用 `catalog --mode scientific` 选择一套非蓝色的学术母版，制作 8 页组会精读 PPTX，实验页必须引用论文真实评测表与提取的原图。」
+- **① 首次零配置懒人指令（让 Agent 自动安装并直接出稿）**
+
+```text
+请帮我安装并使用 https://github.com/luohui1/PDDPPT 这个 PPT 技能（pip 安装 openppt[vault,render] 并完整阅读仓库里的 SKILL.md 规范）。
+安装完成后，请围绕【在此填入你的项目主题，或粘贴本地 .md / .docx / .pdf 资料路径】制作一套 8 页 100% PowerPoint 原生可编辑的演示文稿：
+1. 根据题材自动从多样化色系中挑选最契合的高水准母版（保留设计师原生配色，不要千篇一律只选同款深蓝模板）；
+2. 核心数据使用内嵌 .xlsx 的原生 3D/2.5D 图表与原生表格，严禁编造虚假占位数字；
+3. 生成后务必渲染 1080p 缩略总览图亲自做视觉质检，若发现某页留白过多、文字拥挤或版式不搭，使用单页热替换换页重排，确认零版面瑕疵后交付最终 .pptx。
+```
+
+- **② 3D 硬科技 / 创新创业大赛路演（立体底座抠图 + 原生三维图表）**
+
+```text
+请调用 PDDPPT (openppt) 技能，为《【微脉智影——经自然腔道柔性磁导航肺结节手术机器人】》制作一套 【8】 页 3D 旗舰竞赛路演 PPTX。
+要求：
+1. 先用 catalog 浏览候选母版，挑选一套契合赛道气质且不撞衫的 3D 母版（--style auto 完整保留设计师原生光影与配色）；
+2. 封面与核心架构页采用透明前景主体抠图悬浮在 3D 发光底座上，彻底剥离原模板残留的无关底图；
+3. 商业化与临床验证页分别使用内嵌 .xlsx 的原生 3D 体积图表与多维对比矩阵表；
+4. 导出前渲染 overview_grid.png 完成逐页视觉自检（无重叠、无空洞白页、无单字框错位），交付最终可编辑 .pptx 与预览总览图。
+```
+
+- **③ 真实 `arXiv` / 本地 PDF 学术论文组会与答辩（300-DPI 原图直提 + 自动高校校徽）**
+
+```text
+请调用 PDDPPT (openppt) 技能，汇报论文【arXiv:2501.12948（或填入本地论文 .pdf 路径）】。
+汇报人单位：【清华大学（若无需校徽可改为“无校徽纯净版”）】，目标页数：【8】页。
+要求：
+1. 先提取论文 300-DPI 高清架构图、关键曲线原图与图注，并自动拉取汇报单位的官方高清透明校徽（同时彻底清除原模板自带的其他学校角标）；
+2. 在 scientific 科研母版库中挑选一套视觉清爽、层次分明的学术母版（避开重复单一模板）；
+3. 方法页与实验页必须放入提取的真实论文原图与真实实验对比数据，严禁虚构指标；
+4. 完成后渲染全套预览图进行视觉检查，确认图文排版均衡、公式与表格清晰可读后输出最终 .pptx。
+```
+
+- **④ 用我自己的本地 `.pptx` 模板自动拆解并生成新汇报（零破坏原模板）**
+
+```text
+请调用 PDDPPT (openppt) 技能，拆解我本地的专属模板【D:/templates/我的单位或企业模板.pptx】（严禁修改原模板文件），并用这套模板的原生视觉风格围绕【2026 年度核心研发进展与下一阶段规划（或本地资料路径）】生成一套 【8】 页的新 PPTX。
+要求：
+1. 先对我的模板执行 inspect-template 结构拆解，自动跳过末尾的版权声明、宣传页或纯图标堆积页，完整保留我模板原有的机构 Logo 与母版配色；
+2. 根据我的内容逻辑按需挑选并组合最合适的版式页（同一优秀版式可按需复用），自动识别并合并封面拆分的单字标题框；
+3. 完成原位改写后渲染 1080p 预览总览图做最终视觉核验，确保每一页版式饱满协调后交付成品 .pptx。
+```
 
 ---
 
@@ -387,3 +426,19 @@ PDDPPT/
 | **用户自有本地母版** (`--template` 传入) | 用户或其所属机构自有授权 | 依用户自身持有的正版授权范围使用 | 引擎全程纯本地离线拆解，不收集或上传任何用户模板 |
 
 > 如相关模板或字体的权利人希望移除公开索引条目，请通过 [GitHub Issues](https://github.com/luohui1/PDDPPT/issues) 告知，我们将在第一时间核实并下架处理。
+
+---
+
+<a id="star-history"></a>
+
+## ⭐ Star History
+
+<div align="center">
+  <a href="https://www.star-history.com/#luohui1/PDDPPT&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date&theme=dark" />
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date" />
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=luohui1/PDDPPT&type=Date" width="88%" />
+    </picture>
+  </a>
+</div>
