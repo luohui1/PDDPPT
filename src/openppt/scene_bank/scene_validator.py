@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, Sequence
 import zipfile
 
 from lxml import etree as ET
@@ -25,7 +25,7 @@ from ..assembler import (
     harmonize_assembled_shell,
 )
 from ..ooxml.package import A_NS, C_NS, P_NS, R_NS
-from ..palettes import apply_color_transforms, composite_over_hex, get_palette
+from ..palettes import apply_color_transforms, composite_over_hex, get_palette, wcag_contrast
 from ..rewriter.slot_contract import (
     _iter_tree_world,
     _rels_path,
@@ -37,8 +37,34 @@ from ..rewriter.slot_contract import (
 )
 from ..visuals import compile_visual_constraints
 
-_CLOSING_HDR_RE = re.compile(r"^(?:感谢|致谢|谢谢|敬请|欢迎批评|汇报完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)", re.IGNORECASE)
-_TOC_HDR_RE = re.compile(r"^(?:目录|汇报目录|汇报提纲|报告提纲|CONTENTS?|CATALOG|INDEX)\b", re.IGNORECASE)
+_CLOSING_HDR_RE = re.compile(
+    r"(?:^(?:感谢|致谢|谢谢|敬请|欢迎(?:各位)?(?:老师|专家)?(?:批评|指导)|汇报完毕|报告完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)"
+    r"|(?:感谢聆听|感谢观看|敬请(?:各位)?(?:专家|老师|评委)?(?:批评)?指正|谢谢观看|欢迎各位老师指导))",
+    re.IGNORECASE,
+)
+_CLOSING_DISQUALIFY_HDR_RE = re.compile(
+    r"(互联网\+|创新创业大赛|挑战杯|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]"
+    r"|项目过程成果|论文成果|团队创新成果|技能大赛|XX学院|XX系|XX级)",
+    re.IGNORECASE,
+)
+_TOC_HDR_RE = re.compile(
+    r"^(?:目录|汇报目录|报告目录|目录导航|汇报提纲|报告提纲|提纲|导航|CONTENTS?|CATALOG|OUTLINE|INDEX)\b",
+    re.IGNORECASE,
+)
+_TOC_EXPLICIT_KW_RE = re.compile(
+    r"(?:(?:^|[\s|/：:【\[（(])(?:汇报目录|报告目录|目录导航|汇报提纲|报告提纲|章节目录|章节导航|目录|提纲|导航)(?:$|[\s|/：:】\]）)])"
+    r"|\b(?:CONTENTS?|CATALOG|OUTLINE|INDEX|TABLE\s+OF\s+CONTENTS)\b)",
+    re.IGNORECASE,
+)
+_NON_TOC_CONTENT_HDR_RE = re.compile(
+    r"(目标客[户群]|目标用户|客户细分|受众类别|融资(?:计划|占比|需求|用途|结构)?|股权(?:结构|架构|分配)"
+    r"|财务(?:预测|结构|规划)|业绩预测|盈利模式|收入来源|商业模式|市场(?:容量|规模|痛点|空间)|竞品(?:分析|对比)"
+    r"|政策(?:背景|支持)|拟解决的(?:关键)?(?:科学)?问题|行业痛点|痛点分析|立项依据与研究现状|国内外研究现状"
+    r"|项目考核指标|考核目标|经费预算|项目成果展示|成果展示|团队荣誉|核心团队|核心成员|指导老师|专业顾问"
+    r"|项目研究团队|项目主持人|研发团队与工作基础|工作基础与平台条件|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]"
+    r"|^基本信息$|^\s*\d+\.\d+\b|^\s*[1-9]\s*[.、]?\s*\S+\s*[┃|])",
+    re.IGNORECASE,
+)
 _NAV_HELP_OR_PROMO_RE = re.compile(
     r"(导航帮助|使用说明|模[板版]说明|操作指南|图标库|版权声明|字体说明|商用授权|模板使用说明|使用指南"
     r"|矢量图标库|替换图片方法|导航版式|复制导航到|批量替换/删除操作步骤|按需(?:使用|添加)\s*[：:]"
@@ -122,6 +148,7 @@ _FIXED_TOC_TOKENS = frozenset({
     "录",
     "目录",
     "汇报目录",
+    "报告目录",
     "汇报提纲",
     "报告提纲",
     "提纲",
@@ -130,6 +157,7 @@ _FIXED_TOC_TOKENS = frozenset({
     "CONTENTS",
     "CONTENT",
     "CATALOG",
+    "OUTLINE",
     "INDEX",
     "AGENDA",
     "目录CONTENT",
@@ -322,6 +350,394 @@ def is_resume_or_portrait_slide_meta(slide_meta: dict[str, Any]) -> tuple[bool, 
     return is_resume, has_p_grid
 
 
+_CN_CHAPTER_NUM_MAP: dict[str, int] = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8,
+    "壹": 1, "贰": 2, "叁": 3, "肆": 4, "伍": 5, "陆": 6, "柒": 7, "捌": 8,
+}
+_PART_OR_BADGE_NUM_RE = re.compile(
+    r"(?:\b(?:PART|CHAPTER|CH|SECTION)\s*0?([1-8])\b|(?:^|[\s|/【\[（(])0([1-8])(?![.\d%])"
+    r"|第\s*([一二三四五六七八壹贰叁肆伍陆柒捌1-8])\s*[章节部分篇]"
+    r"|(?:^|[\s|/])([一二三四五六七八壹贰叁肆伍陆柒捌])\s*[、.．])",
+    re.IGNORECASE,
+)
+
+
+def has_monotonic_chapter_list(
+    corpus: str,
+    slot_texts: Sequence[str] | None = None,
+    *,
+    min_chapters: int = 3,
+) -> bool:
+    """Return True when slide text exhibits a clean monotonic chapter list (`01..0K` / `PART 1..K`, `K >= 3`)."""
+    found_nums: list[int] = []
+    for st in (slot_texts or ()):
+        s_clean = str(st or "").strip()
+        if not s_clean:
+            continue
+        if re.fullmatch(r"0?[1-8]", s_clean):
+            found_nums.append(int(s_clean))
+            continue
+        m_lead = re.match(r"^(?:PART\s*)?0?([1-8])(?![.\d%])(?:[\s.、:：\-—/]+\S+|$)", s_clean, flags=re.IGNORECASE)
+        if m_lead:
+            found_nums.append(int(m_lead.group(1)))
+            continue
+        m_cn = re.match(r"^(?:第\s*)?([一二三四五六七八壹贰叁肆伍陆柒捌])(?:\s*[章节部分篇]|[、.．\s]\S+)", s_clean)
+        if m_cn and m_cn.group(1) in _CN_CHAPTER_NUM_MAP:
+            found_nums.append(_CN_CHAPTER_NUM_MAP[m_cn.group(1)])
+
+    for m in _PART_OR_BADGE_NUM_RE.finditer(str(corpus or "")):
+        tok = m.group(1) or m.group(2) or m.group(3) or m.group(4) or ""
+        if tok.isdigit():
+            found_nums.append(int(tok))
+        elif tok in _CN_CHAPTER_NUM_MAP:
+            found_nums.append(_CN_CHAPTER_NUM_MAP[tok])
+
+    if not found_nums:
+        return False
+    uniq_sorted = sorted(set(found_nums))
+    if not all(req_i in uniq_sorted for req_i in range(1, min_chapters + 1)):
+        return False
+    first_pos: dict[int, int] = {}
+    for idx_pos, val in enumerate(found_nums):
+        if val not in first_pos:
+            first_pos[val] = idx_pos
+    prefix_k = 0
+    for k_i in range(1, 9):
+        if k_i in first_pos:
+            prefix_k = k_i
+        else:
+            break
+    if prefix_k < min_chapters:
+        return False
+    positions = [first_pos[k_i] for k_i in range(1, min_chapters + 1)]
+    return positions == sorted(positions)
+
+
+def normalize_scene_sequence(
+    scenes: Sequence[str],
+    *,
+    mode: str = "flagship_3d",
+) -> tuple[list[str], list[str]]:
+    """Deterministically normalize malformed slide scene sequences while keeping total slide count `N` invariant."""
+    raw = [str(s or "").strip() or "general_layout" for s in (scenes or ())]
+    n_total = len(raw)
+    if n_total <= 1:
+        return list(raw), []
+
+    fallback_pool = (
+        ("pain_points", "tech_architecture", "process_workflow", "experimental_results", "case_impact", "general_layout")
+        if mode == "scientific"
+        else ("pain_points", "tech_architecture", "process_workflow", "market_charts", "case_impact", "general_layout")
+    )
+
+    def _canon(sc_name: str) -> str:
+        return sc_name.strip().lower()
+
+    def _pick_replacement_content(existing: Sequence[str], avoid_neighbors: Sequence[str] = ()) -> str:
+        avoid_set = {_canon(x) for x in avoid_neighbors if x}
+        used_counts: dict[str, int] = {}
+        for x in existing:
+            cx = _canon(x)
+            used_counts[cx] = used_counts.get(cx, 0) + 1
+        ranked = sorted(
+            fallback_pool,
+            key=lambda cand: (1 if cand in avoid_set else 0, used_counts.get(cand, 0), fallback_pool.index(cand)),
+        )
+        return ranked[0]
+
+    cur = list(raw)
+    repairs: list[str] = []
+
+    # 1. Canonicalize `cover` -> index 0, deduplicate extras
+    cover_idxs = [i for i, s in enumerate(cur) if _canon(s) == "cover"]
+    if cover_idxs:
+        first_cov = cover_idxs[0]
+        if len(cover_idxs) > 1:
+            for extra_i in cover_idxs[1:]:
+                neigh = [cur[extra_i - 1] if extra_i > 0 else "", cur[extra_i + 1] if extra_i + 1 < len(cur) else ""]
+                cur[extra_i] = _pick_replacement_content(cur, neigh)
+            repairs.append("deduplicated_extra_cover")
+        if first_cov != 0:
+            cov_tok = cur.pop(first_cov)
+            cur.insert(0, cov_tok)
+            repairs.append("moved_cover_to_start")
+
+    # 2. Canonicalize `closing` -> index N - 1, deduplicate extras
+    closing_idxs = [i for i, s in enumerate(cur) if _canon(s) == "closing"]
+    if closing_idxs:
+        keep_clos = closing_idxs[-1]
+        if len(closing_idxs) > 1:
+            for extra_i in closing_idxs[:-1]:
+                neigh = [cur[extra_i - 1] if extra_i > 0 else "", cur[extra_i + 1] if extra_i + 1 < len(cur) else ""]
+                cur[extra_i] = _pick_replacement_content(cur, neigh)
+            repairs.append("deduplicated_extra_closing")
+            keep_clos = next(i for i, s in enumerate(cur) if _canon(s) == "closing")
+        if keep_clos != n_total - 1:
+            clos_tok = cur.pop(keep_clos)
+            cur.append(clos_tok)
+            repairs.append("moved_closing_to_end")
+
+    # 3. Canonicalize `toc` -> index 1 (if cover at 0) else index 0, deduplicate extras
+    has_cover = _canon(cur[0]) == "cover"
+    has_closing = n_total >= 2 and _canon(cur[-1]) == "closing"
+    want_toc = 1 if has_cover else 0
+    max_toc_slot = (n_total - 1) if has_closing else n_total
+    toc_idxs = [i for i, s in enumerate(cur) if _canon(s) == "toc"]
+    if toc_idxs:
+        if want_toc >= max_toc_slot:
+            for extra_i in toc_idxs:
+                cur[extra_i] = _pick_replacement_content(cur)
+            repairs.append("converted_unplaceable_toc")
+        else:
+            if len(toc_idxs) > 1:
+                for extra_i in toc_idxs[1:]:
+                    neigh = [cur[extra_i - 1] if extra_i > 0 else "", cur[extra_i + 1] if extra_i + 1 < len(cur) else ""]
+                    cur[extra_i] = _pick_replacement_content(cur, neigh)
+                repairs.append("deduplicated_extra_toc")
+            first_toc_now = next(i for i, s in enumerate(cur) if _canon(s) == "toc")
+            if first_toc_now != want_toc:
+                toc_tok = cur.pop(first_toc_now)
+                cur.insert(want_toc, toc_tok)
+                repairs.append("moved_toc_after_cover" if has_cover else "moved_toc_to_start")
+
+    # 4. Repair `section_divider` placement inside body slice `[body_start : body_end]`
+    has_cover = _canon(cur[0]) == "cover"
+    has_closing = n_total >= 2 and _canon(cur[-1]) == "closing"
+    body_start = 1 if has_cover else 0
+    if body_start < len(cur) and _canon(cur[body_start]) == "toc":
+        body_start += 1
+    body_end = (n_total - 1) if has_closing else n_total
+    body = cur[body_start:body_end]
+    m_body = len(body)
+
+    if m_body >= 1 and any(_canon(x) == "section_divider" for x in body):
+        max_valid_divs = m_body // 2
+        div_positions = [i for i, x in enumerate(body) if _canon(x) == "section_divider"]
+        if len(div_positions) > max_valid_divs:
+            excess = len(div_positions) - max_valid_divs
+            candidates_to_convert: list[int] = []
+            for idx_p in reversed(div_positions):
+                if idx_p == m_body - 1 or (idx_p > 0 and _canon(body[idx_p - 1]) == "section_divider"):
+                    candidates_to_convert.append(idx_p)
+            for idx_p in reversed(div_positions):
+                if idx_p not in candidates_to_convert:
+                    candidates_to_convert.append(idx_p)
+            for conv_i in candidates_to_convert[:excess]:
+                neigh = [body[conv_i - 1] if conv_i > 0 else "", body[conv_i + 1] if conv_i + 1 < m_body else ""]
+                body[conv_i] = _pick_replacement_content(cur, neigh)
+            repairs.append("converted_excess_section_divider")
+
+        content_items = [x for x in body if _canon(x) != "section_divider"]
+        n_cont = len(content_items)
+        if n_cont >= 1:
+            div_before = [0] * (n_cont + 1)
+            c_cursor = 0
+            for item_b in body:
+                if _canon(item_b) == "section_divider":
+                    div_before[c_cursor] += 1
+                else:
+                    c_cursor += 1
+
+            if div_before[n_cont] > 0:
+                div_before[n_cont - 1] += div_before[n_cont]
+                div_before[n_cont] = 0
+                repairs.append("swapped_trailing_orphan_section_divider")
+
+            if (
+                ("moved_toc_after_cover" in repairs or "moved_toc_to_start" in repairs)
+                and div_before[0] == 0
+                and any(cnt > 0 for cnt in div_before[1:n_cont])
+            ):
+                first_div_j = next(j for j in range(1, n_cont) if div_before[j] > 0)
+                div_before[first_div_j] -= 1
+                div_before[0] += 1
+                repairs.append("aligned_first_section_divider_after_toc")
+
+            redistributed = False
+            while any(cnt >= 2 for cnt in div_before[:n_cont]):
+                src_j = next(j for j in range(n_cont) if div_before[j] >= 2)
+                zero_runs: list[tuple[int, int]] = []
+                r0: int | None = None
+                for k_idx in range(1, n_cont):
+                    if div_before[k_idx] == 0:
+                        if r0 is None:
+                            r0 = k_idx
+                    else:
+                        if r0 is not None:
+                            zero_runs.append((r0, k_idx - 1))
+                            r0 = None
+                if r0 is not None:
+                    zero_runs.append((r0, n_cont - 1))
+
+                after_runs = [zr for zr in zero_runs if zr[0] > src_j]
+                before_runs = [zr for zr in zero_runs if zr[1] < src_j]
+                overlapping_runs = [zr for zr in zero_runs if zr not in after_runs and zr not in before_runs]
+
+                if after_runs:
+                    best_zr = max(after_runs, key=lambda zr: (zr[1] - zr[0] + 1, -zr[0]))
+                    chosen_k = best_zr[0] + (best_zr[1] - best_zr[0]) // 2
+                elif overlapping_runs:
+                    best_zr = max(overlapping_runs, key=lambda zr: zr[1] - zr[0] + 1)
+                    chosen_k = best_zr[0] + (best_zr[1] - best_zr[0]) // 2
+                elif before_runs:
+                    best_zr = max(before_runs, key=lambda zr: (zr[1] - zr[0] + 1, zr[1]))
+                    chosen_k = best_zr[0] + (best_zr[1] - best_zr[0]) // 2
+                else:
+                    chosen_k = 0 if div_before[0] == 0 else next(k for k in range(n_cont) if div_before[k] == 0)
+
+                div_before[src_j] -= 1
+                div_before[chosen_k] += 1
+                redistributed = True
+
+            if redistributed:
+                repairs.append("redistributed_consecutive_section_divider")
+
+            rebuilt_body: list[str] = []
+            for j_idx, c_sc in enumerate(content_items):
+                for _ in range(div_before[j_idx]):
+                    rebuilt_body.append("section_divider")
+                rebuilt_body.append(c_sc)
+            cur[body_start:body_end] = rebuilt_body
+
+    return cur, repairs
+
+
+def is_true_closing_meta(
+    slide_meta: dict[str, Any],
+    *,
+    mode: str = "flagship_3d",
+) -> bool:
+    """Hard `closing` validator:
+    - `p > 1`, `0` charts, `0` tables, `1..5` fillable text slots
+    - Rejects 10-20 card achievement grids, patent tables, institution walls, and baked multi-bitmap closing pages
+    """
+    pno = int(slide_meta.get("p", 0) or 0)
+    if pno <= 1:
+        return False
+    orig_sc = str(slide_meta.get("scene") or "")
+    if orig_sc in ("cover", "toc", "section_divider", "template_promo", "instruction_help") or bool(slide_meta.get("skip")):
+        return False
+    if bool(slide_meta.get("has_dead_color_block")):
+        return False
+    is_resume, has_p_grid = is_resume_or_portrait_slide_meta(slide_meta)
+    if is_resume or has_p_grid:
+        return False
+
+    n_ch = _count_meta(slide_meta.get("charts"))
+    n_tb = _count_meta(slide_meta.get("tables"))
+    if n_ch > 0 or n_tb > 0:
+        return False
+
+    n_t = _count_meta(slide_meta.get("n_t"))
+    fillable_n = int(slide_meta["fillable_slots"]) if slide_meta.get("fillable_slots") is not None else n_t
+    if not (1 <= fillable_n <= 5):
+        return False
+
+    u_sum = float(slide_meta.get("u_sum") or 0.0)
+    if u_sum > 85.0:
+        return False
+
+    hdr = str(slide_meta.get("hdr") or "").strip()
+    preview_joined = " ".join(str(x) for x in (slide_meta.get("preview_texts") or []))
+    all_txt = str(slide_meta.get("all_text") or "")
+    corpus = f"{hdr} {preview_joined} {all_txt}".strip()
+    if _NAV_HELP_OR_PROMO_RE.search(corpus) or _PSEUDO_DIVIDER_SHOWCASE_RE.search(corpus) or _CLOSING_DISQUALIFY_HDR_RE.search(corpus):
+        return False
+
+    has_thank_marker = bool(_CLOSING_HDR_RE.search(hdr) or _CLOSING_HDR_RE.search(corpus))
+    if has_thank_marker:
+        return True
+    if orig_sc != "closing":
+        return False
+
+    n_pic = _count_meta(
+        slide_meta.get("content_pics")
+        if slide_meta.get("content_pics") is not None
+        else (slide_meta.get("pics") if "pics" in slide_meta else slide_meta.get("pic"))
+    )
+    if not corpus and n_pic >= 4:
+        return False
+    if slide_meta.get("content_pics") is not None and int(slide_meta.get("content_pics") or 0) > 2:
+        return False
+    return n_pic <= (3 if mode == "scientific" else 5)
+
+
+def is_true_toc_meta(
+    slide_meta: dict[str, Any],
+    *,
+    mode: str = "flagship_3d",
+) -> bool:
+    """Hard `toc` validator:
+    - `p > 1`, `0` charts, `0` tables, `cxnSp <= 4`
+    - Must contain explicit TOC keywords OR a clean monotonic numbered chapter list (`01..0K` / `PART 1..K`, `K >= 3`)
+    - Never matches target-customer, financing/equity, problem/pain-point, or university/affiliation pages
+    - Rejects partial-highlight / active-chapter TOC slides
+    """
+    pno = int(slide_meta.get("p", 0) or 0)
+    if pno <= 1:
+        return False
+    orig_sc = str(slide_meta.get("scene") or "")
+    sub_role = str(slide_meta.get("sub_role") or "")
+    if orig_sc in ("cover", "closing", "section_divider", "template_promo", "instruction_help") or bool(slide_meta.get("skip")):
+        return False
+    if sub_role == "chapter_highlight_divider" or bool(slide_meta.get("is_partial_highlight_toc")) or bool(slide_meta.get("has_dead_color_block")):
+        return False
+
+    is_resume, has_p_grid = is_resume_or_portrait_slide_meta(slide_meta)
+    if is_resume or has_p_grid:
+        return False
+
+    n_ch = _count_meta(slide_meta.get("charts"))
+    n_tb = _count_meta(slide_meta.get("tables"))
+    if n_ch > 0 or n_tb > 0:
+        return False
+    if slide_meta.get("cxn_sp") is not None and int(slide_meta.get("cxn_sp") or 0) > 4:
+        return False
+
+    hdr = str(slide_meta.get("hdr") or "").strip()
+    slot_txts: list[str] = []
+    for k_list in ("preview_texts", "texts"):
+        lv = slide_meta.get(k_list)
+        if isinstance(lv, (list, tuple)):
+            slot_txts.extend(str(x).strip() for x in lv if str(x).strip())
+    all_txt = str(slide_meta.get("all_text") or "").strip()
+    has_full_text = bool(all_txt or slot_txts)
+    hdr_corpus = " ".join(part for part in (hdr, " ".join(slot_txts), all_txt) if part).strip()
+
+    if _NAV_HELP_OR_PROMO_RE.search(hdr_corpus):
+        return False
+    if _PSEUDO_TOC_DIAGRAM_RE.search(hdr) or _PSEUDO_TOC_DIAGRAM_RE.search(hdr_corpus):
+        return False
+    if _PSEUDO_DIVIDER_SHOWCASE_RE.search(hdr_corpus):
+        return False
+
+    has_explicit_hdr_kw = bool(_TOC_HDR_RE.search(hdr))
+    if _NON_TOC_CONTENT_HDR_RE.search(hdr) and not has_explicit_hdr_kw:
+        return False
+
+    n_t = _count_meta(slide_meta.get("n_t"))
+    u_sum = float(slide_meta.get("u_sum") or 0.0)
+    n_pic = _count_meta(slide_meta.get("pics") if "pics" in slide_meta else (slide_meta.get("pic") if "pic" in slide_meta else slide_meta.get("n_pic")))
+    if n_t < 3 or (u_sum > 185.0 and "输入内容" in hdr_corpus) or (u_sum > 135.0 and not has_explicit_hdr_kw):
+        return False
+    if mode == "scientific" and n_pic >= 6:
+        return False
+    if mode != "scientific" and n_pic >= 12:
+        return False
+
+    has_explicit_kw = has_explicit_hdr_kw or bool(_TOC_EXPLICIT_KW_RE.search(hdr_corpus))
+    has_chapters = has_monotonic_chapter_list(hdr_corpus, slot_txts or ([hdr] if hdr else None), min_chapters=3)
+    if has_explicit_kw or has_chapters:
+        if not has_explicit_hdr_kw and not has_chapters and _NON_TOC_CONTENT_HDR_RE.search(hdr_corpus):
+            return False
+        return True
+
+    if not has_full_text and orig_sc == "toc" and 2 <= pno <= 4 and 4 <= n_t <= 20 and u_sum <= 95.0:
+        if not _NON_TOC_CONTENT_HDR_RE.search(hdr_corpus):
+            return True
+    return False
+
+
 def is_true_section_divider_meta(
     slide_meta: dict[str, Any],
     *,
@@ -420,29 +836,10 @@ def slide_meta_satisfies_scene(
         return False
 
     if target_scene == "closing":
-        if n_tb > 0 or n_ch > 0 or has_dead_block or is_resume or has_p_grid:
-            return False
-        return orig_sc == "closing" or bool(_CLOSING_HDR_RE.search(hdr))
+        return is_true_closing_meta(slide_meta, mode=mode)
 
     if target_scene == "toc":
-        if n_ch > 0 or n_tb > 0 or has_dead_block or is_resume or has_p_grid:
-            return False
-        if (
-            sub_role == "chapter_highlight_divider"
-            or bool(slide_meta.get("is_partial_highlight_toc"))
-            or orig_sc == "section_divider"
-        ):
-            return False
-        if slide_meta.get("cxn_sp") is not None and int(slide_meta.get("cxn_sp") or 0) > 4:
-            return False
-        if _PSEUDO_TOC_DIAGRAM_RE.search(hdr) or _PSEUDO_TOC_DIAGRAM_RE.search(hdr_corpus):
-            return False
-        # Reject dense overview cards (e.g. 03-医心匠造 p2 yellow-block overview or 11-pic style overview sheets)
-        if n_t < 3 or (u_sum > 185.0 and "输入内容" in hdr_corpus) or (u_sum > 140.0 and not _TOC_HDR_RE.search(hdr)):
-            return False
-        if mode == "scientific" and n_pic >= 6:
-            return False
-        return orig_sc == "toc" or bool(_TOC_HDR_RE.search(hdr))
+        return is_true_toc_meta(slide_meta, mode=mode)
 
     if target_scene == "section_divider":
         return is_true_section_divider_meta(slide_meta, mode=mode)
@@ -550,12 +947,31 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 })
                 continue
             anc_n_slides = int(anchor_meta.get("n_slides") or 0)
-            if orig_p == 1 and total_slides >= 2 and (anc_n_slides == 0 or anc_n_slides > total_slides):
+            is_synth_closing = str(sc_item.get("source_role") or "") == "anchor_synth"
+            if not is_synth_closing and orig_p == 1 and total_slides >= 2 and (anc_n_slides == 0 or anc_n_slides > total_slides):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "cover_reused_as_closing_scene",
                     "detail": f"第 {s_no} 页封底直接复用了 p1 封面页，违反独立封底规范",
+                })
+                continue
+            clos_followers: set[str] = set()
+            for cl in (sl.get("char_clusters") or []):
+                if cl.get("cluster_kind") == "merged_title":
+                    for fid in (cl.get("follower_slot_ids") or []):
+                        clos_followers.add(str(fid))
+            clos_fillable = [
+                s for s in vis_slots
+                if str(s.get("slot_id") or "") not in clos_followers
+                and str(s.get("role_hint") or "") not in ("nav_tab", "footer")
+            ]
+            if len(clos_fillable) > 5 or _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or _CLOSING_DISQUALIFY_HDR_RE.search(joined_sample):
+                issues.append({
+                    "slide": s_no,
+                    "target_scene": sc,
+                    "reason": "dense_cards_in_closing_scene",
+                    "detail": f"第 {s_no} 页封底包含 {len(clos_fillable)} 个可填文本框或成果墙文案（封底需为 1..5 个极简致谢槽位）",
                 })
                 continue
 
@@ -569,7 +985,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 })
                 continue
             eff_cpics = max(len(content_pics), int(ooxml_s.get("content_pics") or 0))
-            if eff_cpics > 1 or has_parallel_portrait_grid(all_pics) or bool(ooxml_s.get("has_portrait_grid")):
+            if eff_cpics > 2 or has_parallel_portrait_grid(all_pics) or bool(ooxml_s.get("has_portrait_grid")):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
@@ -592,26 +1008,18 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 for s in fillable_slots
             )
             max_slot_pt = max([float(s.get("max_pt") or 0.0) for s in vis_slots] or [float(ooxml_s.get("max_pt") or 0.0)])
-            is_degraded_minimal = bool(sc_item.get("degraded_minimal_divider")) or (
-                single_master_locked
-                and anchor_meta.get("has_true_section_divider") is False
-                and 1 <= len(fillable_slots) <= 10
-            )
             if _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or (
-                not is_degraded_minimal
-                and (
-                    not (1 <= len(fillable_slots) <= 5)
-                    or fillable_budget > 48.0
-                    or (max_slot_pt > 0.0 and max_slot_pt < 20.0)
-                )
+                not (1 <= len(fillable_slots) <= 6)
+                or fillable_budget > 56.0
+                or (max_slot_pt > 0.0 and max_slot_pt < 20.0)
             ):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "pseudo_section_divider",
                     "detail": (
-                        f"第 {s_no} 页伪章节过渡页：可填槽位={len(fillable_slots)} (需1..5)，"
-                        f"总预算={fillable_budget:.1f} (需<=48)，最大字号={max_slot_pt:.1f}pt (需>=20pt)"
+                        f"第 {s_no} 页伪章节过渡页：可填槽位={len(fillable_slots)} (需1..6)，"
+                        f"总预算={fillable_budget:.1f} (需<=56)，最大字号={max_slot_pt:.1f}pt (需>=20pt)"
                     ),
                 })
                 continue
@@ -646,7 +1054,21 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "partial_highlight_divider_in_toc_scene",
-                    "detail": f"第 {s_no} 页目录页为单章高亮其余浅灰 (#D9D9D9) 的局部过渡页",
+                    "detail": f"第 {s_no} 页目录页为单章高亮其余发灰的局部过渡页",
+                })
+                continue
+            vis_texts = [str(s.get("text") or "").strip() for s in vis_slots if str(s.get("text") or "").strip()]
+            lead_hdr = vis_texts[0] if vis_texts else ""
+            has_toc_kw_live = bool(_TOC_HDR_RE.search(lead_hdr) or _TOC_EXPLICIT_KW_RE.search(all_slide_text))
+            has_toc_ch_live = has_monotonic_chapter_list(all_slide_text, vis_texts, min_chapters=3)
+            if (not has_toc_kw_live and not has_toc_ch_live) or (
+                _NON_TOC_CONTENT_HDR_RE.search(lead_hdr) and not _TOC_HDR_RE.search(lead_hdr)
+            ):
+                issues.append({
+                    "slide": s_no,
+                    "target_scene": sc,
+                    "reason": "non_toc_content_in_toc_scene",
+                    "detail": f"第 {s_no} 页目录页缺少目录标识或有序章节列表，实际内容为正文页 ({joined_sample[:28]})",
                 })
                 continue
 
@@ -954,7 +1376,7 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
             chain.append((sp, rt_s, rm_s))
 
             stage_bg = scheme.get("bg1", "FFFFFF")
-            for _p_c, rt_c, rm_c in chain:
+            for p_c, rt_c, rm_c in chain:
                 bg_el = rt_c.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg")
                 if bg_el is not None:
                     c = _resolve_container_fill(bg_el.find(f"{{{P_NS}}}bgPr"), scheme, rm_c, zmap)
@@ -965,6 +1387,36 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
                         cr = _resolve_clr_parent(bg_ref, scheme)
                         if cr:
                             stage_bg = composite_over_hex(cr[0], stage_bg, cr[1])
+                tr_bg = rt_c.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+                if tr_bg is not None:
+                    is_sl_bg = p_c == sp
+                    for ln_bg, el_bg, bx_bg in _iter_tree_world(tr_bg):
+                        if not is_sl_bg and el_bg.find(f".//{{{P_NS}}}ph") is not None:
+                            continue
+                        if bx_bg[2] * bx_bg[3] < 0.65 * slide_area:
+                            continue
+                        if ln_bg == "sp":
+                            if "".join(t.text or "" for t in el_bg.findall(f".//{{{A_NS}}}t")).strip():
+                                continue
+                            c_sp = _resolve_container_fill(el_bg.find(f"{{{P_NS}}}spPr"), scheme, rm_c, zmap)
+                            if c_sp and c_sp[1] >= 0.45:
+                                stage_bg = composite_over_hex(c_sp[0], stage_bg, c_sp[1])
+                        elif ln_bg == "pic":
+                            bf_bg = el_bg.find(f".//{{{A_NS}}}blip")
+                            mp_bg = rm_c.get(bf_bg.get(f"{{{R_NS}}}embed", ""), "") if bf_bg is not None else ""
+                            if mp_bg and mp_bg in zmap:
+                                try:
+                                    with Image.open(io.BytesIO(zmap[mp_bg])) as im_bg:
+                                        arr_bg = np.asarray(im_bg.convert("RGBA").resize((24, 16)), dtype=np.float32)
+                                        am_bg = float(arr_bg[..., 3].mean() / 255.0)
+                                        vis_bg = arr_bg[..., 3] >= 32
+                                        if am_bg >= 0.45 and vis_bg.any():
+                                            rm_v = round(float(arr_bg[..., 0][vis_bg].mean()))
+                                            gm_v = round(float(arr_bg[..., 1][vis_bg].mean()))
+                                            bm_v = round(float(arr_bg[..., 2][vis_bg].mean()))
+                                            stage_bg = composite_over_hex(f"{rm_v:02X}{gm_v:02X}{bm_v:02X}", stage_bg, am_bg)
+                                except Exception:
+                                    pass
 
             table_cols: list[int] = []
             for tbl_el in rt_s.findall(f".//{{{A_NS}}}tbl"):
@@ -1031,42 +1483,97 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
                 or (len(empty_dead_areas) >= 2 and sum(empty_dead_areas) >= 0.085 * slide_area)
             )
 
-            # Partial-highlight chapter divider detection (1 dark/accent chapter + >=2 washed-out #D9D9D9 gray items)
+            # Partial-highlight / active-chapter TOC detection across BOTH light and dark stages:
+            # catches slides where 1-2 active chapters are bright/high-contrast while items 03..05 are faded/grayed-out.
             is_partial_toc = False
-            if pno > 1 and charts_n == 0 and not table_cols and 3 <= len(text_boxes) <= 16 and _hex_lum(stage_bg) >= 0.75:
+            stage_lum_val = _hex_lum(stage_bg)
+            if pno > 1 and charts_n == 0 and not table_cols and 3 <= len(text_boxes) <= 28:
+                raw_txts_list = [tt for _, _, tt in text_boxes]
                 has_toc_kw = any(
                     re.sub(r"\s+", "", tt).upper() in _FIXED_TOC_TOKENS or bool(_TOC_HDR_RE.match(tt))
-                    for _, _, tt in text_boxes
+                    for tt in raw_txts_list
                 )
-                badge_cnt = sum(1 for _, _, tt in text_boxes if _CHAPTER_BADGE_ONLY_RE.fullmatch(tt.strip()))
-                if has_toc_kw or badge_cnt >= 2:
-                    dark_items = 0
+                badge_cnt = sum(1 for tt in raw_txts_list if _CHAPTER_BADGE_ONLY_RE.fullmatch(tt.strip()))
+                has_mono_ch = has_monotonic_chapter_list(" ".join(raw_txts_list), raw_txts_list, min_chapters=3)
+                if has_toc_kw or badge_cnt >= 2 or has_mono_ch:
+                    # Collect non-text colored pill/card containers to resolve local item background accurately
+                    bg_card_fills: list[tuple[tuple[float, float, float, float], str]] = []
+                    if sp_tree is not None:
+                        for ln_c, el_c, bx_c in _iter_tree_world(sp_tree):
+                            if ln_c != "sp":
+                                continue
+                            if "".join(t.text or "" for t in el_c.findall(f".//{{{A_NS}}}t")).strip():
+                                continue
+                            area_c = float(bx_c[2]) * float(bx_c[3])
+                            if 600.0 <= area_c <= 0.45 * slide_area:
+                                fc_card = _resolve_container_fill(el_c.find(f"{{{P_NS}}}spPr"), scheme, rm_s, zmap)
+                                if fc_card and fc_card[1] >= 0.20:
+                                    eff_card_hex = composite_over_hex(fc_card[0], stage_bg, fc_card[1])
+                                    bg_card_fills.append(((float(bx_c[0]), float(bx_c[1]), float(bx_c[2]), float(bx_c[3])), eff_card_hex))
+
+                    active_items = 0
                     faint_items = 0
+                    item_contrasts: list[float] = []
+                    is_light_stage = stage_lum_val >= 0.55
                     for el_t, bx_t, tt in text_boxes:
                         comp_t = re.sub(r"\s+", "", tt)
                         if comp_t.upper() in _FIXED_TOC_TOKENS or _CHAPTER_BADGE_ONLY_RE.fullmatch(tt.strip()):
                             continue
                         if bx_t[1] >= sh - 45.0 or cjk_units(tt) < 2.0:
                             continue
-                        own_fill = _resolve_container_fill(el_t.find(f"{{{P_NS}}}spPr"), scheme, rm_s, zmap)
-                        if own_fill and own_fill[1] >= 0.35 and _hex_lum(own_fill[0]) < 0.70:
+                        # Skip main header box at very top when explicit TOC header sits elsewhere
+                        if bx_t[1] <= 55.0 and bool(_TOC_HDR_RE.match(tt)):
                             continue
-                        fg_hex = scheme.get("tx1", "000000")
+
+                        local_bg = stage_bg
+                        tcx, tcy = bx_t[0] + bx_t[2] * 0.5, bx_t[1] + bx_t[3] * 0.5
+                        for (cx0, cy0, cw0, ch0), c_hex in bg_card_fills:
+                            if (cx0 - 2.0) <= tcx <= (cx0 + cw0 + 2.0) and (cy0 - 2.0) <= tcy <= (cy0 + ch0 + 2.0):
+                                local_bg = c_hex
+                        own_fill = _resolve_container_fill(el_t.find(f"{{{P_NS}}}spPr"), scheme, rm_s, zmap)
+                        has_prominent_pill = False
+                        if own_fill and own_fill[1] >= 0.28:
+                            local_bg = composite_over_hex(own_fill[0], local_bg, own_fill[1])
+                            if is_light_stage and _hex_lum(local_bg) < 0.62:
+                                has_prominent_pill = True
+                            elif not is_light_stage and wcag_contrast(local_bg, stage_bg) >= 1.8:
+                                has_prominent_pill = True
+
+                        fg_raw_hex = scheme.get("tx1", "000000" if is_light_stage else "FFFFFF")
+                        fg_alpha = 1.0
                         for r_el in el_t.findall(f".//{{{A_NS}}}r"):
                             if not "".join(t.text or "" for t in r_el.findall(f"{{{A_NS}}}t")).strip():
                                 continue
                             rpr = r_el.find(f"{{{A_NS}}}rPr")
                             fc = _resolve_clr_parent(rpr.find(f"{{{A_NS}}}solidFill") if rpr is not None else None, scheme)
                             if fc:
-                                fg_hex = composite_over_hex(fc[0], stage_bg, fc[1])
+                                fg_raw_hex, fg_alpha = fc[0], float(fc[1])
                                 break
+                        fg_hex = composite_over_hex(fg_raw_hex, local_bg, fg_alpha)
                         fl = _hex_lum(fg_hex)
-                        if fl >= 0.74:
-                            faint_items += 1
-                        elif fl < 0.65:
-                            dark_items += 1
-                    if dark_items >= 1 and faint_items >= 2 and dark_items <= 2:
+                        cr_item = wcag_contrast(fg_hex, local_bg)
+                        item_contrasts.append(cr_item)
+
+                        if is_light_stage:
+                            if has_prominent_pill:
+                                active_items += 1
+                            elif fl >= 0.72 or fg_alpha <= 0.55 or cr_item < 2.25:
+                                faint_items += 1
+                            elif fl < 0.64 and cr_item >= 3.0:
+                                active_items += 1
+                        else:
+                            if fg_alpha <= 0.60 or fl <= 0.36 or cr_item < 2.75:
+                                faint_items += 1
+                            elif has_prominent_pill or (fl >= 0.55 and cr_item >= 4.2):
+                                active_items += 1
+
+                    if 1 <= active_items <= 2 and faint_items >= 2:
                         is_partial_toc = True
+                    elif len(item_contrasts) >= 4:
+                        hi_c = [c for c in item_contrasts if c >= 4.8]
+                        lo_c = [c for c in item_contrasts if c < 2.8]
+                        if 1 <= len(hi_c) <= 2 and len(lo_c) >= 2:
+                            is_partial_toc = True
 
             all_text = " ".join(tt for _, _, tt in text_boxes)
             u_sum = round(sum(cjk_units(tt) for _, _, tt in text_boxes), 1)
@@ -1379,6 +1886,24 @@ def _find_verified_replacement_slide(
                 scored.append((aff + same_anchor_b + exact_fam_b + cap_b, d, s))
 
         if not scored:
+            if single_master_locked and canon_sc in ("toc", "section_divider", "closing") and anchor_entry:
+                vp_anc = (deck_slim_lookup.get(anchor_entry["rel"]) or {}).get("vault_path")
+                if vp_anc:
+                    local_anc = MSCoolVault(cache_dir=ms_root).fetch_file(vp_anc, timeout=240)
+                    base_p = next(
+                        (int(s["p"]) for s in anchor_entry.get("slides", []) if int(s.get("p", 0)) > 1 and not s.get("charts") and not s.get("tables")),
+                        min(2, max(1, len(anchor_entry.get("slides", [])))),
+                    )
+                    return {
+                        "src": str(local_anc),
+                        "slide": base_p,
+                        "orig_p": base_p,
+                        "deck_name": anchor_entry["name"],
+                        "rel": anchor_entry["rel"],
+                        "color_family": anchor_entry["color_family"],
+                        "target_scene": canon_sc,
+                        "source_role": "anchor_synth",
+                    }
             raise ValueError(f"No structurally verified flagship slide found for scene={target_scene!r}, style={resolved_style!r}")
         scored.sort(key=lambda x: -x[0])
         vault = MSCoolVault(cache_dir=ms_root)
@@ -1458,6 +1983,29 @@ def _find_verified_replacement_slide(
             scored_s.append((aff + same_a_b, d_enriched, s))
 
     if not scored_s:
+        if single_master_locked_s and canon_sc in ("toc", "section_divider", "closing"):
+            anc_s = next(
+                (d for d in s_bank.get("decks", []) if (anchor_rel_s and d.get("rel") == anchor_rel_s) or (anchor_name_s and d.get("name") == anchor_name_s)),
+                None,
+            )
+            if anc_s is not None:
+                cand_anc = Path(anc_s["path"]) if anc_s.get("path") else (hf_root / Path(anc_s["rel"]))
+                if not (cand_anc.is_file() and cand_anc.stat().st_size > 0):
+                    cand_anc = HFScientificVault(cache_dir=hf_root).fetch_file(anc_s["rel"], timeout=120)
+                base_ps = next(
+                    (int(s["p"]) for s in anc_s.get("slides", []) if int(s.get("p", 0)) > 1 and not s.get("charts") and not s.get("tables")),
+                    min(2, max(1, len(anc_s.get("slides", [])))),
+                )
+                return {
+                    "src": str(cand_anc),
+                    "slide": base_ps,
+                    "orig_p": base_ps,
+                    "deck_name": anc_s["name"],
+                    "rel": anc_s["rel"],
+                    "color_family": anc_s["color_family"],
+                    "target_scene": canon_sc,
+                    "source_role": "anchor_synth",
+                }
         raise ValueError(f"No structurally verified scientific slide found for scene={target_scene!r}, palette={resolved_style!r}")
     scored_s.sort(key=lambda x: -x[0])
     sci_want_dark = expected_polarity == "dark"
@@ -1639,7 +2187,7 @@ def swap_single_slide_in_assembled(
                 # so anchor dark backdrop & top chrome are always unified onto the replacement slide.
                 eff_role = (
                     rep["source_role"]
-                    if is_custom_tpl
+                    if (is_custom_tpl or rep.get("source_role") == "anchor_synth")
                     else ("donor" if Path(rep["src"]).resolve() != snap_pptx.resolve() else rep["source_role"])
                 )
                 seq.append({

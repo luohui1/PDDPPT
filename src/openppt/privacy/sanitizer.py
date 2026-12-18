@@ -983,6 +983,189 @@ def _extract_vector_corner_outline_sigs(el: ET._Element) -> list[tuple[str, str,
     return sigs
 
 
+_BROKEN_ICON_ATTR_RE = re.compile(
+    r"(?:无法显示该图片|broken[_\-\s]*image|missing[_\-\s]*image|red[_\-\s]*x\b|image[_\-\s]*not[_\-\s]*found)",
+    re.IGNORECASE,
+)
+
+
+def _is_complex_vector_crest_shape(
+    el: ET._Element,
+    box: tuple[float, float, float, float],
+    sw_pt: float,
+    sh_pt: float,
+    txt: str,
+) -> bool:
+    """Detect traced multi-path `<a:custGeom>` university seals/emblems in header or bottom corner zones."""
+    del sw_pt
+    ln = el.tag.split("}")[-1]
+    if ln not in ("sp", "grpSp"):
+        return False
+    if txt and not _has_explicit_emblem_text(txt):
+        return False
+    _x, y, w, h = box
+    if not ((-16.0 <= y < 85.0) or (y > sh_pt - 75.0)):
+        return False
+    max_dim = max(w, h)
+    min_dim = min(w, h)
+    if min_dim < 12.0 or not (18.0 <= max_dim <= 95.0):
+        return False
+    asp = w / max(1.0, h)
+    if not (0.72 <= asp <= 1.38):
+        return False
+
+    paths = el.findall(f".//{{{A_NS}}}custGeom/{{{A_NS}}}pathLst/{{{A_NS}}}path")
+    if not paths:
+        return False
+    n_paths = len(paths)
+    n_moves = sum(len(p.findall(f"{{{A_NS}}}moveTo")) for p in paths)
+    n_curves = sum(
+        len(p.findall(f"{{{A_NS}}}cubicBezTo")) + len(p.findall(f"{{{A_NS}}}quadBezTo"))
+        for p in paths
+    )
+    return bool(n_paths >= 16 or n_moves >= 16 or n_curves >= 16 or (n_paths + n_curves) >= 16)
+
+
+def _collect_empty_framed_placeholder_boxes(
+    parent_el: ET._Element,
+    sw_pt: float,
+    sh_pt: float,
+    all_text_boxes: list[tuple[float, float, float, float]],
+    tx: float = 0.0,
+    ty: float = 0.0,
+    sx: float = 1.0,
+    sy: float = 1.0,
+) -> list[tuple[float, float, float, float]]:
+    """Collect empty framed `<p:sp>` rectangles (`>= 110x80pt`) hosting no text."""
+    slide_area = max(1.0, sw_pt * sh_pt)
+    frames: list[tuple[float, float, float, float]] = []
+    for ch in parent_el:
+        ln = ch.tag.split("}")[-1]
+        if ln in ("nvGrpSpPr", "grpSpPr", "extLst"):
+            continue
+        bx = _world_xfrm_box_pt(ch, tx=tx, ty=ty, sx=sx, sy=sy)
+        if bx is None:
+            continue
+        if ln == "grpSp":
+            ctx, cty, csx, csy = _child_group_transform(ch, bx, sx, sy)
+            frames.extend(
+                _collect_empty_framed_placeholder_boxes(
+                    ch, sw_pt, sh_pt, all_text_boxes, tx=ctx, ty=cty, sx=csx, sy=csy
+                )
+            )
+        elif ln == "sp":
+            rx, ry, rw, rh = bx
+            if rw < 110.0 or rh < 80.0 or (rw * rh) >= 0.55 * slide_area:
+                continue
+            txt = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
+            if txt:
+                continue
+            sp_pr = ch.find(f"{{{P_NS}}}spPr")
+            if sp_pr is not None and sp_pr.find(f"{{{A_NS}}}blipFill") is not None:
+                continue
+            ln_el = sp_pr.find(f"{{{A_NS}}}ln") if sp_pr is not None else None
+            has_border = bool(ln_el is not None and ln_el.find(f"{{{A_NS}}}noFill") is None)
+            if not has_border:
+                ln_ref = ch.find(f"{{{P_NS}}}style/{{{A_NS}}}lnRef")
+                has_border = bool(ln_ref is not None and (ln_ref.get("idx") or "0") != "0")
+            has_fill = bool(
+                sp_pr is not None
+                and sp_pr.find(f"{{{A_NS}}}noFill") is None
+                and (
+                    sp_pr.find(f"{{{A_NS}}}solidFill") is not None
+                    or sp_pr.find(f"{{{A_NS}}}gradFill") is not None
+                    or (
+                        ch.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef") is not None
+                        and (ch.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef").get("idx") or "0") != "0"
+                    )
+                )
+            )
+            if not (has_border or has_fill):
+                continue
+            hosts_text = False
+            f_area = max(1.0, rw * rh)
+            for tx0, ty0, tw0, th0 in all_text_boxes:
+                tcx, tcy = tx0 + tw0 * 0.5, ty0 + th0 * 0.5
+                ix = max(0.0, min(rx + rw, tx0 + tw0) - max(rx, tx0))
+                iy = max(0.0, min(ry + rh, ty0 + th0) - max(ry, ty0))
+                inter = ix * iy
+                if (
+                    (rx - 2.0 <= tcx <= rx + rw + 2.0 and ry - 2.0 <= tcy <= ry + rh + 2.0)
+                    or inter / max(1.0, tw0 * th0) >= 0.25
+                    or inter / f_area >= 0.12
+                ):
+                    hosts_text = True
+                    break
+            if not hosts_text:
+                frames.append(bx)
+    return frames
+
+
+def _is_broken_or_redx_placeholder_icon(
+    box: tuple[float, float, float, float],
+    media_parts: list[str],
+    zmap: dict[str, bytes],
+    empty_frame_boxes: list[tuple[float, float, float, float]],
+    cnvpr_texts: list[str],
+) -> bool:
+    """Detect `< 48x48pt` broken-image / red-X icons or tiny orphan placeholder icons inside empty `>= 110x80pt` frames."""
+    x, y, w, h = box
+    if not (0.0 < w < 48.0 and 0.0 < h < 48.0):
+        return False
+
+    for rx, ry, rw, rh in empty_frame_boxes:
+        if x >= rx - 6.0 and y >= ry - 6.0 and (x + w) <= (rx + rw + 6.0) and (y + h) <= (ry + rh + 6.0):
+            icx, icy = x + w * 0.5, y + h * 0.5
+            fcx, fcy = rx + rw * 0.5, ry + rh * 0.5
+            is_centered = abs(icx - fcx) <= max(24.0, rw * 0.18) and abs(icy - fcy) <= max(24.0, rh * 0.18)
+            is_top_left = (x - rx) <= 32.0 and (y - ry) <= 32.0
+            if is_centered or is_top_left:
+                return True
+
+    if any(_BROKEN_ICON_ATTR_RE.search(s) for s in cnvpr_texts if s):
+        return True
+
+    asp = w / max(1.0, h)
+    if not (0.60 <= asp <= 1.65):
+        return False
+
+    for mp in media_parts:
+        blob = zmap.get(mp)
+        if not blob:
+            continue
+        try:
+            with Image.open(io.BytesIO(blob)) as im:
+                rgba = im.convert("RGBA").resize((32, 32), Image.Resampling.BILINEAR)
+                arr = np.asarray(rgba, dtype=np.float32)
+        except Exception:
+            continue
+        r_ch, g_ch, b_ch, a_ch = arr[..., 0], arr[..., 1], arr[..., 2], arr[..., 3]
+        vis_m = a_ch >= 45.0
+        if float(vis_m.mean()) < 0.08:
+            continue
+        red_m = vis_m & (r_ch >= 160.0) & ((r_ch - g_ch) >= 50.0) & ((r_ch - b_ch) >= 50.0)
+        red_vis_frac = float(red_m.sum()) / max(1.0, float(vis_m.sum()))
+        if not (0.025 <= red_vis_frac <= 0.72):
+            continue
+        max_c = np.maximum(np.maximum(r_ch, g_ch), b_ch)
+        min_c = np.minimum(np.minimum(r_ch, g_ch), b_ch)
+        neutral_or_trans = (~vis_m) | ((max_c - min_c) <= 30.0)
+        if float((neutral_or_trans | red_m).mean()) < 0.88:
+            continue
+        luma = 0.2126 * r_ch + 0.7152 * g_ch + 0.0722 * b_ch
+        if float(((~vis_m) | (luma >= 210.0)).mean()) < 0.35:
+            continue
+        center_has_red = bool(red_m[11:21, 11:21].any())
+        quad_hits = sum(
+            1
+            for qm in (red_m[2:13, 2:13], red_m[2:13, 19:30], red_m[19:30, 2:13], red_m[19:30, 19:30])
+            if bool(qm.any())
+        )
+        if center_has_red and quad_hits >= 3:
+            return True
+    return False
+
+
 def _cleanup_empty_parent_groups(parent: ET._Element | None) -> None:
     cur = parent
     while cur is not None and cur.tag.split("}")[-1] == "grpSp":
@@ -1228,7 +1411,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
             )
             if in_vec_band:
                 n_sub = len(el.findall(f".//{{{P_NS}}}sp"))
-                if (px >= sw_pt - 260.0 or (sw_pt * 0.30 <= (px + pw * 0.5) <= sw_pt * 0.70)) and n_sub >= 3:
+                if n_sub >= 3:
                     g_sig = (int(round(pw)), int(round(ph)), n_sub)
                     if g_sig not in seen_grps:
                         seen_grps.add(g_sig)
@@ -1275,13 +1458,14 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
     repeated_corner_grps = {g for g, cnt in corner_grp_counts.items() if cnt >= 2}
     repeated_outline_sigs = {s for s, cnt in corner_outline_sig_counts.items() if cnt >= 2}
 
-    # Pass B: Remove matched top/bottom placeholder text/groups, raster emblems, repeated vector stamps, and seal watermarks
+    # Pass B: Remove matched top/bottom placeholder text/groups, raster emblems, vector crests, broken icons, and seal watermarks
     def _strip_in_container(
         part_name: str,
         parent_el: ET._Element,
         rid_to_media: dict[str, str],
         dom_order: dict[ET._Element, int],
         non_logo_boxes: list[tuple[ET._Element, int, tuple[float, float, float, float]]],
+        empty_frame_boxes: list[tuple[float, float, float, float]],
         deleted_rids: set[str],
         tx: float = 0.0,
         ty: float = 0.0,
@@ -1304,10 +1488,14 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
 
             # Recurse into wide/tall container groups without deleting slide headings inside them
             if ln == "grpSp" and (w > 280.0 or h > 76.0):
-                if not _is_protected_heading_group(el, txt, x, sw_pt):
+                if (
+                    not _is_protected_heading_group(el, txt, x, sw_pt)
+                    or el.find(f".//{{{A_NS}}}custGeom") is not None
+                    or bool(empty_frame_boxes)
+                ):
                     ctx, cty, csx, csy = _child_group_transform(el, bx, sx, sy)
                     sub_rm = _strip_in_container(
-                        part_name, el, rid_to_media, dom_order, non_logo_boxes, deleted_rids,
+                        part_name, el, rid_to_media, dom_order, non_logo_boxes, empty_frame_boxes, deleted_rids,
                         tx=ctx, ty=cty, sx=csx, sy=csy,
                     )
                     if sub_rm > 0:
@@ -1421,6 +1609,27 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                     if n_cust >= 3 or n_mv_tot >= 12:
                         drop_el = True
 
+            # (c-bis) Traced Multi-Path Vector University Seals / Emblems (<p:sp> or <p:grpSp> with >= 16 custGeom subpaths)
+            if (
+                not drop_el
+                and not has_ph
+                and ln in ("sp", "grpSp")
+                and not is_protected_grp
+                and not _is_underlay_behind_heading_text(el, el_dom_idx, bx, txt, non_logo_boxes)
+            ):
+                if _is_complex_vector_crest_shape(el, bx, sw_pt, sh_pt, txt):
+                    drop_el = True
+                elif ln == "grpSp" and ((-16.0 <= y < 85.0) or (y > sh_pt - 75.0)) and el.find(f".//{{{A_NS}}}custGeom") is not None:
+                    ctx_v, cty_v, csx_v, csy_v = _child_group_transform(el, bx, sx, sy)
+                    sub_v = _strip_in_container(
+                        part_name, el, rid_to_media, dom_order, non_logo_boxes, empty_frame_boxes, deleted_rids,
+                        tx=ctx_v, ty=cty_v, sx=csx_v, sy=csy_v,
+                    )
+                    if sub_v > 0:
+                        local_removed += sub_v
+                        _cleanup_empty_parent_groups(el)
+                        continue
+
             # (d) Large Faded / Semi-Transparent Circular University Seal Watermarks on Cover / Closing / Master / Layout
             if (
                 not drop_el
@@ -1439,6 +1648,20 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                     media_parts,
                     has_logo_attr=(has_logo_name or has_pic_badge_attr),
                 ):
+                    drop_el = True
+
+            # (e) Tiny Broken-Image / Red-X / Mosaic Placeholder Icons (< 48x48pt) anywhere on the canvas
+            if (
+                not drop_el
+                and not has_ph
+                and ln in ("pic", "sp")
+                and media_parts
+                and not has_tiled
+                and not (ln == "sp" and txt)
+                and 0.0 < w < 48.0
+                and 0.0 < h < 48.0
+            ):
+                if _is_broken_or_redx_placeholder_icon(bx, media_parts, zmap, empty_frame_boxes, cnvpr_texts):
                     drop_el = True
 
             if drop_el:
@@ -1467,8 +1690,12 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 rid_to_media = {}
         dom_order = {node: idx for idx, node in enumerate(sp_tree.iter())}
         non_logo_boxes = _collect_non_logo_text_boxes(sp_tree, sw_pt, dom_order)
+        all_slide_text_boxes = [bx_t for _el_t, _dom_t, bx_t in non_logo_boxes]
+        empty_frame_boxes = _collect_empty_framed_placeholder_boxes(sp_tree, sw_pt, sh_pt, all_slide_text_boxes)
         deleted_rids: set[str] = set()
-        part_removed = _strip_in_container(part_name, sp_tree, rid_to_media, dom_order, non_logo_boxes, deleted_rids)
+        part_removed = _strip_in_container(
+            part_name, sp_tree, rid_to_media, dom_order, non_logo_boxes, empty_frame_boxes, deleted_rids
+        )
         if part_removed > 0:
             removed += part_removed
             _prune_dangling_connectors(root)

@@ -22,7 +22,8 @@
 [Agent 接入](#agent-skill) |
 [CLI 用法](#cli) |
 [使用说明](#license) |
-[Star History](#star-history)
+[Star History](#star-history) |
+[LINUX DO 社区](https://linux.do/)
 
 </div>
 

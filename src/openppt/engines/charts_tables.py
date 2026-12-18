@@ -30,8 +30,10 @@ from ..palettes import (
     clamp_hex,
     ensure_distinct_chart_series,
     harmonious_text_color_on,
+    hex_to_oklch,
     mix_hex,
     oklab_distance,
+    oklch_to_hex,
     wcag_contrast,
 )
 from ..visuals.domain_artists import (
@@ -122,6 +124,140 @@ def _pick_contrasting_accent(
     return clamp_hex(palette.highlight)
 
 
+def _hue_abs_diff(h_a: float, h_b: float) -> float:
+    return abs(((h_a - h_b + 180.0) % 360.0) - 180.0)
+
+
+def _is_consulting_tonal_focal_ramp(colors: Sequence[str], bg_hex: str, *, need: int = 6) -> bool:
+    """Return True if ``colors[:need]`` already follows the Tonal + Cool-Slate + 1 Focal Accent law."""
+    clean = [clamp_hex(c) for c in colors if str(c).strip().lstrip("#")]
+    if len(clean) < need:
+        return False
+    sub = clean[:need]
+    bg = clamp_hex(bg_hex, "FFFFFF")
+    for i, c in enumerate(sub):
+        if wcag_contrast(c, bg) < 2.45:
+            return False
+        for j in range(i + 1, len(sub)):
+            if oklab_distance(c, sub[j]) < 0.118:
+                return False
+
+    slates = [c for c in sub if hex_to_oklch(c)[1] < 0.052]
+    chromatics = [(c, *hex_to_oklch(c)) for c in sub if hex_to_oklch(c)[1] >= 0.052]
+    if not slates:
+        return False
+    if len(chromatics) <= 2:
+        return True
+    for _c0, _l0, _ch0, h0 in chromatics:
+        outside = sum(1 for _ci, _li, _chi, hi in chromatics if _hue_abs_diff(hi, h0) > 36.0)
+        if outside <= 1:
+            return True
+    return False
+
+
+def build_consulting_tonal_series_ramp(palette: Palette, count: int = 6) -> list[str]:
+    """Build a restrained Consulting Tonal + Cool-Slate + 1 Focal Accent multi-series ramp (zero rainbow confetti)."""
+    if count <= 0:
+        return []
+    bg = clamp_hex(palette.card_bg, "FFFFFF")
+    if _is_consulting_tonal_focal_ramp(palette.chart_series, bg, need=max(6, count)):
+        return [clamp_hex(c) for c in palette.chart_series[:count]]
+
+    is_dark = hex_to_oklch(bg)[0] < 0.50
+    lp, cp, hp = hex_to_oklch(palette.primary)
+    la, ca, ha = hex_to_oklch(palette.accent)
+    if cp >= 0.035:
+        h_tonal = hp
+        c_tonal = max(0.110, min(0.175, cp))
+    elif ca >= 0.035:
+        h_tonal = ha
+        c_tonal = max(0.110, min(0.175, ca))
+    else:
+        h_tonal = 252.0
+        c_tonal = 0.130
+
+    if ca >= 0.045 and _hue_abs_diff(ha, h_tonal) <= 32.0:
+        h_tonal2 = ha
+    else:
+        h_tonal2 = (h_tonal - 10.0) % 360.0
+
+    # Select strictly 1 restrained focal accent well-separated (>= 52 deg) from both tonal brand hues
+    focal_hex: str | None = None
+    for raw_foc in (palette.highlight, palette.accent):
+        cand_f = clamp_hex(raw_foc)
+        lf, cf, hf = hex_to_oklch(cand_f)
+        if cf >= 0.080 and _hue_abs_diff(hf, h_tonal) >= 52.0 and _hue_abs_diff(hf, h_tonal2) >= 48.0:
+            target_lf = max(0.73, min(0.82, lf)) if is_dark else max(0.51, min(0.60, lf))
+            cand_tuned = oklch_to_hex(target_lf, min(0.175, max(0.125, cf)), hf)
+            if wcag_contrast(cand_tuned, bg) < 2.65:
+                cand_tuned = oklch_to_hex(0.78 if is_dark else 0.54, min(0.175, max(0.125, cf)), hf)
+            if hex_to_oklch(cand_tuned)[1] >= 0.105:
+                focal_hex = cand_tuned
+                break
+    if focal_hex is None:
+        if _hue_abs_diff(h_tonal, 58.0) >= 55.0 and _hue_abs_diff(h_tonal2, 58.0) >= 50.0:
+            focal_hex = oklch_to_hex(0.76, 0.138, 68.0) if is_dark else oklch_to_hex(0.57, 0.148, 54.0)
+        else:
+            focal_hex = oklch_to_hex(0.76, 0.138, 224.0) if is_dark else oklch_to_hex(0.55, 0.155, 245.0)
+
+    if _is_consulting_tonal_focal_ramp(palette.chart_series, bg, need=6):
+        seed_rungs = [clamp_hex(c) for c in palette.chart_series[:6]]
+    elif is_dark:
+        seed_rungs = [
+            oklch_to_hex(0.73, max(0.138, min(0.175, c_tonal * 1.08)), h_tonal2),
+            oklch_to_hex(0.58, max(0.135, min(0.170, c_tonal * 1.05)), h_tonal),
+            focal_hex,
+            oklch_to_hex(0.54, 0.020, 255.0),
+            oklch_to_hex(0.69, 0.016, 255.0),
+            oklch_to_hex(0.84, 0.012, 255.0),
+            oklch_to_hex(0.96, 0.008, 255.0),
+        ]
+    else:
+        hero_hex = (
+            clamp_hex(palette.primary)
+            if (0.32 <= lp <= 0.38 and cp >= 0.055 and wcag_contrast(palette.primary, bg) >= 5.0)
+            else oklch_to_hex(0.35, max(0.120, min(0.165, c_tonal * 1.05)), h_tonal)
+        )
+        seed_rungs = [
+            hero_hex,
+            oklch_to_hex(0.60, max(0.145, min(0.175, c_tonal * 1.15)), h_tonal2),
+            focal_hex,
+            oklch_to_hex(0.18, 0.014, 252.0),
+            oklch_to_hex(0.50, 0.018, 252.0),
+            oklch_to_hex(0.69, 0.015, 250.0),
+        ]
+
+    # Backup rungs strictly confined to tonal brand steps and cool slates (never rainbow hues)
+    extra_rungs = (
+        [
+            oklch_to_hex(0.85, max(0.095, c_tonal * 0.80), h_tonal2),
+            oklch_to_hex(0.63, max(0.130, c_tonal), (h_tonal2 + 12.0) % 360.0),
+            oklch_to_hex(0.58, 0.018, 252.0),
+            oklch_to_hex(0.74, 0.014, 255.0),
+        ]
+        if is_dark
+        else [
+            oklch_to_hex(0.36, max(0.120, c_tonal), h_tonal),
+            oklch_to_hex(0.54, max(0.135, c_tonal), (h_tonal2 + 10.0) % 360.0),
+            oklch_to_hex(0.45, 0.018, 252.0),
+            oklch_to_hex(0.60, 0.016, 250.0),
+        ]
+    )
+
+    selected: list[str] = []
+    for min_d_pass in (0.12, 0.095, 0.070):
+        for cand in seed_rungs + extra_rungs:
+            if wcag_contrast(cand, bg) < 2.50:
+                continue
+            if all(oklab_distance(cand, prev) >= min_d_pass for prev in selected):
+                selected.append(cand)
+                if len(selected) >= count:
+                    return selected[:count]
+    while len(selected) < count:
+        selected.append(seed_rungs[len(selected) % len(seed_rungs)])
+    return selected[:count]
+
+
 def _resolve_series_palette(chart: ChartSpec, palette: Palette, *, count: int | None = None) -> list[str]:
     ct = resolve_chart_type(chart, palette)
     need = count if count is not None else max(
@@ -130,8 +266,9 @@ def _resolve_series_palette(chart: ChartSpec, palette: Palette, *, count: int | 
         len(chart.categories) if ct in (_CIRCULAR_TYPES | {"bubble_2d", "funnel_25d"}) else 6,
     )
     custom = [clamp_hex(c) for c in (chart.colors or []) if str(c).strip().lstrip("#")]
-    seeds = custom if custom else [clamp_hex(c) for c in palette.chart_series]
-    return list(ensure_distinct_chart_series(seeds, palette.card_bg, count=need))
+    if custom:
+        return list(ensure_distinct_chart_series(custom, palette.card_bg, count=need))
+    return build_consulting_tonal_series_ramp(palette, count=need)
 
 
 def _materialize_chart_series(chart: ChartSpec, palette: Palette | None = None) -> list[ChartSeriesSpec]:

@@ -59,10 +59,10 @@ def _neural_cutout_subject_rgba(
         arr[..., :3] = arr[..., :3] * (1.0 - fringe) + stage_arr * fringe
         # Clean ultra-faint background dust (< 10/255 alpha)
         arr[..., 3] = np.where(arr[..., 3] < 10.0, 0.0, arr[..., 3])
-        clean_im = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8), mode="RGBA")
+        clean_im = Image.fromarray(np.clip(arr, 0.0, 255.0).astype(np.uint8))
 
         # Tight bounding-box auto-zoom (+7% breathing margin, capped so top text headers are never grazed)
-        hard_mask = Image.fromarray(np.where(arr[..., 3] >= 24.0, 255, 0).astype(np.uint8), mode="L")
+        hard_mask = Image.fromarray(np.where(arr[..., 3] >= 24.0, 255, 0).astype(np.uint8))
         bbox = hard_mask.getbbox()
         if bbox is not None:
             x0, y0, x1, y1 = bbox
@@ -292,6 +292,101 @@ def _has_meaningful_transparency(im: Image.Image) -> bool:
     return False
 
 
+def _border_opaque_fraction(im: Image.Image) -> float:
+    """Return fraction of outer perimeter border pixels that remain opaque (alpha >= 192)."""
+    rgba = im.convert("RGBA")
+    w_px, h_px = rgba.size
+    if w_px < 4 or h_px < 4:
+        return 1.0
+    alpha = np.asarray(rgba.getchannel("A"), dtype=np.uint8)
+    b_w = max(2, min(12, int(round(w_px * 0.03))))
+    b_h = max(2, min(12, int(round(h_px * 0.03))))
+    border_mask = np.zeros((h_px, w_px), dtype=bool)
+    border_mask[:b_h, :] = True
+    border_mask[-b_h:, :] = True
+    border_mask[:, :b_w] = True
+    border_mask[:, -b_w:] = True
+    border_alpha = alpha[border_mask]
+    if border_alpha.size == 0:
+        return 1.0
+    return float((border_alpha >= 192).mean())
+
+
+def _apply_cutout_edge_vignette_feather(
+    im: Image.Image,
+    *,
+    stage_bg_rgb: tuple[int, int, int] = (6, 18, 34),
+    accent_rgb: tuple[int, int, int] = (0, 212, 255),
+    falloff_frac: float = 0.12,
+) -> Image.Image:
+    """Apply a smooth rounded/elliptical 10-14% border alpha vignette falloff for un-keyed dark-stage photos."""
+    rgba = np.array(im.convert("RGBA"), dtype=np.float32)
+    h_px, w_px = rgba.shape[:2]
+    if h_px < 8 or w_px < 8:
+        return im.convert("RGBA")
+
+    f_clamped = max(0.10, min(0.14, float(falloff_frac)))
+    f_half = f_clamped * 2.0  # In normalized half-axis [0..1] coordinates, 0.12 of full span == 0.24 of half-span
+    u = np.linspace(0.0, 1.0, w_px, dtype=np.float32)
+    v = np.linspace(0.0, 1.0, h_px, dtype=np.float32)
+    dx = np.abs(u - 0.5) / 0.5
+    dy = np.abs(v - 0.5) / 0.5
+
+    inner_core = max(0.1, 1.0 - f_half)
+    qx = np.maximum(0.0, dx[None, :] - inner_core)
+    qy = np.maximum(0.0, dy[:, None] - inner_core)
+    d_out = np.clip(np.hypot(qx, qy) / max(1e-4, f_half), 0.0, 1.0)
+    edge_mask = 0.5 * (1.0 + np.cos(np.pi * d_out))
+
+    rgba[..., :3] = _harmonize_dark_shadows(rgba[..., :3], accent_rgb, stage_bg_rgb=stage_bg_rgb)
+    stage_base = np.array(
+        [
+            max(0.0, min(255.0, float(stage_bg_rgb[0]))),
+            max(0.0, min(255.0, float(stage_bg_rgb[1]))),
+            max(0.0, min(255.0, float(stage_bg_rgb[2]))),
+        ],
+        dtype=np.float32,
+    )[None, None, :]
+    fringe_blend = (1.0 - edge_mask)[..., None] * 0.34
+    rgba[..., :3] = rgba[..., :3] * (1.0 - fringe_blend) + stage_base * fringe_blend
+    rgba[..., 3] = rgba[..., 3] * edge_mask
+    return Image.fromarray(np.clip(rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA")
+
+
+def _frame_contained_image_subtly(
+    im: Image.Image,
+    *,
+    is_dark_stage: bool,
+    accent_rgb: tuple[int, int, int],
+) -> Image.Image:
+    """Wrap an opaque auto-contained image in clean rounded corners and a subtle hairline frame."""
+    base = im.convert("RGBA")
+    w_px, h_px = base.size
+    if w_px < 24 or h_px < 24:
+        return base
+    rx = max(4, min(18, int(round(min(w_px, h_px) * 0.035))))
+    mask = Image.new("L", (w_px, h_px), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w_px - 1, h_px - 1), radius=rx, fill=255)
+    arr = np.array(base, dtype=np.uint8)
+    arr[..., 3] = np.minimum(arr[..., 3], np.asarray(mask, dtype=np.uint8))
+    framed = Image.fromarray(arr)
+
+    border = Image.new("RGBA", (w_px, h_px), (0, 0, 0, 0))
+    acc = (
+        max(0, min(255, int(accent_rgb[0]))),
+        max(0, min(255, int(accent_rgb[1]))),
+        max(0, min(255, int(accent_rgb[2]))),
+    )
+    outline_rgba = (*acc, 118) if is_dark_stage else (148, 163, 184, 150)
+    ImageDraw.Draw(border).rounded_rectangle(
+        (0, 0, w_px - 1, h_px - 1),
+        radius=rx,
+        outline=outline_rgba,
+        width=1,
+    )
+    return Image.alpha_composite(framed, border)
+
+
 def _save_clean(work: Image.Image, has_alpha: bool = False, *, target_pt: float = 960.0) -> tuple[bytes, str]:
     work = _downsample_image_for_slot(work, target_pt)
     need_alpha = _has_meaningful_transparency(work)
@@ -332,7 +427,18 @@ def composite_replacement_image(
     target_pt = max(bw, bh) if (bw > 0.0 and bh > 0.0) else max(sw, sh)
     slot_cap_px = float(min(1440, max(640, int(max(1.0, target_pt) * 2.2))))
 
-    if blend_mode == "ui_device_frame" and bw > 4.0 and bh > 4.0:
+    eff_blend = (blend_mode or "auto").strip().lower()
+    eff_fit = (fit_mode or "cover").strip().lower()
+    auto_switched_to_contain = False
+    if eff_fit == "cover" and bw > 4.0 and bh > 4.0 and work.width > 4 and work.height > 4:
+        slot_ar = bw / bh
+        img_ar = work.width / float(work.height)
+        ar_mismatch = max(img_ar / max(1e-6, slot_ar), slot_ar / max(1e-6, img_ar))
+        if ar_mismatch >= 2.0:
+            eff_fit = "contain"
+            auto_switched_to_contain = True
+
+    if eff_blend == "ui_device_frame" and bw > 4.0 and bh > 4.0:
         px_scale = min(max(work.width / bw, work.height / bh, 3.0), slot_cap_px / max(bw, bh))
         cw = max(128, round(bw * px_scale))
         ch = max(128, round(bh * px_scale))
@@ -375,55 +481,105 @@ def composite_replacement_image(
 
     # Priority 1: True Neural Subject Cutout ("把主体彻底分离、零黑底、紧致放大强视觉冲击")
     want_neural_cutout = (
-        blend_mode == "cutout"
-        or (blend_mode == "auto" and is_floating_cutout and not has_alpha and min(work.size) >= 96)
+        eff_blend == "cutout"
+        or (eff_blend == "auto" and is_floating_cutout and not has_alpha and min(work.size) >= 96)
     )
     if want_neural_cutout and bw > 4.0 and bh > 4.0:
         cut_im, did_neural = _neural_cutout_subject_rgba(work, stage_bg_rgb)
         if did_neural and cut_im is not None:
-            scale = min(max(cut_im.width / bw, cut_im.height / bh, 3.0), min(1600.0, slot_cap_px) / max(bw, bh))
-            size = (max(32, round(bw * scale)), max(32, round(bh * scale)))
-            cut_im.thumbnail(size, Image.Resampling.LANCZOS)
-            canvas = Image.new("RGBA", size, (0, 0, 0, 0))
-            canvas.paste(cut_im, ((size[0] - cut_im.width) // 2, (size[1] - cut_im.height) // 2))
-            return _save_clean(canvas, True, target_pt=target_pt)
+            if not (eff_blend == "cutout" and is_dark_stage and _border_opaque_fraction(cut_im) > 0.75):
+                scale = min(max(cut_im.width / bw, cut_im.height / bh, 3.0), min(1600.0, slot_cap_px) / max(bw, bh))
+                size = (max(32, round(bw * scale)), max(32, round(bh * scale)))
+                cut_im.thumbnail(size, Image.Resampling.LANCZOS)
+                canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+                canvas.paste(cut_im, ((size[0] - cut_im.width) // 2, (size[1] - cut_im.height) // 2))
+                return _save_clean(canvas, True, target_pt=target_pt)
+            work = cut_im
+            has_alpha = True
 
-    if fit_mode == "contain" and bw > 0 and bh > 0:
-        # Preserve the entire UI or diagram, including edge controls.
-        # On dark flagship floating cutout slots, knock out uniform dark studio borders first!
-        if is_dark_stage and not has_alpha and (is_floating_cutout or not has_visible_frame) and blend_mode != "raw":
+    # Dark-stage explicit cutout safety net: when background removal leaves a rectangular photo (>75% opaque border),
+    # apply a smooth rounded/elliptical 12% alpha vignette falloff so harsh rectangle edges never sit on 3D pedestals.
+    if eff_blend == "cutout" and is_dark_stage:
+        if not has_alpha or _border_opaque_fraction(work) > 0.75:
             ko_rgba, did_ko = _knockout_studio_backdrop_rgba(work, stage_bg_rgb)
             if did_ko:
-                work = Image.fromarray(np.clip(ko_rgba, 0.0, 255.0).astype(np.uint8), mode="RGBA")
+                work = Image.fromarray(np.clip(ko_rgba, 0.0, 255.0).astype(np.uint8))
+                has_alpha = True
+        need_pedestal_feather = _border_opaque_fraction(work) > 0.75
+        if eff_fit == "contain" and bw > 0 and bh > 0:
+            cap_contain_px = float(_slot_max_long_px(max(work.size), target_pt))
+            scale = min(max(work.width / bw, work.height / bh), cap_contain_px / max(bw, bh))
+            size = (max(1, round(bw * scale)), max(1, round(bh * scale)))
+            work.thumbnail(size, Image.Resampling.LANCZOS)
+            if need_pedestal_feather:
+                work = _apply_cutout_edge_vignette_feather(
+                    work,
+                    stage_bg_rgb=stage_bg_rgb,
+                    accent_rgb=accent_rgb,
+                    falloff_frac=0.12,
+                )
+            canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+            canvas.paste(work, ((size[0] - work.width) // 2, (size[1] - work.height) // 2))
+            return _save_clean(canvas, True, target_pt=target_pt)
+        if bw > 4.0 and bh > 4.0:
+            work = _smart_saliency_crop(work, bw / bh)
+        work = _downsample_image_for_slot(work, target_pt)
+        if need_pedestal_feather:
+            work = _apply_cutout_edge_vignette_feather(
+                work,
+                stage_bg_rgb=stage_bg_rgb,
+                accent_rgb=accent_rgb,
+                falloff_frac=0.12,
+            )
+            return _save_clean(work, True, target_pt=target_pt)
+        return _save_clean(work, has_alpha, target_pt=target_pt)
+
+    if eff_fit == "contain" and bw > 0 and bh > 0:
+        # Preserve the entire UI or diagram, including edge controls.
+        # On dark flagship floating cutout slots, knock out uniform dark studio borders first!
+        if is_dark_stage and not has_alpha and (is_floating_cutout or not has_visible_frame) and eff_blend != "raw":
+            ko_rgba, did_ko = _knockout_studio_backdrop_rgba(work, stage_bg_rgb)
+            if did_ko:
+                work = Image.fromarray(np.clip(ko_rgba, 0.0, 255.0).astype(np.uint8))
                 has_alpha = True
         cap_contain_px = float(_slot_max_long_px(max(work.size), target_pt))
         scale = min(max(work.width / bw, work.height / bh), cap_contain_px / max(bw, bh))
         size = (max(1, round(bw * scale)), max(1, round(bh * scale)))
         work.thumbnail(size, Image.Resampling.LANCZOS)
+        if auto_switched_to_contain and eff_blend != "raw":
+            if is_dark_stage and is_floating_cutout and _border_opaque_fraction(work) > 0.75:
+                work = _apply_cutout_edge_vignette_feather(
+                    work,
+                    stage_bg_rgb=stage_bg_rgb,
+                    accent_rgb=accent_rgb,
+                    falloff_frac=0.12,
+                )
+            elif not has_alpha:
+                work = _frame_contained_image_subtly(work, is_dark_stage=is_dark_stage, accent_rgb=accent_rgb)
         canvas = Image.new("RGBA", size, (0, 0, 0, 0))
         canvas.paste(work, ((size[0] - work.width) // 2, (size[1] - work.height) // 2))
         return _save_clean(canvas, True, target_pt=target_pt)
 
-    if fit_mode == "cover" and bw > 4.0 and bh > 4.0:
+    if eff_fit == "cover" and bw > 4.0 and bh > 4.0:
         work = _smart_saliency_crop(work, bw / bh)
 
     work = _downsample_image_for_slot(work, target_pt)
 
-    if blend_mode == "raw" or not is_dark_stage or min(work.size) < 32:
+    if eff_blend == "raw" or not is_dark_stage or min(work.size) < 32:
         return _save_clean(work, has_alpha, target_pt=target_pt)
 
     slide_area = sw * sh
     box_area = max(0.0, bw) * max(0.0, bh)
 
     use_stage_vignette = (
-        blend_mode == "stage_vignette"
-        or (blend_mode == "auto" and (is_floating_cutout or (box_area >= slide_area * 0.22 and not has_visible_frame)))
+        eff_blend == "stage_vignette"
+        or (eff_blend == "auto" and (is_floating_cutout or (box_area >= slide_area * 0.22 and not has_visible_frame)))
     )
     use_hud_card = (
         not use_stage_vignette
         and (
-            blend_mode == "hud_chamfer_card"
-            or (blend_mode == "auto" and not has_visible_frame and min(bw, bh) >= 48.0)
+            eff_blend == "hud_chamfer_card"
+            or (eff_blend == "auto" and not has_visible_frame and min(bw, bh) >= 48.0)
         )
     )
 

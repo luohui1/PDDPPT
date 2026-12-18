@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from typing import Any, Sequence
 
+from ..palettes import hex_to_oklch
 from ..vault.connectors import MSCoolVault
 from ..vault.credentials import get_cache_root
 from .diversity import (
@@ -22,7 +23,10 @@ from .scene_validator import (
     analyze_slide_tables_meta,
     enrich_deck_slides_from_ooxml,
     is_resume_or_portrait_slide_meta,
+    is_true_closing_meta,
     is_true_section_divider_meta,
+    is_true_toc_meta,
+    normalize_scene_sequence,
     slide_meta_satisfies_scene,
 )
 
@@ -109,8 +113,23 @@ _PERSISTENT_NAVBAR_DECK_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Templates audited with severe baked donor brand calligraphy, uneditable master headers, or glaring dead color blocks
+# Templates audited with legacy brand bitmaps, uneditable master headers, empty placeholders, or low-contrast stages
 _KNOWN_DIRTY_FLAGSHIP_PENALTIES: tuple[tuple[str, float], ...] = (
+    ("10-高空外墙清洁无人机", 68.0),
+    ("15-冠维科技", 68.0),
+    ("17-蓝星慧聚", 72.0),
+    ("28-一触即发", 66.0),
+    ("34-汇星", 68.0),
+    ("38-绿之源", 72.0),
+    ("36-矿井", 68.0),
+    ("09-抗癌奇迹", 64.0),
+    ("12-芯片科技", 62.0),
+    ("05-驾培智链", 62.0),
+    ("25-蓝色模板", 62.0),
+    ("01-AI引领", 56.0),
+    ("16-智慧医疗", 56.0),
+    ("40-铁轨雄兵", 56.0),
+    ("21-石破天金", 56.0),
     ("18-蓝色-生物科技", 72.0),
     ("39-桥平科技", 72.0),
     ("18-油有所治", 72.0),
@@ -126,6 +145,89 @@ _KNOWN_DIRTY_FLAGSHIP_PENALTIES: tuple[tuple[str, float], ...] = (
     ("01-蒲公英教育", 44.0),
     ("13-麦谷丰登", 42.0),
 )
+
+# Audited OKLCH multi-hue garishness / chroma restraint penalties from vault aesthetic forensics
+_AUDITED_FLAGSHIP_TACKY_PENALTIES: tuple[tuple[str, float], ...] = (
+    ("36-矿井", 76.5),
+    ("09-抗癌奇迹", 71.0),
+    ("12-芯片科技", 69.0),
+    ("05-驾培智链", 68.5),
+    ("25-蓝色模板", 66.5),
+    ("01-AI引领", 64.0),
+    ("16-智慧医疗", 63.5),
+    ("40-铁轨雄兵", 62.0),
+    ("21-石破天金", 61.5),
+    ("17-蓝星慧聚", 56.0),
+    ("38-绿之源", 54.0),
+    ("10-高空外墙清洁无人机", 50.0),
+    ("34-汇星", 50.0),
+    ("15-冠维科技", 48.0),
+    ("28-一触即发", 48.0),
+)
+
+_OFFICE_DEFAULT_RAINBOW_HEXES: frozenset[str] = frozenset({
+    "4472C4",
+    "ED7D31",
+    "70AD47",
+    "FFC000",
+    "5B9BD5",
+    "0070C0",
+    "FF0000",
+    "FFFF00",
+})
+
+_BRAND_OR_CONTEST_RESIDUE_RE = re.compile(
+    r"(互联网\+|挑战杯|创新创业大赛|依托单位|申报单位|完成单位|XX大学|XX学院|参赛团队|某科技|有限公司)",
+    re.IGNORECASE,
+)
+
+
+def _compute_live_oklch_tacky_penalty(deck: dict[str, Any]) -> float:
+    """Compute OKLCH chroma-restraint penalty from live palette/theme hex metadata when present."""
+    explicit_pen = float(deck.get("tacky_penalty", 0.0) or 0.0)
+    raw_colors: list[str] = []
+    for key in ("accents", "theme_accents", "palette_hexes", "colors"):
+        vals = deck.get(key)
+        if isinstance(vals, (list, tuple)):
+            for item in vals:
+                s_val = str(item or "").strip().lstrip("#").upper()
+                if re.fullmatch(r"[0-9A-F]{6}", s_val):
+                    raw_colors.append(s_val)
+
+    high_c_hues: list[float] = []
+    peak_c = 0.0
+    office_hits = 0
+    seen_hex: set[str] = set()
+    for hx in raw_colors:
+        if hx in seen_hex:
+            continue
+        seen_hex.add(hx)
+        if hx in _OFFICE_DEFAULT_RAINBOW_HEXES:
+            office_hits += 1
+        try:
+            _l_v, c_v, h_v = hex_to_oklch(f"#{hx}")
+        except Exception:
+            continue
+        peak_c = max(peak_c, float(c_v))
+        if float(c_v) > 0.17:
+            if all(min(abs(h_v - prev_h), 360.0 - abs(h_v - prev_h)) >= 36.0 for prev_h in high_c_hues):
+                high_c_hues.append(float(h_v))
+
+    explicit_fam_cnt = int(deck.get("high_chroma_hue_families", 0) or 0)
+    hue_family_cnt = max(len(high_c_hues), explicit_fam_cnt)
+
+    calc_pen = 0.0
+    if hue_family_cnt >= 3:
+        calc_pen += 34.0 + (hue_family_cnt - 3) * 9.0
+    elif hue_family_cnt == 2 and peak_c > 0.21:
+        calc_pen += 16.0
+    if peak_c > 0.19:
+        calc_pen += min(22.0, (peak_c - 0.19) * 180.0)
+    elif peak_c > 0.168:
+        calc_pen += min(8.0, (peak_c - 0.168) * 120.0)
+    if office_hits >= 3:
+        calc_pen += 16.0
+    return max(explicit_pen, round(calc_pen, 1))
 
 
 def has_persistent_navbar_deck(deck: dict[str, Any]) -> bool:
@@ -161,6 +263,82 @@ def _dirty_flagship_deck_penalty(deck: dict[str, Any], anchor_query: str | None 
                 continue
             pen = max(pen, p_val)
     return pen
+
+
+def compute_flagship_restraint_and_cleanliness(
+    deck: dict[str, Any],
+    *,
+    anchor_query: str | None = None,
+) -> tuple[float, float, float]:
+    """Return deterministic `(cleanliness_score, restraint_score, effective_dirty_penalty)` in `[0..100]`."""
+    ident = f"{deck.get('name', '')} {deck.get('rel', '')}"
+    audited_tacky = 0.0
+    for tok, t_val in _AUDITED_FLAGSHIP_TACKY_PENALTIES:
+        if tok in ident:
+            audited_tacky = max(audited_tacky, t_val)
+    tacky_pen = max(audited_tacky, _compute_live_oklch_tacky_penalty(deck))
+    restraint_score = round(max(0.0, min(100.0, 92.0 - tacky_pen)), 1)
+
+    intrinsic_dirty = _dirty_flagship_deck_penalty(deck, anchor_query=None)
+    eff_dirty = _dirty_flagship_deck_penalty(deck, anchor_query=anchor_query)
+
+    slides = list(deck.get("slides") or [])
+    usable_slides = [s for s in slides if not _is_instruction_or_help_slide(s)]
+    usable_n = len(usable_slides)
+
+    meta_pen = 0.0
+    if "cover_editable" in deck and not bool(deck.get("cover_editable")):
+        meta_pen += 22.0
+    p1_s = next((s for s in usable_slides if int(s.get("p", 0) or 0) == 1), None)
+    if usable_n >= 8 and (p1_s is None or not str(p1_s.get("hdr") or "").strip()):
+        meta_pen += 18.0
+
+    eff_pol = _effective_deck_polarity(deck)
+    if eff_pol == "mixed_light":
+        meta_pen += 22.0
+    elif _is_dark_3d_family(deck.get("color_family")) and float(deck.get("light_text_ratio", 1.0)) < 0.86:
+        meta_pen += 12.0
+
+    interior = [s for s in usable_slides if int(s.get("p", 0) or 0) > 1]
+    if interior:
+        pic_counts = [_count_slide_items(s.get("pics") if "pics" in s else s.get("pic")) for s in interior]
+        avg_pic = sum(pic_counts) / float(len(interior))
+        heavy_photo_walls = sum(1 for pc in pic_counts if pc >= 10)
+        if avg_pic >= 6.5 or max(pic_counts, default=0) >= 18 or heavy_photo_walls >= 3:
+            meta_pen += min(20.0, max(0.0, (avg_pic - 5.0) * 3.5) + heavy_photo_walls * 3.0)
+        wm_cnt = sum(1 for s in interior if bool(s.get("wm")))
+        if wm_cnt > 0:
+            meta_pen += min(14.0, wm_cnt * 3.5)
+        svg_heavy = sum(1 for s in interior if int(s.get("svg_blip", 0) or 0) >= 4)
+        if svg_heavy >= 2:
+            meta_pen += min(10.0, svg_heavy * 2.5)
+        if usable_n >= 8:
+            team_ratio = sum(1 for s in usable_slides if s.get("scene") == "team_org") / float(usable_n)
+            if team_ratio >= 0.42:
+                meta_pen += 20.0
+
+    brand_hits = sum(1 for s in usable_slides if _BRAND_OR_CONTEST_RESIDUE_RE.search(str(s.get("hdr") or "")))
+    explicit_brand = float(deck.get("brand_density", 0.0) or 0.0)
+    if brand_hits > 0 or explicit_brand > 0.0:
+        meta_pen += min(22.0, brand_hits * 5.0 + explicit_brand * 25.0)
+
+    struct_boost = 0.0
+    if any(is_true_toc_meta(s, mode="flagship_3d") for s in interior):
+        struct_boost += 6.0
+    if any(is_true_closing_meta(s, mode="flagship_3d") for s in interior):
+        struct_boost += 6.0
+    if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in interior):
+        struct_boost += 5.0
+    if restraint_score >= 76.0:
+        struct_boost += 5.0
+
+    cleanliness_score = round(
+        max(0.0, min(100.0, 82.0 + struct_boost - meta_pen - intrinsic_dirty * 0.72 - tacky_pen * 0.42)),
+        1,
+    )
+    if not anchor_query and cleanliness_score < 58.0:
+        eff_dirty = max(eff_dirty, round((60.0 - cleanliness_score) * 1.15, 1))
+    return cleanliness_score, restraint_score, eff_dirty
 
 
 def score_card_comparison_fallback(slide: dict[str, Any], *, mode: str = "flagship_3d") -> float:
@@ -461,16 +639,79 @@ def _is_instruction_or_help_slide(slide: dict[str, Any]) -> bool:
 
 
 def _is_clean_closing_slide(slide: dict[str, Any]) -> bool:
-    """Closing slides must never carry native tables, charts, or dense (>10 box) content layouts."""
+    """Closing slides must pass hard closing validation (`0` charts, `0` tables, `1..5` slots, clean closing marker)."""
     if _is_instruction_or_help_slide(slide):
         return False
-    if _count_slide_items(slide.get("tables")) > 0:
-        return False
-    if _count_slide_items(slide.get("charts")) > 0:
-        return False
-    if _count_slide_items(slide.get("n_t")) > 10:
-        return False
-    return True
+    return is_true_closing_meta(slide, mode="flagship_3d")
+
+
+def _pick_anchor_synth_base_slide(
+    anchor: dict[str, Any],
+    used_anchor_p: set[int],
+) -> dict[str, Any]:
+    """Pick a clean same-master base slide to clone background/layout from for `source_role='anchor_synth'`."""
+    all_slides = list(anchor.get("slides") or [])
+    if not all_slides:
+        return {"p": 1, "scene": "general_layout", "hdr": "", "n_t": 0, "charts": [], "tables": []}
+    total_n = len(all_slides)
+
+    def _is_clean_interior(s: dict[str, Any], *, require_unused: bool) -> bool:
+        pno = int(s.get("p", 0) or 0)
+        if pno <= 1:
+            return False
+        if require_unused and pno in used_anchor_p:
+            return False
+        if _is_instruction_or_help_slide(s) or bool(s.get("has_dead_color_block")):
+            return False
+        if _count_slide_items(s.get("charts")) > 0 or _count_slide_items(s.get("tables")) > 0:
+            return False
+        if _is_portrait_or_cert_wall(s) or any(is_resume_or_portrait_slide_meta(s)):
+            return False
+        return True
+
+    def _sort_key(s: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            int(s.get("content_pics", 0) or 0),
+            0 if _count_slide_items(s.get("pics") if "pics" in s else s.get("pic")) <= 3 else 1,
+            0 if str(s.get("scene") or "") not in ("cover", "template_promo") else 1,
+            0 if int(s.get("p", 0) or 0) not in used_anchor_p else 1,
+            _count_slide_items(s.get("n_t")),
+            int(s.get("p", 999) or 999),
+        )
+
+    unused_clean = [s for s in all_slides if _is_clean_interior(s, require_unused=True)]
+    if unused_clean:
+        unused_clean.sort(key=_sort_key)
+        return unused_clean[0]
+
+    if total_n > 6:
+        any_clean_interior = [s for s in all_slides if _is_clean_interior(s, require_unused=False)]
+        if any_clean_interior:
+            any_clean_interior.sort(key=_sort_key)
+            return any_clean_interior[0]
+        any_non_help_interior = [
+            s for s in all_slides
+            if int(s.get("p", 0) or 0) > 1 and not _is_instruction_or_help_slide(s)
+        ]
+        if any_non_help_interior:
+            any_non_help_interior.sort(key=_sort_key)
+            return any_non_help_interior[0]
+
+    clean_p1 = [
+        s for s in all_slides
+        if int(s.get("p", 0) or 0) == 1
+        and not _is_instruction_or_help_slide(s)
+        and _count_slide_items(s.get("charts")) == 0
+        and _count_slide_items(s.get("tables")) == 0
+    ]
+    if clean_p1:
+        return clean_p1[0]
+
+    fallback_interior = [s for s in all_slides if int(s.get("p", 0) or 0) > 1 and not _is_instruction_or_help_slide(s)]
+    if fallback_interior:
+        fallback_interior.sort(key=_sort_key)
+        return fallback_interior[0]
+    return all_slides[0]
 
 
 def _donor_passes_polarity_guard(
@@ -606,9 +847,12 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     if target_scene == "closing":
         if int(slide.get("p", 0) or 0) == 1:
             return 0.0
-        return (base + 30.0) if (sc == "closing" or bool(_CLOSING_THANK_RE.search(hdr_txt))) else 0.0
+        return (base + 30.0) if is_true_closing_meta(slide, mode="flagship_3d") else 0.0
     if target_scene == "toc":
-        return (base + 25.0) if (sc == "toc" or slide_meta_satisfies_scene(slide, "toc", mode="flagship_3d")) else 0.0
+        if not is_true_toc_meta(slide, mode="flagship_3d"):
+            return 0.0
+        front_b = 10.0 if int(slide.get("p", 99) or 99) in (2, 3) else 0.0
+        return base + 25.0 + front_b
     if target_scene == "section_divider":
         if not is_true_section_divider_meta(slide, mode="flagship_3d"):
             return 0.0
@@ -679,7 +923,7 @@ def _slide_warnings(s: dict[str, Any]) -> list[str]:
     if s.get("sc_big", 0) >= 2:
         w.append(f"单字艺术大字x{s['sc_big']}(严格1字填1框并保留gradFill)")
     if s.get("wm"):
-        w.append("含原模板水印词(rewriter自动清洗)")
+        w.append("含原模板预设标识词(rewriter自动替换)")
     return w
 
 
@@ -707,8 +951,19 @@ def search_flagship_decks(
             continue
         if query and query.lower() not in (d.get("rel", "") + " " + d.get("name", "")).lower():
             continue
-        res.append(d)
-    res.sort(key=lambda x: (-x.get("deck_cool_score", 0.0), -x.get("unique_scenes", 0), -x.get("total_charts", 0)))
+        clean_sc, rest_sc, _ = compute_flagship_restraint_and_cleanliness(d, anchor_query=query)
+        d_copy = dict(d)
+        d_copy["cleanliness_score"] = clean_sc
+        d_copy["restraint_score"] = rest_sc
+        res.append(d_copy)
+    res.sort(
+        key=lambda x: (
+            0 if (query or float(x.get("cleanliness_score", 80.0)) >= 50.0) else 1,
+            -(float(x.get("deck_cool_score", 0.0)) + float(x.get("cleanliness_score", 80.0)) * 0.45 + float(x.get("restraint_score", 80.0)) * 0.25),
+            -x.get("unique_scenes", 0),
+            -x.get("total_charts", 0),
+        )
+    )
     return res[:top_k]
 
 
@@ -792,8 +1047,17 @@ def plan_flagship_deck(
     else:
         inferred_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
     resolved_style = inferred_style
-    raw_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
-    req_pairs = [(sc, SCENE_ALIASES.get(sc, sc)) for sc in raw_scenes]
+    raw_input_scenes = list(scenes) if scenes else list(DEFAULT_FLAGSHIP_SCENES)
+    raw_scenes, sequence_repairs = normalize_scene_sequence(raw_input_scenes, mode="flagship_3d")
+
+    def _canonical_flagship_scene(sc_tok: str) -> str:
+        s_clean = str(sc_tok or "").strip()
+        s_low = s_clean.lower()
+        if s_low in ("cover", "toc", "section_divider", "closing"):
+            return s_low
+        return SCENE_ALIASES.get(s_clean, SCENE_ALIASES.get(s_low, s_clean))
+
+    req_pairs = [(sc, _canonical_flagship_scene(sc)) for sc in raw_scenes]
     compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
     usage = load_recent_usage(cache_dir)
 
@@ -833,7 +1097,12 @@ def plan_flagship_deck(
         # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
         low_rel = (d.get("rel", "") + d.get("name", "")).lower()
         if not anchor_query and dom_delta <= 0.0 and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber", "black_gold"):
-            if any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都")):
+            if d.get("color_family") == "warm_heritage":
+                continue
+            if any(
+                b in low_rel
+                for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都", "釉", "匠心", "古韵", "国风", "徽墨", "中医", "汉服", "书院", "戏曲")
+            ):
                 continue
 
         fam_bonus = (5.5 if is_auto_style else 36.0) if d.get("color_family") == inferred_style else 0.0
@@ -873,10 +1142,9 @@ def plan_flagship_deck(
         req_canon_set = {sc_c for _, sc_c in req_pairs}
         scene_ready_delta = 0.0
         if "toc" in req_canon_set:
-            scene_ready_delta += 8.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -10.0
+            scene_ready_delta += 11.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -14.0
         if "section_divider" in req_canon_set:
-            if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d):
-                scene_ready_delta += 14.0
+            scene_ready_delta += 16.0 if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d) else -10.0
         if "comparison_table" in req_canon_set:
             if any(analyze_slide_tables_meta(s.get("tables"), s)[1] for s in usable_slides_d if int(s.get("p", 0) or 0) > 1):
                 scene_ready_delta += 12.0
@@ -888,7 +1156,7 @@ def plan_flagship_deck(
         size_pen = 8.0 if slim_mb > 110.0 else (2.0 if slim_mb > 75.0 else 0.0)
         raw_rec = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
         rec_pen = min(12.5, raw_rec * 0.28)
-        poison_pen = _dirty_flagship_deck_penalty(d, anchor_query=anchor_query)
+        clean_sc, restraint_sc, poison_pen = compute_flagship_restraint_and_cleanliness(d, anchor_query=anchor_query)
 
         used: set[int] = set()
         strong_cov = 0
@@ -910,6 +1178,7 @@ def plan_flagship_deck(
                 used.add(best_s["p"])
                 strong_cov += 1
 
+        aesthetic_delta = (clean_sc - 70.0) * 0.68 + (restraint_sc - 65.0) * 0.36
         rank_score = (
             min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.30
             + min(strong_cov, 6) * 2.4
@@ -919,6 +1188,7 @@ def plan_flagship_deck(
             + closing_delta
             + scene_ready_delta
             + dom_delta
+            + aesthetic_delta
             - team_flood_pen
             - size_pen
             - poison_pen
@@ -928,6 +1198,14 @@ def plan_flagship_deck(
 
     if not candidates:
         raise ValueError(f"No flagship decks matched style={resolved_style!r}, anchor_query={anchor_query!r}")
+    if not anchor_query:
+        clean_gated = [
+            item for item in candidates
+            if compute_flagship_restraint_and_cleanliness(item[2])[0] >= 50.0
+            and _dirty_flagship_deck_penalty(item[2]) < 50.0
+        ]
+        if clean_gated:
+            candidates = clean_gated
     candidates.sort(key=lambda z: (-z[0], -z[1], -z[2].get("total_charts", 0)))
     if anchor_query:
         _, _, anchor = candidates[0]
@@ -990,9 +1268,9 @@ def plan_flagship_deck(
     prev_topology: str | None = None
 
     # Pre-select a SINGLE canonical section_divider slide on the Anchor deck so all N>=2 chapter dividers
-    # clone the exact same layout (100% consistent chapter divider master across the presentation).
+    # clone the exact same layout; when the Anchor lacks a true section_divider, synthesize on a clean same-master base!
     canon_divider_slide: dict[str, Any] | None = None
-    canon_divider_degraded = False
+    canon_synth_divider_base: dict[str, Any] | None = None
     if n_dividers_req >= 1:
         true_divs = [
             s for s in anchor_usable_slides
@@ -1008,39 +1286,6 @@ def plan_flagship_deck(
                 )
             )
             canon_divider_slide = true_divs[0]
-        else:
-            canon_divider_degraded = True
-            closing_p_set = {
-                int(s["p"])
-                for s in anchor_usable_slides
-                if int(s.get("p", 0) or 0) > 1 and _slide_matches_scene(s, "closing") > 0
-            }
-            min_cands = [
-                s for s in anchor_usable_slides
-                if int(s.get("p", 0) or 0) > 1
-                and _count_slide_items(s.get("charts")) == 0
-                and _count_slide_items(s.get("tables")) == 0
-                and int(s.get("content_pics", 0) or 0) <= 1
-                and _count_slide_items(s.get("pic")) <= 3
-                and not bool(s.get("has_dead_color_block"))
-                and not _is_portrait_or_cert_wall(s)
-                and not any( is_resume_or_portrait_slide_meta(s) )
-                and s.get("scene") not in ("toc", "cover", "template_promo")
-            ]
-            non_clos_min = [s for s in min_cands if int(s["p"]) not in closing_p_set and _count_slide_items(s.get("n_t")) <= 10]
-            use_pool = non_clos_min or min_cands
-            if use_pool:
-                use_pool.sort(
-                    key=lambda s: (
-                        _count_slide_items(s.get("n_t")),
-                        float(s.get("u_sum", 999.0) or 999.0),
-                        -float(s.get("max_pt", 0.0) or 0.0),
-                        int(s.get("p", 999)),
-                    )
-                )
-                canon_divider_slide = use_pool[0]
-        if canon_divider_slide is not None:
-            # Reserve canonical divider from regular content selection unless it is the deck's sole closing slide
             only_closing = (
                 "closing" in {sc_c for _, sc_c in req_pairs}
                 and _slide_matches_scene(canon_divider_slide, "closing") > 0
@@ -1048,6 +1293,8 @@ def plan_flagship_deck(
             )
             if not only_closing:
                 used_anchor_p.add(int(canon_divider_slide["p"]))
+        else:
+            canon_synth_divider_base = _pick_anchor_synth_base_slide(anchor, used_anchor_p)
 
     def _rhythm_delta(cand_slide: dict[str, Any]) -> float:
         if prev_topology != "dense_card_grid":
@@ -1059,35 +1306,66 @@ def plan_flagship_deck(
             return 7.0
         return 0.0
 
+    toc_chapters_target = n_dividers_req if n_dividers_req >= 2 else 4
+    divider_seen_cnt = 0
+
     for idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
-        if sc == "section_divider" and canon_divider_slide is not None:
-            div_role = "anchor_adapt" if canon_divider_degraded else "anchor"
-            div_aff = _slide_matches_scene(canon_divider_slide, "section_divider") or float(canon_divider_slide.get("cool_score", 68.0))
-            chosen_topo = _infer_slide_topology(canon_divider_slide)
-            prev_topology = chosen_topo
-            div_warns = _slide_warnings(canon_divider_slide)
-            if n_dividers_req >= 2:
-                div_warns = list(div_warns) + [f"章节过渡页同版克隆复用 (P{canon_divider_slide['p']})"]
+        if sc == "section_divider":
+            divider_seen_cnt += 1
+            if canon_divider_slide is not None:
+                div_aff = _slide_matches_scene(canon_divider_slide, "section_divider") or float(canon_divider_slide.get("cool_score", 68.0))
+                chosen_topo = _infer_slide_topology(canon_divider_slide)
+                prev_topology = chosen_topo
+                div_warns = _slide_warnings(canon_divider_slide)
+                if n_dividers_req >= 2:
+                    div_warns = list(div_warns) + [f"章节过渡页同版克隆复用 (P{canon_divider_slide['p']})"]
+                plan_slides.append({
+                    "out_slide": idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                    "topology": chosen_topo,
+                    "source_role": "anchor",
+                    "divider_ordinal": divider_seen_cnt,
+                    "deck_name": anchor["name"],
+                    "rel": anchor["rel"],
+                    "color_family": anchor["color_family"],
+                    "orig_p": int(canon_divider_slide["p"]),
+                    "orig_scene": canon_divider_slide["scene"],
+                    "affinity": round(div_aff, 1),
+                    "hdr": canon_divider_slide.get("hdr", ""),
+                    "n_t": canon_divider_slide.get("n_t", 0),
+                    "charts": len(canon_divider_slide.get("charts", [])),
+                    "tables": len(canon_divider_slide.get("tables", [])),
+                    "capsule_path": None,
+                    "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
+                    "degraded_minimal_divider": False,
+                    "warnings": div_warns,
+                })
+                continue
+            synth_div_base = canon_synth_divider_base or _pick_anchor_synth_base_slide(anchor, used_anchor_p)
+            prev_topology = "compact_focus"
             plan_slides.append({
                 "out_slide": idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
-                "topology": chosen_topo,
-                "source_role": div_role,
+                "topology": "compact_focus",
+                "source_role": "anchor_synth",
+                "synth_scene": "section_divider",
+                "divider_ordinal": divider_seen_cnt,
                 "deck_name": anchor["name"],
                 "rel": anchor["rel"],
                 "color_family": anchor["color_family"],
-                "orig_p": int(canon_divider_slide["p"]),
-                "orig_scene": canon_divider_slide["scene"],
-                "affinity": round(div_aff, 1),
-                "hdr": canon_divider_slide.get("hdr", ""),
-                "n_t": canon_divider_slide.get("n_t", 0),
-                "charts": len(canon_divider_slide.get("charts", [])),
-                "tables": len(canon_divider_slide.get("tables", [])),
+                "orig_p": int(synth_div_base["p"]),
+                "orig_scene": "section_divider",
+                "affinity": 88.0,
+                "hdr": f"PART {divider_seen_cnt:02d}",
+                "n_t": 3,
+                "charts": 0,
+                "tables": 0,
                 "capsule_path": None,
                 "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
-                "degraded_minimal_divider": canon_divider_degraded,
-                "warnings": div_warns,
+                "degraded_minimal_divider": False,
+                "warnings": [f"主母版无独立过渡页，已基于同母版P{synth_div_base['p']}原生合成 PART {divider_seen_cnt:02d}"],
             })
             continue
 
@@ -1113,10 +1391,11 @@ def plan_flagship_deck(
 
         # Anchor-first cohesion: keep anchor slide whenever anchor already satisfies the scene (best_a >= 60.0)
         # and does not lack a required native chart/table/map widget.
+        # Skeleton scenes (`toc`, `section_divider`, `closing`) NEVER borrow foreign donors; they synthesize on the same master!
         need_donor = (
             mode == "hybrid"
             and deck_max_donors > 0
-            and sc != "cover"
+            and sc not in ("cover", "toc", "section_divider", "closing")
             and (
                 best_s is None
                 or best_a < 60.0
@@ -1241,65 +1520,57 @@ def plan_flagship_deck(
                 "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                 "warnings": _slide_warnings(best_s),
             })
+        elif sc in ("toc", "closing"):
+            synth_base = _pick_anchor_synth_base_slide(anchor, used_anchor_p)
+            prev_topology = "compact_focus"
+            if sc == "toc":
+                plan_slides.append({
+                    "out_slide": idx,
+                    "target_scene": "toc",
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["toc"]),
+                    "topology": "compact_focus",
+                    "source_role": "anchor_synth",
+                    "synth_scene": "toc",
+                    "toc_chapters": toc_chapters_target,
+                    "deck_name": anchor["name"],
+                    "rel": anchor["rel"],
+                    "color_family": anchor["color_family"],
+                    "orig_p": int(synth_base["p"]),
+                    "orig_scene": "toc",
+                    "affinity": 88.0,
+                    "hdr": "汇报目录 CONTENTS",
+                    "n_t": 2 + toc_chapters_target * 2,
+                    "charts": 0,
+                    "tables": 0,
+                    "capsule_path": None,
+                    "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
+                    "warnings": [f"主母版无合规目录页，已基于同母版P{synth_base['p']}原生合成{toc_chapters_target}章目录页"],
+                })
+            else:
+                plan_slides.append({
+                    "out_slide": idx,
+                    "target_scene": "closing",
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["closing"]),
+                    "topology": "compact_focus",
+                    "source_role": "anchor_synth",
+                    "synth_scene": "closing",
+                    "deck_name": anchor["name"],
+                    "rel": anchor["rel"],
+                    "color_family": anchor["color_family"],
+                    "orig_p": int(synth_base["p"]),
+                    "orig_scene": "closing",
+                    "affinity": 88.0,
+                    "hdr": "感谢聆听 敬请指正",
+                    "n_t": 2,
+                    "charts": 0,
+                    "tables": 0,
+                    "capsule_path": None,
+                    "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
+                    "warnings": [f"主母版无合规致谢页，已基于同母版P{synth_base['p']}原生合成封底页"],
+                })
         else:
             is_card_comp_fb = False
-            if sc == "closing":
-                # Strictly forbid reusing p=1 cover as closing whenever any clean p!=1 slide exists!
-                total_anc = len(anchor.get("slides", []))
-                rem = [
-                    s
-                    for s in anchor.get("slides", [])
-                    if s["p"] not in used_anchor_p
-                    and int(s.get("p", 0)) != 1
-                    and not _is_instruction_or_help_slide(s)
-                    and _count_slide_items(s.get("tables")) == 0
-                    and _count_slide_items(s.get("charts")) == 0
-                    and not _is_portrait_or_cert_wall(s)
-                    and (
-                        s.get("scene") in ("closing", "section_divider")
-                        or int(s.get("p", 0)) == total_anc
-                        or bool(_CLOSING_THANK_RE.search(str(s.get("hdr") or "")))
-                    )
-                ]
-                if not rem:
-                    rem = [
-                        s
-                        for s in anchor.get("slides", [])
-                        if s["p"] not in used_anchor_p
-                        and int(s.get("p", 0)) != 1
-                        and not _is_instruction_or_help_slide(s)
-                        and _count_slide_items(s.get("tables")) == 0
-                        and _count_slide_items(s.get("charts")) == 0
-                        and not _is_portrait_or_cert_wall(s)
-                    ]
-                if not rem:
-                    rem = [
-                        s
-                        for s in anchor.get("slides", [])
-                        if s["p"] not in used_anchor_p
-                        and int(s.get("p", 0)) != 1
-                        and not _is_instruction_or_help_slide(s)
-                        and _count_slide_items(s.get("tables")) == 0
-                        and _count_slide_items(s.get("charts")) == 0
-                    ]
-                if not rem and total_anc <= 6:
-                    # Emergency last resort ONLY for tiny synthetic <=6-slide test stubs where every p!=1 slide has tables/help
-                    rem = [
-                        s
-                        for s in anchor.get("slides", [])
-                        if int(s.get("p", 0)) == 1
-                        and not _is_instruction_or_help_slide(s)
-                        and _count_slide_items(s.get("tables")) == 0
-                        and _count_slide_items(s.get("charts")) == 0
-                    ]
-                rem.sort(
-                    key=lambda z: (
-                        0 if z.get("scene") == "closing" else (1 if int(z.get("p", 0)) == total_anc else 2),
-                        _count_slide_items(z.get("n_t")),
-                        -float(z.get("cool_score", 0.0)),
-                    )
-                )
-            elif sc == "comparison_table":
+            if sc == "comparison_table":
                 card_scored = [
                     (score_card_comparison_fallback(s, mode="flagship_3d"), s)
                     for s in anchor.get("slides", [])
@@ -1416,12 +1687,17 @@ def plan_flagship_deck(
         record_plan_usage(anchor["name"], donor_used_pairs, cache_dir=cache_dir)
 
     anchor_entry = deck_slim_lookup.get(anchor["rel"]) or {}
+    anc_clean_sc, anc_restraint_sc, _ = compute_flagship_restraint_and_cleanliness(anchor, anchor_query=anchor_query)
+    synth_slide_nums = [int(ps["out_slide"]) for ps in plan_slides if ps.get("source_role") == "anchor_synth"]
     return {
         "mode": "flagship_3d",
         "topic": topic,
         "resolved_style": resolved_style,
         "style_zh": STYLE_LABELS_ZH.get(resolved_style, resolved_style),
         "font_profile": STYLE_FONT_PROFILES.get(resolved_style, STYLE_FONT_PROFILES["neon_blue"]),
+        "cleanliness_score": anc_clean_sc,
+        "restraint_score": anc_restraint_sc,
+        "sequence_repairs": sequence_repairs,
         "anchor_deck": {
             "name": anchor["name"],
             "rel": anchor["rel"],
@@ -1433,6 +1709,10 @@ def plan_flagship_deck(
             "total_tables": anchor.get("total_tables", 0),
             "deck_cool_score": anchor["deck_cool_score"],
             "cover_editable": anchor["cover_editable"],
+            "cleanliness_score": anc_clean_sc,
+            "restraint_score": anc_restraint_sc,
+            "sequence_repairs": sequence_repairs,
+            "synthesized_slides": synth_slide_nums,
             "single_master_locked": deck_max_donors == 0,
             "navbar_locked": has_navbar_lock,
             "has_true_section_divider": any(is_true_section_divider_meta(s, mode="flagship_3d") for s in anchor_usable_slides),
@@ -1447,15 +1727,22 @@ def recommend_flagship_catalog(
     style: str = "auto",
     top_k: int = 10,
     prefer_dark: bool = True,
+    bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Return stratified, cross-style, non-repeating candidate anchor decks across all 170 templates."""
-    bank = load_cool_bank(cache_dir)
+    bank = bank or load_cool_bank(cache_dir)
     usage = load_recent_usage(cache_dir)
     is_auto = not style or style == "auto"
     primary_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
 
-    buckets: dict[str, list[tuple[float, bool, dict[str, Any]]]] = {}
+    has_clean_pool = any(
+        compute_flagship_restraint_and_cleanliness(d)[0] >= 50.0 and _dirty_flagship_deck_penalty(d) < 50.0
+        for d in bank.get("decks", [])
+        if is_auto or str(d.get("color_family") or "neon_blue") == primary_style
+    )
+
+    buckets: dict[str, list[tuple[float, bool, dict[str, Any], float, float]]] = {}
     for d in bank.get("decks", []):
         eff_pol = _effective_deck_polarity(d)
         if eff_pol == "mixed_light":
@@ -1469,7 +1756,9 @@ def recommend_flagship_catalog(
         low_rel = (d.get("rel", "") + d.get("name", "")).lower()
         if dom <= 0.0 and any(b in low_rel for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都")):
             continue
-        poison_pen = _dirty_flagship_deck_penalty(d)
+        clean_sc, restraint_sc, poison_pen = compute_flagship_restraint_and_cleanliness(d)
+        if has_clean_pool and (clean_sc < 50.0 or _dirty_flagship_deck_penalty(d) >= 50.0):
+            continue
         usable_cat_n = sum(1 for s in d.get("slides", []) if not _is_instruction_or_help_slide(s))
         if usable_cat_n < 10:
             poison_pen += 28.0
@@ -1477,9 +1766,13 @@ def recommend_flagship_catalog(
         rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
         fam_b = 4.5 if fam == primary_style else 0.0
         jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 140) / 10.0
-        sc = round(min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + cov_b + dom + jitter - poison_pen - rec_pen, 1)
+        aesth_b = (clean_sc - 70.0) * 0.60 + (restraint_sc - 65.0) * 0.30
+        sc = round(
+            min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + cov_b + dom + aesth_b + jitter - poison_pen - rec_pen,
+            1,
+        )
         b_key = f"{fam}:{eff_pol}"
-        buckets.setdefault(b_key, []).append((sc, rec_pen > 0, d))
+        buckets.setdefault(b_key, []).append((sc, rec_pen > 0, d, clean_sc, restraint_sc))
 
     for b_list in buckets.values():
         b_list.sort(key=lambda x: -x[0])
@@ -1498,7 +1791,7 @@ def recommend_flagship_catalog(
         for bk in bucket_keys:
             b_list = buckets[bk]
             while round_idx < len(b_list):
-                sc, was_recent, d = b_list[round_idx]
+                sc, was_recent, d, clean_sc, restraint_sc = b_list[round_idx]
                 st = normalize_deck_stem(d.get("name", ""))
                 if st in seen_stems:
                     b_list.pop(round_idx)
@@ -1511,6 +1804,8 @@ def recommend_flagship_catalog(
                     "polarity": _effective_deck_polarity(d),
                     "style_zh": STYLE_LABELS_ZH.get(d["color_family"], d["color_family"]),
                     "score": sc,
+                    "cleanliness_score": clean_sc,
+                    "restraint_score": restraint_sc,
                     "recently_used": was_recent,
                     "slides_total": d.get("n_slides", 0),
                     "charts": d.get("total_charts", 0),
@@ -1554,8 +1849,8 @@ def materialize_flagship_plan(
     seq: list[dict[str, Any]] = []
     for item in plan["slides"]:
         role = item.get("source_role", "anchor")
-        if role in ("anchor", "anchor_adapt"):
-            seq.append({
+        if role in ("anchor", "anchor_adapt", "anchor_synth"):
+            seq_entry: dict[str, Any] = {
                 "src": str(anchor_local),
                 "slide": int(item["orig_p"]),
                 "orig_p": int(item["orig_p"]),
@@ -1565,7 +1860,14 @@ def materialize_flagship_plan(
                 "degraded_minimal_divider": bool(item.get("degraded_minimal_divider")),
                 "card_comparison_fallback": bool(item.get("card_comparison_fallback")),
                 "note": f"S{item['out_slide']:02d} {item['target_scene']}",
-            })
+            }
+            if item.get("toc_chapters") is not None:
+                seq_entry["toc_chapters"] = int(item["toc_chapters"])
+            if item.get("divider_ordinal") is not None:
+                seq_entry["divider_ordinal"] = int(item["divider_ordinal"])
+            if plan.get("font_profile"):
+                seq_entry["font_profile"] = dict(plan["font_profile"])
+            seq.append(seq_entry)
         elif item.get("capsule_path"):
             cap_local = vault.fetch_file(item["capsule_path"], timeout=120)
             seq.append({

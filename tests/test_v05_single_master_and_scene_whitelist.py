@@ -116,7 +116,7 @@ def test_20_case_single_master_lock_clean_anchors_and_no_cover_closing_reuse() -
         assert len(deck_names) == 1, f"Expected single master deck for {topic}, got {deck_names}"
         assert plan["anchor_deck"]["single_master_locked"] is True
         assert plan["anchor_deck"]["name"] not in dirty_flagship
-        assert all(s["source_role"] in ("anchor", "anchor_adapt") for s in plan["slides"])
+        assert all(s["source_role"] in ("anchor", "anchor_adapt", "anchor_synth") for s in plan["slides"])
         clos = next(s for s in plan["slides"] if s["target_scene"] == "closing")
         assert int(clos["orig_p"]) != 1, f"Cover p1 must never be reused as closing on {plan['anchor_deck']['name']}"
         divs = [s for s in plan["slides"] if s["target_scene"] == "section_divider"]
@@ -154,7 +154,7 @@ def test_20_case_single_master_lock_clean_anchors_and_no_cover_closing_reuse() -
         s_decks = {s["deck_name"] for s in s_plan["slides"]}
         assert len(s_decks) == 1, f"Expected single scientific master for {topic}, got {s_decks}"
         assert s_plan["anchor_deck"]["single_master_locked"] is True
-        assert all(s["source_role"] in ("anchor", "anchor_adapt") for s in s_plan["slides"])
+        assert all(s["source_role"] in ("anchor", "anchor_adapt", "anchor_synth") for s in s_plan["slides"])
         clos_s = next(s for s in s_plan["slides"] if s["target_scene"] == "closing")
         assert int(clos_s["orig_p"]) != 1
         divs_s = [s for s in s_plan["slides"] if s["target_scene"] == "section_divider"]

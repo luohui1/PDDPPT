@@ -67,16 +67,25 @@ def is_ordinal_enumeration_sequence(tokens: list[str]) -> bool:
     if all_ints and len(int_vals) == len(cleaned):
         if (
             all(1 <= v <= 30 for v in int_vals)
-            and all(int_vals[i] == int_vals[0] + i for i in range(len(int_vals)))
+            and (
+                all(int_vals[i] == int_vals[0] + i for i in range(len(int_vals)))
+                or (int_vals[0] in (1, 2) and all(int_vals[i] == int_vals[0] + 2 * i for i in range(len(int_vals))))
+            )
             and (len(int_vals) >= 3 or int_vals[0] <= 10)
         ):
             return True
 
-    # 2. Chinese numerals, stems, circled digits, Roman numerals
+    # 2. Chinese numerals, stems, circled digits, Roman numerals (including 2-column alternating parity 1,3 / 2,4)
+    _UPPER_FIN_NUMS = ("壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾")
     for fam in _ORDINAL_NUMERAL_FAMILIES:
         if all(t in fam for t in cleaned):
             idxs = [fam.index(t) for t in cleaned]
-            if all(idxs[i] == idxs[0] + i for i in range(len(idxs))) and (len(idxs) >= 3 or idxs[0] <= 8):
+            is_step1 = all(idxs[i] == idxs[0] + i for i in range(len(idxs))) and (len(idxs) >= 3 or idxs[0] <= 8)
+            is_step2 = idxs[0] in (0, 1) and all(idxs[i] == idxs[0] + 2 * i for i in range(len(idxs)))
+            is_strict_inc_fin = (fam == _UPPER_FIN_NUMS or ord(fam[0][0]) >= 0x2460) and all(
+                idxs[i] > idxs[i - 1] for i in range(1, len(idxs))
+            )
+            if is_step1 or is_step2 or is_strict_inc_fin:
                 return True
 
     # 3. Latin enumerations (A..H); 2-item pairs must start at A so English words like HI/NO never false-match

@@ -28,6 +28,7 @@ from ..palettes import (
     wcag_contrast,
 )
 from ..visuals.visual_constraints import compute_dhash_64, hamming_distance_64
+from .visual_qa import _find_rendered_slide_png, _verify_rendered_text_contrast
 
 _MDOTS = (chr(0x00B7), chr(0x30FB))
 _ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
@@ -63,7 +64,20 @@ _ARROW_OR_LINE_PRESETS = frozenset({
     "notchedRightArrow",
     "chevron",
 })
-_CN_NUM_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_NUM_MAP = {
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+    "十一": 11,
+    "十二": 12,
+}
 _PRST_COLOR_HEX: dict[str, str] = {
     "white": "FFFFFF",
     "black": "000000",
@@ -601,6 +615,43 @@ def _resolve_text_run_style(
     return (pt, fg, aux_hex)
 
 
+def _compute_aligned_glyph_box(
+    sp_el: ET._Element,
+    bx: tuple[float, float, float, float],
+    txt_all: str,
+    est_pt: float,
+) -> tuple[float, float, float, float]:
+    """Compute aligned glyph bounding box `(gx0, gy0, span_w, gh)` within `bx`."""
+    bx0, by0, bw, bh = bx
+    ph = sp_el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}nvPr/{{{P_NS}}}ph")
+    ph_type = (ph.get("type") or "") if ph is not None else ""
+    ppr0 = sp_el.find(f".//{{{A_NS}}}p/{{{A_NS}}}pPr")
+    algn = (ppr0.get("algn") if ppr0 is not None else None) or ("ctr" if ph_type == "ctrTitle" else "l")
+
+    lines = [ln.strip() for ln in txt_all.splitlines() if ln.strip()] or [txt_all.strip()]
+    max_u = max(sum(1.0 if ord(c) > 0x2E80 else 0.56 for c in ln_s) for ln_s in lines)
+    span_w = min(bw, max(14.0, max_u * max(10.0, est_pt) * 1.02))
+    if algn in ("ctr", "dist"):
+        gx0 = bx0 + (bw - span_w) * 0.5
+    elif algn == "r":
+        gx0 = bx0 + max(0.0, bw - span_w - 2.0)
+    else:
+        gx0 = bx0 + min(6.0, bw * 0.08)
+    gx0 = max(bx0, min(bx0 + max(1.0, bw - 4.0), gx0))
+    span_w = max(4.0, min(bx0 + bw - gx0, span_w))
+
+    est_h = min(bh, max(12.0, len(lines) * max(10.0, est_pt) * 1.32))
+    bp = sp_el.find(f"{{{P_NS}}}txBody/{{{A_NS}}}bodyPr")
+    anchor = (bp.get("anchor") if bp is not None else None) or "t"
+    if anchor == "ctr":
+        gy0 = by0 + (bh - est_h) * 0.5
+    elif anchor == "b":
+        gy0 = by0 + max(0.0, bh - est_h)
+    else:
+        gy0 = by0
+    return (round(gx0, 1), round(gy0, 1), round(span_w, 1), round(max(4.0, est_h), 1))
+
+
 def _sample_glyph_local_bgs(
     idx_l: int,
     sp_el: ET._Element,
@@ -615,24 +666,8 @@ def _sample_glyph_local_bgs(
     thumb_cache: dict[str, np.ndarray | None] | None = None,
 ) -> list[str]:
     """Sample 5 local background colors along the actual aligned glyph span of ``sp_el``."""
-    bx0, by0, bw, bh = bx
-    ph = sp_el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}nvPr/{{{P_NS}}}ph")
-    ph_type = (ph.get("type") or "") if ph is not None else ""
-    ppr0 = sp_el.find(f".//{{{A_NS}}}p/{{{A_NS}}}pPr")
-    algn = (ppr0.get("algn") if ppr0 is not None else None) or ("ctr" if ph_type == "ctrTitle" else "l")
-
-    first_line = next((ln.strip() for ln in txt_all.splitlines() if ln.strip()), txt_all.strip())
-    u_est = sum(1.0 if ord(c) > 0x2E80 else 0.56 for c in first_line)
-    span_w = min(bw, max(14.0, u_est * max(10.0, est_pt) * 1.02))
-    if algn in ("ctr", "dist"):
-        gx0 = bx0 + (bw - span_w) * 0.5
-    elif algn == "r":
-        gx0 = bx0 + max(0.0, bw - span_w - 2.0)
-    else:
-        gx0 = bx0 + min(6.0, bw * 0.08)
-    gx0 = max(bx0, min(bx0 + max(1.0, bw - 4.0), gx0))
-    span_w = max(4.0, min(bx0 + bw - gx0, span_w))
-    gy = by0 + bh * 0.5
+    gx0, _gy0, span_w, _gh = _compute_aligned_glyph_box(sp_el, bx, txt_all, est_pt)
+    gy = bx[1] + bx[3] * 0.5
 
     def _fast_sample_mp(mp_key: str, nx: float, ny: float) -> tuple[str, float] | None:
         if thumb_cache is not None:
@@ -711,14 +746,61 @@ def _sample_glyph_local_bgs(
     return sampled_bgs
 
 
+def _is_slide_number_shape(el: ET._Element, bx: tuple[float, float, float, float], sw_pt: float, sh_pt: float) -> bool:
+    ph = el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}nvPr/{{{P_NS}}}ph")
+    if ph is not None and (ph.get("type") or "").lower() == "sldnum":
+        return True
+    for fld in el.findall(f".//{{{A_NS}}}fld"):
+        if "slidenum" in (fld.get("type") or "").lower():
+            return True
+    sz_vals = [
+        int(r.get("sz", "0")) / 100.0
+        for r in el.findall(f".//{{{A_NS}}}rPr")
+        if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
+    ]
+    max_pt = max(sz_vals, default=14.0)
+    if max_pt <= 13.0 and (bx[1] >= sh_pt - 54.0 or (bx[0] >= sw_pt - 92.0 and bx[1] <= 46.0)):
+        return True
+    return False
+
+
+def _parse_chapter_token(tok: str | None) -> int:
+    if not tok:
+        return 0
+    t = tok.strip()
+    if t.isdigit():
+        return int(t)
+    return _CN_NUM_MAP.get(t, 0)
+
+
+_STANDALONE_ORD_RE = re.compile(
+    r"^(?:0?([1-9]|1[0-9])|(?:PART|CH|CHAPTER|SEC|SECTION|NO\.?)\s*0?([1-9]|1[0-9])"
+    r"|第\s*(0?[1-9]|1[0-9]|十[一二]?|[一二三四五六七八九])\s*(?:章|部分|篇|节)"
+    r"|(十[一二]?|[一二三四五六七八九]))$",
+    re.IGNORECASE,
+)
+_PREFIX_ORD_TITLE_RE = re.compile(
+    r"^(?:(?:PART|CH|CHAPTER|SEC|SECTION|NO\.?)\s*0?([1-9]|1[0-9])(?:[\s.|｜:：、-]+|$)"
+    r"|0?([1-9]|1[0-9])(?:\s+|、|\.\s*(?!\d)|[|｜:：-])"
+    r"|第\s*(0?[1-9]|1[0-9]|十[一二]?|[一二三四五六七八九])\s*[章部分篇节][\s.|｜:：、-]*"
+    r"|(十[一二]?|[一二三四五六七八九])[、.\s])\s*(.*)$",
+    re.IGNORECASE,
+)
+_PURE_ORDINAL_LABEL_RE = re.compile(
+    r"^(?:PART|CHAPTER|CH|SECTION|SEC|NO\.?|目录|CONTENTS?|CATALOG|INDEX)?\s*(?:0?[1-9]|1[0-9]|[一二三四五六七八九十]{1,2})?$",
+    re.IGNORECASE,
+)
+
+
 def _extract_divider_chapter_num(
     text_shapes: list[tuple[int, ET._Element, tuple[float, float, float, float], str]],
     sh_pt: float,
+    sw_pt: float = 960.0,
 ) -> int | None:
     """Extract chapter integer `1..19` from a `section_divider` slide's standalone badge or header title."""
     best_standalone: tuple[float, int] | None = None
     for _, el, bx, raw_t in text_shapes:
-        if bx[1] >= sh_pt - 42.0:
+        if bx[1] >= sh_pt - 42.0 or _is_slide_number_shape(el, bx, sw_pt, sh_pt):
             continue
         st = re.sub(r"\s+", " ", raw_t).strip()
         sz_vals = [
@@ -727,30 +809,191 @@ def _extract_divider_chapter_num(
             if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
         ]
         max_pt = max(sz_vals, default=20.0)
-        m_num = re.fullmatch(
-            r"(?:0?([1-9]|1[0-9])|(?:PART|CH|CHAPTER|SEC|SECTION|NO\.?)\s*0?([1-9]|1[0-9])|第\s*([一二三四五六七八九])\s*(?:章|部分|篇|节)|([一二三四五六七八九]))",
-            st,
-            re.IGNORECASE,
-        )
+        m_num = _STANDALONE_ORD_RE.fullmatch(st)
         if m_num:
-            val = (
-                int(m_num.group(1) or m_num.group(2))
-                if (m_num.group(1) or m_num.group(2))
-                else _CN_NUM_MAP.get(m_num.group(3) or m_num.group(4) or "", 0)
-            )
+            val = _parse_chapter_token(m_num.group(1) or m_num.group(2) or m_num.group(3) or m_num.group(4))
             if val > 0 and (best_standalone is None or max_pt >= best_standalone[0]):
                 best_standalone = (max_pt, val)
     if best_standalone is not None:
         return best_standalone[1]
 
-    for _, _el, bx, raw_t in sorted(text_shapes, key=lambda x: (x[2][1], x[2][0])):
-        if bx[1] >= sh_pt - 42.0:
+    for _, el, bx, raw_t in sorted(text_shapes, key=lambda x: (x[2][1], x[2][0])):
+        if bx[1] >= sh_pt - 42.0 or _is_slide_number_shape(el, bx, sw_pt, sh_pt):
             continue
-        st = raw_t.strip()
-        m_pref = re.match(r"^(?:0?([1-9])(?:\s+|、|\.\s*(?!\d)|[|｜:：-])|([一二三四五六七八九])、)\s*\S+", st)
-        if m_pref:
-            return int(m_pref.group(1)) if m_pref.group(1) else _CN_NUM_MAP.get(m_pref.group(2) or "", None)
+        st = re.sub(r"\s+", " ", raw_t).strip()
+        m_pref = _PREFIX_ORD_TITLE_RE.match(st)
+        if m_pref and (m_pref.group(5) or "").strip():
+            val = _parse_chapter_token(m_pref.group(1) or m_pref.group(2) or m_pref.group(3) or m_pref.group(4))
+            if val > 0:
+                return val
     return None
+
+
+def _clean_chapter_title_text(raw: str) -> str:
+    st = re.sub(r"\s+", " ", str(raw or "")).strip()
+    m_pref = _PREFIX_ORD_TITLE_RE.match(st)
+    if m_pref and (m_pref.group(5) or "").strip():
+        st = (m_pref.group(5) or "").strip()
+    st = re.sub(r"^[\s.|｜:：、/_-]+|[\s.|｜:：、/_-]+$", "", st)
+    return st
+
+
+def _extract_divider_title_candidates(
+    text_shapes: list[tuple[int, ET._Element, tuple[float, float, float, float], str]],
+    sh_pt: float,
+    sw_pt: float = 960.0,
+) -> list[tuple[float, float, str]]:
+    """Return `(max_pt, box_w, clean_title)` candidates for a `section_divider` slide."""
+    cands: list[tuple[float, float, str]] = []
+    for _, el, bx, raw_t in text_shapes:
+        if bx[1] >= sh_pt - 45.0 or _is_slide_number_shape(el, bx, sw_pt, sh_pt):
+            continue
+        st = re.sub(r"\s+", " ", raw_t).strip()
+        if not st or _STANDALONE_ORD_RE.fullmatch(st) or _PURE_ORDINAL_LABEL_RE.fullmatch(st):
+            continue
+        if _TOC_BANNER_RE.match(re.sub(r"\s+", "", st)):
+            continue
+        cleaned = _clean_chapter_title_text(st)
+        if len(re.sub(r"\s+", "", cleaned)) < 2 or _PURE_ORDINAL_LABEL_RE.fullmatch(cleaned):
+            continue
+        sz_vals = [
+            int(r.get("sz", "0")) / 100.0
+            for r in el.findall(f".//{{{A_NS}}}rPr")
+            if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
+        ]
+        max_pt = max(sz_vals, default=18.0)
+        cands.append((max_pt, float(bx[2]), cleaned))
+    return cands
+
+
+def _extract_toc_structured_entries(
+    text_shapes: list[tuple[int, ET._Element, tuple[float, float, float, float], str]],
+    sh_pt: float,
+    sw_pt: float = 960.0,
+) -> list[dict[str, Any]]:
+    """Extract structured TOC items `{'cx', 'cy', 'num', 'tier', 'title'}` from a `toc` slide."""
+    standalone_badges: list[dict[str, Any]] = []
+    inline_entries: list[dict[str, Any]] = []
+    title_pool: list[tuple[int, tuple[float, float, float, float], float, str]] = []
+
+    for idx_t, (_z, el, bx, raw_t) in enumerate(text_shapes):
+        if bx[1] >= sh_pt - 48.0 or _is_slide_number_shape(el, bx, sw_pt, sh_pt):
+            continue
+        st = re.sub(r"\s+", " ", raw_t).strip()
+        compact = re.sub(r"\s+", "", st)
+        if not compact or _TOC_BANNER_RE.match(compact) or compact in ("目", "录", "PART", "CHAPTER", "SECTION"):
+            continue
+        sz_vals = [
+            int(r.get("sz", "0")) / 100.0
+            for r in el.findall(f".//{{{A_NS}}}rPr")
+            if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
+        ]
+        max_pt = max(sz_vals, default=16.0)
+        cx = bx[0] + bx[2] * 0.5
+        cy = bx[1] + bx[3] * 0.5
+
+        m_stand = _STANDALONE_ORD_RE.fullmatch(st)
+        if m_stand:
+            raw_tok = m_stand.group(1) or m_stand.group(2) or m_stand.group(3) or m_stand.group(4)
+            num_v = _parse_chapter_token(raw_tok)
+            if 1 <= num_v <= 15:
+                standalone_badges.append({
+                    "cx": cx,
+                    "cy": cy,
+                    "bx": bx,
+                    "num": num_v,
+                    "tier": "standalone",
+                    "title": "",
+                })
+            continue
+
+        m_pref = _PREFIX_ORD_TITLE_RE.match(st)
+        if m_pref and (m_pref.group(5) or "").strip():
+            is_cn_tier = bool(m_pref.group(3) and not (m_pref.group(3) or "").isdigit()) or bool(m_pref.group(4))
+            raw_tok = m_pref.group(1) or m_pref.group(2) or m_pref.group(3) or m_pref.group(4)
+            num_v = _parse_chapter_token(raw_tok)
+            tail = _clean_chapter_title_text(m_pref.group(5) or "")
+            if 1 <= num_v <= 15 and len(re.sub(r"\s+", "", tail)) >= 2:
+                inline_entries.append({
+                    "cx": cx,
+                    "cy": cy,
+                    "bx": bx,
+                    "num": num_v,
+                    "tier": "cn_inline" if is_cn_tier else "ar_inline",
+                    "max_pt": max_pt,
+                    "title": tail,
+                })
+            continue
+
+        if len(compact) >= 2 and not compact.isdigit():
+            title_pool.append((idx_t, bx, max_pt, st))
+
+    # Pair standalone ordinal badges with adjacent inline or unnumbered title boxes
+    if len(standalone_badges) >= 2:
+        used_pool: set[int] = set()
+        merged: list[dict[str, Any]] = []
+        for b_rec in standalone_badges:
+            bx_b = b_rec["bx"]
+            matched_title = ""
+            # Check if an inline entry with same number sits right next to this badge
+            for inl in inline_entries:
+                if inl["num"] == b_rec["num"] and abs(inl["cy"] - b_rec["cy"]) <= 38.0 and abs(inl["cx"] - b_rec["cx"]) <= 180.0:
+                    matched_title = inl["title"]
+                    break
+            if not matched_title:
+                best_cand: tuple[float, int, str] | None = None
+                for idx_p, p_bx, p_pt, p_txt in title_pool:
+                    if idx_p in used_pool:
+                        continue
+                    dx = p_bx[0] - (bx_b[0] + bx_b[2])
+                    dy_mid = abs((p_bx[1] + p_bx[3] * 0.5) - b_rec["cy"])
+                    dy_below = p_bx[1] - (bx_b[1] + bx_b[3])
+                    in_right_slot = -45.0 <= dx <= 240.0 and dy_mid <= 36.0
+                    in_below_slot = abs((p_bx[0] + p_bx[2] * 0.5) - b_rec["cx"]) <= 115.0 and -18.0 <= dy_below <= 76.0
+                    if not (in_right_slot or in_below_slot):
+                        continue
+                    # Prefer concise headline boxes over long body blurbs
+                    dist_score = (abs(dx) * 0.6 + dy_mid) if in_right_slot else (abs(dy_below) + 25.0)
+                    len_pen = 35.0 if len(p_txt) > 22 else 0.0
+                    score_p = dist_score + len_pen - min(24.0, p_pt) * 0.8
+                    if best_cand is None or score_p < best_cand[0]:
+                        best_cand = (score_p, idx_p, _clean_chapter_title_text(p_txt))
+                if best_cand is not None:
+                    used_pool.add(best_cand[1])
+                    matched_title = best_cand[2]
+            merged.append({
+                "cx": b_rec["cx"],
+                "cy": b_rec["cy"],
+                "num": b_rec["num"],
+                "tier": "standalone",
+                "title": matched_title,
+            })
+        return merged
+
+    if not inline_entries:
+        return []
+
+    cn_inlines = [e for e in inline_entries if e["tier"] == "cn_inline"]
+    if len(cn_inlines) >= 2:
+        return cn_inlines
+    return inline_entries
+
+
+def _chapter_title_similarity(a: str, b: str) -> float:
+    na = re.sub(r"[\s\W_]+", "", _clean_chapter_title_text(a), flags=re.UNICODE).lower()
+    nb = re.sub(r"[\s\W_]+", "", _clean_chapter_title_text(b), flags=re.UNICODE).lower()
+    if len(na) < 2 or len(nb) < 2:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if na in nb or nb in na:
+        return 0.85 + 0.15 * (min(len(na), len(nb)) / float(max(len(na), len(nb))))
+    bg_a = {na[i : i + 2] for i in range(len(na) - 1)}
+    bg_b = {nb[i : i + 2] for i in range(len(nb) - 1)}
+    bg_dice = (2.0 * len(bg_a & bg_b) / float(len(bg_a) + len(bg_b))) if (bg_a and bg_b) else 0.0
+    ch_a, ch_b = set(na), set(nb)
+    ch_dice = 2.0 * len(ch_a & ch_b) / float(len(ch_a) + len(ch_b))
+    return 0.65 * bg_dice + 0.35 * ch_dice
 
 
 def audit_slide_visuals(
@@ -1032,6 +1275,7 @@ def inspect_package_visual_risks(
     pkg_or_path: Package | dict[str, bytes] | str | Path,
     *,
     contract: dict[str, Any] | None = None,
+    render_dir: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """Detect OOXML layout/visual defects missed by basic schema validation.
 
@@ -1087,8 +1331,12 @@ def inspect_package_visual_risks(
 
     risks: list[dict[str, Any]] = []
     toc_chapters: set[int] = set()
+    toc_ordered_titles: list[str] = []
+    toc_detected_slide: int | None = None
     sec_records: list[tuple[int, tuple[int, int], bool, str]] = []
     divider_records: list[tuple[int, int]] = []
+    divider_title_cands: dict[int, list[tuple[float, float, str]]] = {}
+    dense_divider_slides: list[int] = []
     thumb_cache: dict[str, np.ndarray | None] = {}
 
     for s_no, sp in enumerate(slide_parts, start=1):
@@ -1469,7 +1717,9 @@ def inspect_package_visual_risks(
             )
         )
 
-        evaluated_sp_runs: list[tuple[tuple[float, float, float, float], str, float, str, str, float]] = []
+        evaluated_sp_runs: list[
+            tuple[tuple[float, float, float, float], tuple[float, float, float, float], str, float, str, str, float]
+        ] = []
         has_active_high_contrast_toc_item = False
         for idx_l, (is_sl, ln, el, bx, rm_c) in enumerate(all_layers):
             if not is_sl or ln != "sp":
@@ -1487,6 +1737,7 @@ def inspect_package_visual_risks(
                 if (r.get("sz") or "").isdigit() and int(r.get("sz", "0")) > 0
             ]
             est_shape_pt = max(raw_szs) if raw_szs else 16.0
+            glyph_bx = _compute_aligned_glyph_box(el, bx, txt_all, est_shape_pt)
             glyph_bgs = _sample_glyph_local_bgs(
                 idx_l,
                 el,
@@ -1534,9 +1785,20 @@ def inspect_package_visual_risks(
             if is_toc_cand_sl and shape_has_high_cr and bx[1] >= 80.0 and not _TOC_BANNER_RE.match(re.sub(r"\s+", "", txt_all)):
                 has_active_high_contrast_toc_item = True
             if best_low_run is not None:
-                evaluated_sp_runs.append((bx, *best_low_run))
+                evaluated_sp_runs.append((bx, glyph_bx, *best_low_run))
 
-        for bx_r, rt_txt, pt, fg_hex, local_bg, cr in evaluated_sp_runs:
+        for bx_r, gbx_r, rt_txt, pt, fg_hex, local_bg, cr in evaluated_sp_runs:
+            rendered_chk = _verify_rendered_text_contrast(
+                render_dir,
+                s_no,
+                bx_r,
+                (sw_pt, sh_pt),
+                fg_hex,
+                glyph_box_pt=gbx_r,
+            )
+            if rendered_chk is not None and float(rendered_chk.get("rendered_wcag", 0.0)) >= 2.8:
+                continue
+
             fg_lum = _hex_luminance(fg_hex)
             loc_bg_lum = _hex_luminance(local_bg)
             is_dimmed_partial_toc_item = (
@@ -1555,6 +1817,8 @@ def inspect_package_visual_risks(
                     "font_pt": round(pt, 1),
                     "fg_hex": fg_hex,
                     "bg_hex": local_bg,
+                    "box_pt": [round(v, 1) for v in bx_r],
+                    "glyph_box_pt": [round(v, 1) for v in gbx_r],
                     "contrast_ratio": round(cr, 2),
                     "detail": (
                         f"第 {s_no} 页主标题/大字「{rt_txt[:18]}」({pt:.0f}pt) 在局部背景上近乎隐身 "
@@ -1568,6 +1832,8 @@ def inspect_package_visual_risks(
                     "text": rt_txt[:28],
                     "fg_hex": fg_hex,
                     "bg_hex": local_bg,
+                    "box_pt": [round(v, 1) for v in bx_r],
+                    "glyph_box_pt": [round(v, 1) for v in gbx_r],
                     "contrast_ratio": round(cr, 2),
                     "detail": (
                         f"第 {s_no} 页浅色背景上文字「{rt_txt[:18]}」灰字过浅 "
@@ -1581,6 +1847,8 @@ def inspect_package_visual_risks(
                     "text": rt_txt[:28],
                     "fg_hex": fg_hex,
                     "bg_hex": local_bg,
+                    "box_pt": [round(v, 1) for v in bx_r],
+                    "glyph_box_pt": [round(v, 1) for v in gbx_r],
                     "contrast_ratio": round(cr, 2),
                     "detail": (
                         f"第 {s_no} 页暗色背景上深色文字「{rt_txt[:18]}」难以辨认 "
@@ -1717,7 +1985,23 @@ def inspect_package_visual_risks(
             and pbx[2] < 0.88 * sw_pt
             and (0.14 * sh_pt <= (pbx[1] + pbx[3] * 0.5) <= 0.90 * sh_pt)
         )
+        body_card_sp_cnt = sum(
+            1
+            for _zs, sel_c, sbx_c in empty_sp_shapes
+            if 2400.0 <= (sbx_c[2] * sbx_c[3]) <= 0.28 * slide_area
+            and min(sbx_c[2], sbx_c[3]) >= 28.0
+            and _resolve_sp_fill(sel_c, scheme, rm_s, zmap) is not None
+        )
         if sc_hint == "section_divider" and not is_custom_tpl:
+            is_dense_div = bool(
+                table_frames
+                or chart_count > 0
+                or mid_pic_cnt >= 3
+                or len(text_shapes) > 6
+                or (len(text_shapes) + mid_pic_cnt + body_card_sp_cnt) >= 9
+            )
+            if is_dense_div:
+                dense_divider_slides.append(s_no)
             if table_frames or chart_count > 0 or mid_pic_cnt >= 3 or len(text_shapes) > 6:
                 reasons_fd: list[str] = []
                 if table_frames:
@@ -1731,11 +2015,13 @@ def inspect_package_visual_risks(
                 risks.append({
                     "slide": s_no,
                     "type": "fake_section_divider",
+                    "visible_slots": len(text_shapes),
                     "detail": f"第 {s_no} 页标注为 section_divider，实为高密度内容页 ({', '.join(reasons_fd)})",
                 })
-            div_ch = _extract_divider_chapter_num(text_shapes, sh_pt)
+            div_ch = _extract_divider_chapter_num(text_shapes, sh_pt, sw_pt)
             if div_ch is not None:
                 divider_records.append((s_no, div_ch))
+            divider_title_cands[s_no] = _extract_divider_title_candidates(text_shapes, sh_pt, sw_pt)
 
         is_toc_target = (sc_hint == "toc") or (
             not scene_map
@@ -1761,39 +2047,86 @@ def inspect_package_visual_risks(
                     ),
                 })
 
-        if 1 < s_no < total_slides:
+        if 1 <= s_no <= total_slides:
             has_chart_or_tbl = bool(table_frames) or chart_count > 0
+            is_non_toc_scene = bool(sc_hint and sc_hint != "toc")
             is_toc_like = (
                 sc_hint == "toc"
                 or (
-                    not has_chart_or_tbl
+                    not is_non_toc_scene
+                    and toc_detected_slide is None
+                    and 1 < s_no <= 3
+                    and not has_chart_or_tbl
                     and any(_TOC_BANNER_RE.match(re.sub(r"\s+", "", t)) for _, _, _, t in text_shapes)
                 )
             )
             standalone_chapter_badges = [
                 int(m_b.group(1))
-                for _, _, bx_b, t_b in text_shapes
-                if (m_b := re.fullmatch(r"0?([1-9])", t_b.strip())) is not None and bx_b[1] < sh_pt - 48.0
+                for _, el_b, bx_b, t_b in text_shapes
+                if (m_b := re.fullmatch(r"0?([1-9])", t_b.strip())) is not None
+                and bx_b[1] < sh_pt - 48.0
+                and not _is_slide_number_shape(el_b, bx_b, sw_pt, sh_pt)
             ]
-            if is_toc_like or (not has_chart_or_tbl and len(set(standalone_chapter_badges)) >= 3 and len(text_shapes) <= 14):
-                for _, _, bx_t, t_t in text_shapes:
-                    if bx_t[1] >= sh_pt - 48.0:
-                        continue
-                    st = t_t.strip()
-                    _cn_map = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-                    m_num = re.match(
-                        r"^(?:0?([1-9])(?:\b|\s|[.|、:：-])|(?:Ch(?:apter)?|Part)\s*0?([1-9])\b|第([一二三四五六七八九1-9])[章部节篇]|([一二三四五六七八九])[、.\s])",
-                        st,
-                        re.IGNORECASE,
-                    )
-                    if m_num:
-                        raw_ch = m_num.group(1) or m_num.group(2) or m_num.group(3) or m_num.group(4)
-                        ch_v = _cn_map.get(raw_ch, int(raw_ch) if raw_ch.isdigit() else 0)
-                        if ch_v > 0:
-                            toc_chapters.add(ch_v)
+            if is_toc_like or (
+                not is_non_toc_scene
+                and toc_detected_slide is None
+                and 1 < s_no <= 3
+                and not has_chart_or_tbl
+                and len(set(standalone_chapter_badges)) >= 3
+                and len(text_shapes) <= 14
+            ):
+                if toc_detected_slide is None:
+                    toc_detected_slide = s_no
+                if not has_chart_or_tbl and not (compact_node_count >= 10 and connector_or_arrow_count >= 4):
+                    toc_entries = _extract_toc_structured_entries(text_shapes, sh_pt, sw_pt)
+                    for te in toc_entries:
+                        toc_chapters.add(int(te["num"]))
+                    if len(toc_entries) >= 2:
+                        row_sorted = sorted(toc_entries, key=lambda item: (round(float(item["cy"]) / 34.0), float(item["cx"])))
+                        col_sorted = sorted(
+                            toc_entries,
+                            key=lambda item: (0 if float(item["cx"]) < sw_pt * 0.48 else 1, float(item["cy"]), float(item["cx"])),
+                        )
+                        row_nums = [int(item["num"]) for item in row_sorted]
+                        col_nums = [int(item["num"]) for item in col_sorted]
+                        expected_toc = list(range(1, len(toc_entries) + 1))
+                        if not is_custom_tpl and row_nums != expected_toc and col_nums != expected_toc:
+                            seq_disp = " -> ".join(f"{n:02d}" for n in row_nums)
+                            risks.append({
+                                "slide": s_no,
+                                "type": "non_monotonic_toc_numbers",
+                                "sequence": row_nums,
+                                "detail": f"第 {s_no} 页目录章节序号跳号、重复或乱序 ({seq_disp})",
+                            })
+                        chosen_entries = (
+                            col_sorted
+                            if col_nums == expected_toc
+                            else (row_sorted if row_nums == expected_toc else sorted(toc_entries, key=lambda x: (int(x["num"]), float(x["cy"]), float(x["cx"]))))
+                        )
+                        if not toc_ordered_titles:
+                            toc_ordered_titles = [
+                                str(item["title"]).strip()
+                                for item in chosen_entries
+                                if len(re.sub(r"\s+", "", str(item["title"] or ""))) >= 2
+                            ]
+                else:
+                    for _, el_t, bx_t, t_t in text_shapes:
+                        if bx_t[1] >= sh_pt - 48.0 or _is_slide_number_shape(el_t, bx_t, sw_pt, sh_pt):
+                            continue
+                        st = t_t.strip()
+                        m_num = re.match(
+                            r"^(?:0?([1-9])(?:\b|\s|[.|、:：-])|(?:Ch(?:apter)?|Part)\s*0?([1-9])\b|第([一二三四五六七八九1-9])[章部节篇]|([一二三四五六七八九])[、.\s])",
+                            st,
+                            re.IGNORECASE,
+                        )
+                        if m_num:
+                            raw_ch = m_num.group(1) or m_num.group(2) or m_num.group(3) or m_num.group(4)
+                            ch_v = _parse_chapter_token(raw_ch)
+                            if ch_v > 0:
+                                toc_chapters.add(ch_v)
                 continue
 
-            if sc_hint == "section_divider":
+            if s_no in (1, total_slides) or sc_hint == "section_divider":
                 continue
 
             top_cands = sorted(
@@ -1821,24 +2154,46 @@ def inspect_package_visual_risks(
                     sec_records.append((s_no, (int(m_ch.group(1)), 0), False, st[:24]))
                     break
 
-    # Evaluate divider_number_disorder across section_divider slides & relative to content sec_records
+    if len(dense_divider_slides) >= 2 and not is_custom_tpl:
+        risks.append({
+            "slide": dense_divider_slides[0],
+            "slides": list(dense_divider_slides),
+            "type": "cloned_dense_section_divider",
+            "detail": f"多张章节过渡页 {dense_divider_slides} 重复使用高密度内容卡片版式 (>=7 个可见槽位/组件)",
+        })
+
+    # Evaluate divider_number_disorder & non_monotonic_divider_numbers across section_divider slides
     divider_disorder_flagged = False
     if len(divider_records) >= 2:
         nums_div = [d_n for _, d_n in divider_records]
-        has_before_first = any(s_c < divider_records[0][0] and t_c[0] < divider_records[0][1] for s_c, t_c, _, _ in sec_records)
-        bad_div_seq = (nums_div[0] > 1 and not has_before_first) or any(
+        first_div_s = divider_records[0][0]
+        eff_toc_s = next((s_k for s_k, sc_v in sorted(scene_map.items()) if sc_v == "toc"), toc_detected_slide or 2)
+        has_ch1_before_first = (
+            any(s_c < first_div_s and t_c[0] < divider_records[0][1] for s_c, t_c, _, _ in sec_records)
+            or (nums_div[0] == 2 and first_div_s > eff_toc_s + 1)
+        )
+        bad_div_seq = (nums_div[0] > 1 and not has_ch1_before_first) or any(
             nums_div[i] <= nums_div[i - 1] or (nums_div[i] - nums_div[i - 1]) > 1
             for i in range(1, len(nums_div))
         )
         if bad_div_seq:
             seq_str = " -> ".join(str(n) for n in nums_div)
+            div_slide_list = [s_d for s_d, _ in divider_records]
             risks.append({
                 "slide": divider_records[0][0],
-                "slides": [s_d for s_d, _ in divider_records],
+                "slides": div_slide_list,
                 "type": "divider_number_disorder",
                 "sequence": nums_div,
                 "detail": f"章节过渡页大数字编号跳号或乱序 ({seq_str})",
             })
+            if not is_custom_tpl:
+                risks.append({
+                    "slide": divider_records[0][0],
+                    "slides": div_slide_list,
+                    "type": "non_monotonic_divider_numbers",
+                    "sequence": nums_div,
+                    "detail": f"章节过渡页序号非单调递增或重复克隆 ({seq_str})",
+                })
             divider_disorder_flagged = True
 
     if not divider_disorder_flagged and divider_records and sec_records:
@@ -1851,38 +2206,122 @@ def inspect_package_visual_risks(
                     "type": "divider_number_disorder",
                     "detail": f"第 {s_div} 页过渡页编号 {d_ch} 出现在第 {next_cont[0]} 页章节 {nxt_lbl} 之前",
                 })
+                if not is_custom_tpl:
+                    risks.append({
+                        "slide": s_div,
+                        "type": "non_monotonic_divider_numbers",
+                        "detail": f"第 {s_div} 页过渡页编号 {d_ch} 与后续正文章节 {nxt_lbl} 倒序冲突",
+                    })
                 break
 
-    # Evaluate Page-Logic & Section-Divider completeness (missing dividers, TOC-divider mismatch, empty dividers, scene order)
+    # Evaluate Page-Logic & Section-Divider completeness (missing dividers, TOC-divider count & order mismatch, trailing/empty dividers)
     explicit_divider_slides = sorted(
         {s_k for s_k, sc_v in scene_map.items() if sc_v == "section_divider" and 1 <= s_k <= total_slides}
         | {s_d for s_d, _ in divider_records}
     )
-    toc_slide_no = next((s_k for s_k, sc_v in sorted(scene_map.items()) if sc_v == "toc"), 2 if toc_chapters else None)
+    toc_slide_no = next((s_k for s_k, sc_v in sorted(scene_map.items()) if sc_v == "toc"), toc_detected_slide or (2 if toc_chapters else None))
 
-    if explicit_divider_slides:
-        # 1) Empty / back-to-back / trailing section_divider with zero content slides after it
+    if explicit_divider_slides and not is_custom_tpl:
+        # 1) Consecutive section_divider (`empty_section_divider`) vs trailing section_divider (`orphan_trailing_divider`)
         for idx_ed, s_ed in enumerate(explicit_divider_slides):
             nxt_ed = explicit_divider_slides[idx_ed + 1] if (idx_ed + 1) < len(explicit_divider_slides) else None
-            if (nxt_ed is not None and nxt_ed == s_ed + 1) or (total_slides >= 4 and s_ed >= total_slides - 1):
-                risks.append({
-                    "slide": s_ed,
-                    "type": "empty_section_divider",
-                    "detail": f"第 {s_ed} 页章节过渡页后紧邻另一过渡页或封底，该章缺少正文支撑页",
-                })
+            if nxt_ed is not None:
+                content_between = [
+                    sx
+                    for sx in range(s_ed + 1, nxt_ed)
+                    if scene_map.get(sx, "") not in ("cover", "toc", "section_divider", "closing")
+                ]
+                if not content_between:
+                    risks.append({
+                        "slide": s_ed,
+                        "type": "empty_section_divider",
+                        "detail": f"第 {s_ed} 页与第 {nxt_ed} 页连续出现章节过渡页，中间无任何正文支撑页",
+                    })
+            else:
+                content_after = [
+                    sx
+                    for sx in range(s_ed + 1, total_slides + 1)
+                    if sx != total_slides and scene_map.get(sx, "") not in ("cover", "toc", "section_divider", "closing")
+                ]
+                if total_slides >= 4 and not content_after:
+                    risks.append({
+                        "slide": s_ed,
+                        "type": "orphan_trailing_divider",
+                        "detail": f"第 {s_ed} 页末尾章节过渡页后直接到达封底或片尾，该章缺少正文内容页",
+                    })
 
-        # 2) TOC chapter count vs section_divider count mismatch (e.g. TOC lists 4-5 chapters, only 2 dividers exist)
-        if len(toc_chapters) >= 2 and len(explicit_divider_slides) != len(toc_chapters):
+        # 2) TOC chapter count vs section_divider count mismatch
+        k_toc = max(len(toc_chapters), len(toc_ordered_titles))
+        m_div = len(explicit_divider_slides)
+        eff_toc_pos = int(toc_slide_no or 2)
+        first_div_num = divider_records[0][1] if divider_records else 1
+        allow_implicit_ch1 = (
+            k_toc == m_div + 1
+            and explicit_divider_slides[0] > eff_toc_pos + 1
+            and first_div_num == 2
+        )
+        if len(toc_chapters) >= 2 and m_div != len(toc_chapters) and not allow_implicit_ch1:
             risks.append({
                 "slide": int(toc_slide_no or explicit_divider_slides[0]),
                 "type": "toc_divider_count_mismatch",
                 "toc_count": len(toc_chapters),
-                "divider_count": len(explicit_divider_slides),
+                "divider_count": m_div,
                 "detail": (
                     f"目录页规划了 {len(toc_chapters)} 个章节 ({sorted(toc_chapters)})，"
-                    f"但全片实际仅有 {len(explicit_divider_slides)} 张章节过渡页 (页码 {explicit_divider_slides})，存在丢失过渡页或章节结构不匹配"
+                    f"但全片实际仅有 {m_div} 张章节过渡页 (页码 {explicit_divider_slides})，存在丢失过渡页或章节结构不匹配"
                 ),
             })
+
+        # 2b) TOC <-> Section Divider chapter title order correspondence audit (`toc_divider_order_mismatch`)
+        if not is_custom_tpl and len(toc_ordered_titles) >= 2 and len(explicit_divider_slides) >= 2:
+            # Exclude fixed deck header strings that repeat identically across all divider slides
+            cand_counts: dict[str, int] = {}
+            for s_d in explicit_divider_slides:
+                seen_on_s = {c_txt for _, _, c_txt in (divider_title_cands.get(s_d) or [])}
+                for c_txt in seen_on_s:
+                    cand_counts[c_txt] = cand_counts.get(c_txt, 0) + 1
+
+            div_primary_titles: list[tuple[int, str]] = []
+            for s_d in explicit_divider_slides:
+                cands_d = divider_title_cands.get(s_d) or []
+                non_repeating = [c for c in cands_d if cand_counts.get(c[2], 0) < len(explicit_divider_slides)]
+                pool_d = non_repeating if non_repeating else cands_d
+                if pool_d:
+                    best_d = max(pool_d, key=lambda item: (item[0], item[1], len(item[2])))
+                    div_primary_titles.append((s_d, best_d[2]))
+
+            matched_toc_indices: list[tuple[int, int, int, str, str]] = []
+            for d_pos, (s_d, d_title) in enumerate(div_primary_titles):
+                sims = [(_chapter_title_similarity(d_title, t_title), t_idx) for t_idx, t_title in enumerate(toc_ordered_titles)]
+                sims.sort(reverse=True, key=lambda x: x[0])
+                best_sim, best_t_idx = sims[0]
+                second_sim = sims[1][0] if len(sims) > 1 else 0.0
+                if best_sim >= 0.55 and (best_sim - second_sim) >= 0.18:
+                    matched_toc_indices.append((d_pos, best_t_idx, s_d, d_title, toc_ordered_titles[best_t_idx]))
+
+            order_inverted = False
+            inv_slide = int(toc_slide_no or explicit_divider_slides[0])
+            for idx_m in range(1, len(matched_toc_indices)):
+                if matched_toc_indices[idx_m][1] <= matched_toc_indices[idx_m - 1][1]:
+                    order_inverted = True
+                    inv_slide = matched_toc_indices[idx_m][2]
+                    break
+            if not order_inverted and len(toc_ordered_titles) == len(div_primary_titles):
+                for d_pos, best_t_idx, s_d, d_title, _t_matched in matched_toc_indices:
+                    if best_t_idx != d_pos and _chapter_title_similarity(d_title, toc_ordered_titles[d_pos]) <= 0.25:
+                        order_inverted = True
+                        inv_slide = s_d
+                        break
+            if order_inverted:
+                toc_preview = " / ".join(toc_ordered_titles[:5])
+                div_preview = " / ".join(dt for _, dt in div_primary_titles[:5])
+                risks.append({
+                    "slide": inv_slide,
+                    "type": "toc_divider_order_mismatch",
+                    "toc_titles": toc_ordered_titles,
+                    "divider_titles": [dt for _, dt in div_primary_titles],
+                    "detail": f"目录章节顺序 ([{toc_preview}]) 与过渡页实际出现顺序 ([{div_preview}]) 发生错位或颠倒",
+                })
 
         # 3) Content X.Y sub-numbered chapter jump missing its preceding section_divider (e.g. 2.2 -> 3.1 with no Chapter 3 divider)
         sub_by_major: dict[int, list[tuple[int, tuple[int, int], str]]] = {}
@@ -1908,8 +2347,8 @@ def inspect_package_visual_risks(
                         ),
                     })
 
-    # 4) Narrative scene sequence inversion (e.g. market_charts sandwiched between process_workflow and experimental_results without chapter boundary)
-    if scene_map and total_slides >= 5:
+    # 4) Slide & narrative sequence order audit (cover/closing/toc placement + domain narrative flow)
+    if scene_map and total_slides >= 5 and not is_custom_tpl:
         _tech_core_scenes = {"tech_architecture", "process_workflow", "method_pipeline", "core_advantages"}
         _proof_scenes = {"experimental_results", "experiment_validation", "ablation_study"}
         _comm_scenes = {"market_charts", "business_model", "finance_equity", "financial_plan"}
@@ -1919,13 +2358,22 @@ def inspect_package_visual_risks(
                 risks.append({
                     "slide": s_i,
                     "type": "narrative_order_inversion",
+                    "structural_sequence_error": True,
                     "detail": f"第 {s_i} 页在非首页位置出现封面场景 (cover)，页面顺序错乱",
                 })
             elif sc_i == "closing" and s_i != total_slides:
                 risks.append({
                     "slide": s_i,
                     "type": "narrative_order_inversion",
+                    "structural_sequence_error": True,
                     "detail": f"第 {s_i} 页在非末页位置提前出现封底致谢页 (closing)，页面顺序错乱",
+                })
+            elif sc_i == "toc" and (s_i > 3 or any(s_d < s_i for s_d in explicit_divider_slides)):
+                risks.append({
+                    "slide": s_i,
+                    "type": "narrative_order_inversion",
+                    "structural_sequence_error": True,
+                    "detail": f"第 {s_i} 页目录页 (toc) 出现在第 3 页之后或章节过渡页之后，页面顺序错乱",
                 })
             elif sc_i in _comm_scenes and 2 < s_i < total_slides:
                 prev_div = max((s_d for s_d in explicit_divider_slides if s_d < s_i), default=1)
@@ -1941,6 +2389,15 @@ def inspect_package_visual_risks(
                             "打断了「技术原理 -> 实验验证 -> 市场商业」或「市场痛点 -> 技术原理 -> 实验验证」的叙事逻辑"
                         ),
                     })
+    elif not scene_map and not is_custom_tpl and total_slides >= 5 and toc_detected_slide is not None and (
+        toc_detected_slide > 3 or any(s_d < toc_detected_slide for s_d in explicit_divider_slides)
+    ):
+        risks.append({
+            "slide": toc_detected_slide,
+            "type": "narrative_order_inversion",
+            "structural_sequence_error": True,
+            "detail": f"第 {toc_detected_slide} 页目录页位置滞后（出现在第 3 页之后或章节过渡页之后），页面顺序错乱",
+        })
 
     # Evaluate section_number_disorder across collected inner content slides
     if len(sec_records) >= 2:
@@ -2006,6 +2463,7 @@ def audit_and_repair_package(
     *,
     auto_repair: bool = True,
     contract: dict[str, Any] | None = None,
+    render_dir: str | Path | None = None,
 ) -> tuple[Package, dict]:
     """Run structural, leak, image-aware contrast, overflow, and craft-density critic with repair."""
     updates: dict[str, bytes] = {}
@@ -2097,7 +2555,25 @@ def audit_and_repair_package(
                         fg_comp = f"{r_avg:02X}{g_avg:02X}{b_avg:02X}"
                     ratio = wcag_contrast(fg_comp, bg_hex)
                     if ratio < min_r:
-                        contrast_issues.append({"slide": s_idx, "ratio": round(ratio, 2), "min": min_r, "fg": fg_comp, "bg": bg_hex})
+                        w_bx_ci = world_sp_boxes.get(sp_node)
+                        if w_bx_ci is not None and render_dir is not None:
+                            r_chk_ci = _verify_rendered_text_contrast(
+                                render_dir,
+                                s_idx,
+                                w_bx_ci,
+                                (960.0, 540.0),
+                                fg_comp,
+                            )
+                            if r_chk_ci is not None and float(r_chk_ci.get("rendered_wcag", 0.0)) >= 2.8:
+                                continue
+                        contrast_issues.append({
+                            "slide": s_idx,
+                            "ratio": round(ratio, 2),
+                            "min": min_r,
+                            "fg": fg_comp,
+                            "bg": bg_hex,
+                            **({"box_pt": [round(v, 1) for v in w_bx_ci]} if w_bx_ci is not None else {}),
+                        })
                         break
 
                 w_bx = world_sp_boxes.get(sp_node)
@@ -2221,7 +2697,7 @@ def audit_and_repair_package(
         for t in pkg.xml(sp).findall(".//a:t", NS)
         if t.text and any(md in t.text for md in _MDOTS)
     )
-    visual_risks = inspect_package_visual_risks(pkg, contract=contract)
+    visual_risks = inspect_package_visual_risks(pkg, contract=contract, render_dir=render_dir)
     vis_audit = (
         audit_slide_visuals(pkg, contract=contract, mode=palette.mode, allow_visual_warnings=False)
         if not auto_repair
@@ -2272,6 +2748,7 @@ def audit_pptx(
     mode: str = "scientific",
     auto_repair: bool = False,
     contract: dict[str, Any] | None = None,
+    render_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run full standalone OOXML + visual-risk audit on a `.pptx` file or `Package`."""
     pkg = pptx_path if isinstance(pptx_path, Package) else Package(Path(pptx_path).read_bytes())
@@ -2280,5 +2757,5 @@ def audit_pptx(
     else:
         pal_name = ("neon_blue" if mode == "flagship_3d" else "nsfc_navy") if palette in (None, "", "auto") else str(palette)
         pal = get_palette(pal_name, mode=mode)
-    _, report = audit_and_repair_package(pkg, pal, auto_repair=auto_repair, contract=contract)
+    _, report = audit_and_repair_package(pkg, pal, auto_repair=auto_repair, contract=contract, render_dir=render_dir)
     return report

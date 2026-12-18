@@ -36,6 +36,7 @@ from .palettes import (
 from .privacy import audit_pptx_privacy, sanitize_pptx_file, sanitize_vault_directory
 from .rewriter import audit_faithful_pptx, build_spec_template, extract_slot_contract, rewrite_deck_in_place
 from .rewriter.semantic_autobinder import resolve_recolor_from_band
+from .rewriter.slot_contract import compute_unique_deck_count, materialize_picture_placeholders_in_pptx
 from .scene_bank import (
     inspect_custom_template,
     materialize_flagship_plan,
@@ -216,6 +217,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             if tmp_recol.exists():
                 tmp_recol.unlink()
 
+    if not is_custom_tpl:
+        materialize_picture_placeholders_in_pptx(out_p)
     contract = extract_slot_contract(out_p)
     contract["topic"] = args.topic
     contract["mode"] = eff_mode
@@ -232,6 +235,10 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         }
         for s in plan["slides"]
     ]
+    contract["unique_deck_count"] = compute_unique_deck_count(
+        contract["slide_scenes"],
+        custom_user_template=is_custom_tpl,
+    )
     eff_anchor_hue = None if recol_stats is not None else (hue_stats or {}).get("anchor_hue")
     contract["visual_prompts"] = compile_visual_constraints(
         contract,
@@ -242,10 +249,9 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     )
     c_path = Path(args.contract)
     c_path.parent.mkdir(parents=True, exist_ok=True)
-    c_path.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
-
     st_path = Path(args.spec_template) if getattr(args, "spec_template", None) else (c_path.parent / "spec_template.json")
     spec_tpl = build_spec_template(contract, contract_path=c_path)
+    c_path.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
     st_path.parent.mkdir(parents=True, exist_ok=True)
     st_path.write_text(json.dumps(spec_tpl, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -363,6 +369,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         "anchor_deck": anchor_deck_name,
         "resolved_style": resolved_style,
         "slide_count": contract["slide_count"],
+        "unique_deck_count": int(contract.get("unique_deck_count") or 1),
         "sync_group_count": len(contract["sync_groups"]),
         "charts_total": charts_total,
         "tables_total": tables_total,

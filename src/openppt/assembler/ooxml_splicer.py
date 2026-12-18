@@ -14,7 +14,8 @@ import zipfile
 from lxml import etree as ET
 from PIL import Image
 
-from ..ooxml.package import A_NS, P_NS, R_NS, REL_NS
+from ..ooxml.package import A_NS, C_NS, P_NS, R_NS, REL_NS
+from ..palettes import hex_to_oklch, oklch_to_hex, wcag_contrast
 from ..privacy.sanitizer import sanitize_pptx_zmap
 
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -356,6 +357,36 @@ def _shape_element_lum_alpha(
             ca = _resolve_color_container(fref, scheme_rgb)
             if ca is not None:
                 return (_rgb_rel_lum(ca[0]), ca[1])
+    if ln == "grpSp":
+        g_xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
+        g_ext = g_xf.find(f"{{{A_NS}}}ext") if g_xf is not None else None
+        g_cx = int(g_ext.get("cx", "0") or 0) if g_ext is not None else 0
+        g_cy = int(g_ext.get("cy", "0") or 0) if g_ext is not None else 0
+        comp_lum: Optional[float] = None
+        comp_a = 0.0
+        for sub in ch.iter():
+            if sub is ch or not isinstance(sub.tag, str):
+                continue
+            sub_ln = sub.tag.split("}")[-1]
+            if sub_ln not in ("pic", "sp"):
+                continue
+            s_xf = sub.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+            s_ext = s_xf.find(f"{{{A_NS}}}ext") if s_xf is not None else None
+            if s_ext is None:
+                continue
+            s_cx, s_cy = int(s_ext.get("cx", "0") or 0), int(s_ext.get("cy", "0") or 0)
+            if g_cx > 0 and g_cy > 0 and (s_cx < g_cx * 0.72 or s_cy < g_cy * 0.70):
+                continue
+            sub_la = _shape_element_lum_alpha(sub, owner_part, fmap, scheme_rgb, rels_el_override=rels_el_override)
+            if sub_la is not None and sub_la[1] > 0.02:
+                if comp_lum is None:
+                    comp_lum = sub_la[0]
+                    comp_a = sub_la[1]
+                else:
+                    comp_lum = comp_lum * (1.0 - sub_la[1]) + sub_la[0] * sub_la[1]
+                    comp_a = min(1.0, comp_a + sub_la[1] * (1.0 - comp_a))
+        if comp_lum is not None:
+            return (comp_lum, max(0.85, comp_a))
     return None
 
 
@@ -385,9 +416,26 @@ def _extract_full_canvas_backdrops_from_tree(
         cx = int(ext.get("cx", "0") or 0)
         cy = int(ext.get("cy", "0") or 0)
         tx = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
-        if not started_fg and ln in ("pic", "sp") and not tx and cx >= sw_emu * 0.85 and cy >= sh_emu * 0.80:
-            out.append(ch)
-            continue
+        if not started_fg and not tx and cx >= sw_emu * 0.85 and cy >= sh_emu * 0.80:
+            if ln in ("pic", "sp"):
+                out.append(ch)
+                continue
+            if ln == "grpSp" and ch.find(f".//{{{A_NS}}}tbl") is None and ch.find(f".//{{{C_NS}}}chart") is None:
+                has_full_child = any(
+                    (
+                        int(se.get("cx", "0") or 0) >= sw_emu * 0.82
+                        and int(se.get("cy", "0") or 0) >= sh_emu * 0.78
+                    )
+                    for sub_n in ch.iter()
+                    if sub_n is not ch
+                    and isinstance(sub_n.tag, str)
+                    and sub_n.tag.split("}")[-1] in ("pic", "sp")
+                    and (sxf := sub_n.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")) is not None
+                    and (se := sxf.find(f"{{{A_NS}}}ext")) is not None
+                )
+                if has_full_child:
+                    out.append(ch)
+                    continue
         if cx > 0 and cy > 0:
             started_fg = True
     return out
@@ -980,6 +1028,726 @@ def _normalize_section_divider_ordinal(
     return changed
 
 
+_SYNTH_TOC_PLACEHOLDERS: Tuple[str, ...] = (
+    "研究背景与核心问题界定",
+    "关键技术架构与方法设计",
+    "实验验证与量化对比分析",
+    "应用部署与未来规划展望",
+    "工程实现与系统集成验证",
+    "总结归纳与延伸研究方向",
+    "多维效能评估与消融分析",
+    "产业落地路径与生态协同",
+)
+
+
+def _count_media_usage_across_slides(fmap: dict[str, bytes], slide_parts: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for sp in slide_parts:
+        rp = _rels_path_for(sp)
+        if rp not in fmap:
+            continue
+        try:
+            for r in ET.fromstring(fmap[rp]):
+                if r.get("TargetMode") == "External":
+                    continue
+                tgt = _resolve_rel_target(sp, r.get("Target", ""))
+                if tgt.startswith("ppt/media/"):
+                    counts[tgt] = counts.get(tgt, 0) + 1
+        except Exception:
+            continue
+    return counts
+
+
+def _strip_slide_for_same_master_synthesis(
+    sl_root: ET._Element,
+    orig_slide_part: str,
+    src_map: dict[str, bytes],
+    slide_sz: Tuple[int, int],
+    *,
+    target_scene: str,
+    media_usage_counts: dict[str, int],
+) -> Set[str]:
+    """Strip all non-background foreground shapes/charts/tables/cards/legacy bitmaps, returning referenced `rId`s."""
+    sw, sh = slide_sz
+    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
+    sp_tree = c_sld.find(f"{{{P_NS}}}spTree") if c_sld is not None else None
+    if sp_tree is not None:
+        orig_had_any_text = any(
+            bool("".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip())
+            for el in sp_tree.findall(f".//{{{P_NS}}}sp")
+        )
+        r_map: dict[str, str] = {}
+        rp = _rels_path_for(orig_slide_part)
+        if rp in src_map:
+            try:
+                for rel in ET.fromstring(src_map[rp]):
+                    if rel.get("TargetMode") != "External":
+                        r_map[rel.get("Id") or ""] = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
+            except Exception:
+                pass
+
+        full_backdrops = set(_extract_full_canvas_backdrops_from_tree(sp_tree, sw, sh))
+        for ch in list(sp_tree):
+            ln = ch.tag.split("}")[-1]
+            if ln in ("nvGrpSpPr", "grpSpPr"):
+                continue
+            if ch in full_backdrops:
+                # On closing synthesis, drop 1-off baked full-bleed raster slogan slides (0 text + unique single-use image)
+                if target_scene == "closing" and ln == "pic" and not orig_had_any_text:
+                    blip = ch.find(f".//{{{A_NS}}}blip")
+                    rid_b = blip.get(f"{{{R_NS}}}embed", "") if blip is not None else ""
+                    m_tgt = r_map.get(rid_b, "")
+                    if m_tgt and media_usage_counts.get(m_tgt, 0) <= 1:
+                        sp_tree.remove(ch)
+                        continue
+                _tag_grafted_backdrop_element(ch)
+                continue
+
+            # Preserve tiny non-text, non-blip, non-placeholder top-corner vector decor if present
+            if ln == "sp" and ch.find(f".//{{{P_NS}}}ph") is None and ch.find(f".//{{{A_NS}}}blip") is None:
+                tx = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
+                xf = ch.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+                off = xf.find(f"{{{A_NS}}}off") if xf is not None else None
+                ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
+                if not tx and off is not None and ext is not None:
+                    ox, oy = int(off.get("x", "0") or 0), int(off.get("y", "0") or 0)
+                    ecx, ecy = int(ext.get("cx", "0") or 0), int(ext.get("cy", "0") or 0)
+                    if 0 <= oy <= int(sh * 0.08) and 0 < ecx <= int(sw * 0.14) and 0 < ecy <= int(sh * 0.07):
+                        if ox <= int(sw * 0.16) or (ox + ecx) >= int(sw * 0.84):
+                            continue
+
+            sp_tree.remove(ch)
+
+    kept_rids: Set[str] = set()
+    for node in sl_root.iter():
+        for ak, av in node.attrib.items():
+            if ak in (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id") and av:
+                kept_rids.add(av)
+    return kept_rids
+
+
+def _resolve_anchor_fonts_for_synthesis(
+    font_profile: Optional[dict[str, Any]],
+    anchor_map: dict[str, bytes],
+    anchor_slides: list[str],
+) -> dict[str, str]:
+    """Resolve anchor title/heading/body typefaces from `font_profile`, theme fonts, or anchor slide runs."""
+    fp = dict(font_profile or {})
+    theme_major_ea = ""
+    theme_major_lat = ""
+    theme_minor_ea = ""
+    theme_minor_lat = ""
+    theme_parts = sorted(k for k in anchor_map if k.startswith("ppt/theme/theme") and k.endswith(".xml"))
+    if theme_parts:
+        try:
+            t_root = ET.fromstring(anchor_map[theme_parts[0]])
+            maj_lat = t_root.find(f".//{{{A_NS}}}fontScheme/{{{A_NS}}}majorFont/{{{A_NS}}}latin")
+            maj_ea = t_root.find(f".//{{{A_NS}}}fontScheme/{{{A_NS}}}majorFont/{{{A_NS}}}ea")
+            min_lat = t_root.find(f".//{{{A_NS}}}fontScheme/{{{A_NS}}}minorFont/{{{A_NS}}}latin")
+            min_ea = t_root.find(f".//{{{A_NS}}}fontScheme/{{{A_NS}}}minorFont/{{{A_NS}}}ea")
+            theme_major_lat = (maj_lat.get("typeface") or "").strip() if maj_lat is not None else ""
+            theme_major_ea = (maj_ea.get("typeface") or "").strip() if maj_ea is not None else ""
+            theme_minor_lat = (min_lat.get("typeface") or "").strip() if min_lat is not None else ""
+            theme_minor_ea = (min_ea.get("typeface") or "").strip() if min_ea is not None else ""
+        except Exception:
+            pass
+
+    slide_ea = ""
+    slide_lat = ""
+    for sp in anchor_slides[:3]:
+        if sp not in anchor_map:
+            continue
+        try:
+            s_rt = ET.fromstring(anchor_map[sp])
+            for rpr in s_rt.findall(f".//{{{A_NS}}}rPr"):
+                if not slide_ea:
+                    ea_el = rpr.find(f"{{{A_NS}}}ea")
+                    tf = (ea_el.get("typeface") or "").strip() if ea_el is not None else ""
+                    if tf and not tf.startswith("+"):
+                        slide_ea = tf
+                if not slide_lat:
+                    lat_el = rpr.find(f"{{{A_NS}}}latin")
+                    tf_l = (lat_el.get("typeface") or "").strip() if lat_el is not None else ""
+                    if tf_l and not tf_l.startswith("+"):
+                        slide_lat = tf_l
+                if slide_ea and slide_lat:
+                    break
+        except Exception:
+            continue
+        if slide_ea and slide_lat:
+            break
+
+    title_ea = str(fp.get("display_ea") or fp.get("heading_ea") or slide_ea or theme_major_ea or "HarmonyOS Sans SC Bold")
+    title_latin = str(fp.get("display_latin") or fp.get("heading_latin") or slide_lat or theme_major_lat or title_ea)
+    heading_ea = str(fp.get("heading_ea") or fp.get("body_bold_ea") or title_ea)
+    heading_latin = str(fp.get("heading_latin") or title_latin)
+    body_ea = str(fp.get("body_ea") or slide_ea or theme_minor_ea or "HarmonyOS Sans SC")
+    body_latin = str(fp.get("body_latin") or slide_lat or theme_minor_lat or body_ea)
+    return {
+        "title_ea": title_ea,
+        "title_latin": title_latin,
+        "heading_ea": heading_ea,
+        "heading_latin": heading_latin,
+        "body_ea": body_ea,
+        "body_latin": body_latin,
+    }
+
+
+def _ensure_hex_wcag_contrast(fg_hex: str, bg_hex: str, min_ratio: float = 7.6) -> str:
+    """Nudge `fg_hex` lightness in OKLCH until `wcag_contrast(fg, bg) >= min_ratio`."""
+    fg_clean = "#" + fg_hex.lstrip("#").upper()
+    bg_clean = "#" + bg_hex.lstrip("#").upper()
+    if wcag_contrast(fg_clean, bg_clean) >= min_ratio:
+        return fg_clean
+    try:
+        bg_l, _, _ = hex_to_oklch(bg_clean)
+        fg_l, fg_c, fg_h = hex_to_oklch(fg_clean)
+    except Exception:
+        return "#FFFFFF" if wcag_contrast("#FFFFFF", bg_clean) >= wcag_contrast("#090D16", bg_clean) else "#090D16"
+    want_light = bg_l < 0.52
+    step = 0.03 if want_light else -0.03
+    cur_l = fg_l
+    for _ in range(28):
+        cur_l = max(0.04, min(0.99, cur_l + step))
+        cand = "#" + oklch_to_hex(cur_l, min(fg_c, 0.04), fg_h).lstrip("#").upper()
+        if wcag_contrast(cand, bg_clean) >= min_ratio:
+            return cand
+    return "#FFFFFF" if want_light else "#090D16"
+
+
+def _make_synth_sp(
+    shape_id: int,
+    name: str,
+    x_emu: int,
+    y_emu: int,
+    w_emu: int,
+    h_emu: int,
+    *,
+    prst: str = "rect",
+    round_adj: int = 12000,
+    fill_hex: Optional[str] = None,
+    line_hex: Optional[str] = None,
+    line_w_emu: int = 12700,
+    text: Optional[str] = None,
+    font_pt: float = 18.0,
+    bold: bool = False,
+    text_hex: str = "FFFFFF",
+    ea_font: str = "HarmonyOS Sans SC",
+    latin_font: str = "HarmonyOS Sans SC",
+    align: str = "l",
+    anchor: str = "ctr",
+) -> ET._Element:
+    """Build an ECMA-376 compliant native vector `<p:sp>` element."""
+    sp = ET.Element(f"{{{P_NS}}}sp")
+    nv_sp_pr = ET.SubElement(sp, f"{{{P_NS}}}nvSpPr")
+    ET.SubElement(nv_sp_pr, f"{{{P_NS}}}cNvPr", id=str(shape_id), name=name)
+    c_nv_sp_pr = ET.SubElement(nv_sp_pr, f"{{{P_NS}}}cNvSpPr")
+    if text is not None:
+        c_nv_sp_pr.set("txBox", "1")
+    ET.SubElement(nv_sp_pr, f"{{{P_NS}}}nvPr")
+
+    sp_pr = ET.SubElement(sp, f"{{{P_NS}}}spPr")
+    xfrm = ET.SubElement(sp_pr, f"{{{A_NS}}}xfrm")
+    ET.SubElement(xfrm, f"{{{A_NS}}}off", x=str(max(0, int(x_emu))), y=str(max(0, int(y_emu))))
+    ET.SubElement(xfrm, f"{{{A_NS}}}ext", cx=str(max(12700, int(w_emu))), cy=str(max(12700, int(h_emu))))
+    prst_el = ET.SubElement(sp_pr, f"{{{A_NS}}}prstGeom", prst=prst)
+    av_lst = ET.SubElement(prst_el, f"{{{A_NS}}}avLst")
+    if prst == "roundRect":
+        ET.SubElement(av_lst, f"{{{A_NS}}}gd", name="adj", fmla=f"val {int(round_adj)}")
+
+    if fill_hex:
+        sf = ET.SubElement(sp_pr, f"{{{A_NS}}}solidFill")
+        ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=fill_hex.lstrip("#").upper())
+    else:
+        ET.SubElement(sp_pr, f"{{{A_NS}}}noFill")
+
+    ln_el = ET.SubElement(sp_pr, f"{{{A_NS}}}ln", w=str(max(6350, int(line_w_emu))))
+    if line_hex:
+        lsf = ET.SubElement(ln_el, f"{{{A_NS}}}solidFill")
+        ET.SubElement(lsf, f"{{{A_NS}}}srgbClr", val=line_hex.lstrip("#").upper())
+    else:
+        ET.SubElement(ln_el, f"{{{A_NS}}}noFill")
+
+    if text is not None:
+        tx_body = ET.SubElement(sp, f"{{{P_NS}}}txBody")
+        ET.SubElement(
+            tx_body,
+            f"{{{A_NS}}}bodyPr",
+            wrap="square",
+            rtlCol="0",
+            anchor=anchor,
+            lIns="76200",
+            tIns="25400",
+            rIns="76200",
+            bIns="25400",
+        )
+        ET.SubElement(tx_body, f"{{{A_NS}}}lstStyle")
+        p_el = ET.SubElement(tx_body, f"{{{A_NS}}}p")
+        ET.SubElement(p_el, f"{{{A_NS}}}pPr", algn=align)
+        r_el = ET.SubElement(p_el, f"{{{A_NS}}}r")
+        r_pr = ET.SubElement(
+            r_el,
+            f"{{{A_NS}}}rPr",
+            lang="zh-CN",
+            altLang="en-US",
+            sz=str(int(round(font_pt * 100))),
+            b="1" if bold else "0",
+            dirty="0",
+        )
+        tsf = ET.SubElement(r_pr, f"{{{A_NS}}}solidFill")
+        ET.SubElement(tsf, f"{{{A_NS}}}srgbClr", val=text_hex.lstrip("#").upper())
+        ET.SubElement(r_pr, f"{{{A_NS}}}latin", typeface=latin_font)
+        ET.SubElement(r_pr, f"{{{A_NS}}}ea", typeface=ea_font)
+        ET.SubElement(r_pr, f"{{{A_NS}}}cs", typeface=latin_font)
+        t_el = ET.SubElement(r_el, f"{{{A_NS}}}t")
+        t_el.text = text
+    return sp
+
+
+def _synthesize_same_master_slide(
+    sl_root: ET._Element,
+    *,
+    target_scene: str,
+    dest_map: dict[str, bytes],
+    dest_slide_part: str,
+    sl_rels: ET._Element,
+    slide_sz: Tuple[int, int],
+    fonts: dict[str, str],
+    toc_chapters: int = 4,
+    divider_ordinal: int = 1,
+) -> None:
+    """Materialize clean, editable native vector OOXML shapes (`>= 7:1` WCAG contrast) for `toc`, `section_divider`, or `closing`."""
+    c_sld = sl_root.find(f"{{{P_NS}}}cSld")
+    if c_sld is None:
+        c_sld = ET.SubElement(sl_root, f"{{{P_NS}}}cSld")
+    sp_tree = c_sld.find(f"{{{P_NS}}}spTree")
+    if sp_tree is None:
+        sp_tree = ET.SubElement(c_sld, f"{{{P_NS}}}spTree")
+
+    sw_emu, sh_emu = slide_sz
+    stage_lum = _estimate_slide_stage_luminance(
+        dest_map,
+        sl_root,
+        dest_slide_part,
+        slide_sz,
+        slide_rels_el=sl_rels,
+    )
+    is_dark = stage_lum < 0.46
+
+    # Ensure closing slides with stripped 1-off bitmaps still have a crisp explicit <p:bg> matching stage polarity
+    _, _, scheme_rgb = _resolve_slide_chain_and_scheme(dest_map, dest_slide_part, slide_rels_el=sl_rels)
+    acc_rgb = scheme_rgb.get("accent1", (37, 99, 235))
+    acc_hex = f"#{acc_rgb[0]:02X}{acc_rgb[1]:02X}{acc_rgb[2]:02X}"
+    try:
+        _al, ac_raw, ah = hex_to_oklch(acc_hex)
+    except Exception:
+        ac_raw, ah = 0.10, 250.0
+    c_restrained = max(0.045, min(0.13, float(ac_raw) if float(ac_raw) > 0.018 else 0.095))
+
+    if is_dark:
+        card_fill_hex = "#" + oklch_to_hex(0.175, min(0.024, c_restrained * 0.25), ah).lstrip("#").upper()
+        card_border_hex = "#" + oklch_to_hex(0.34, min(0.055, c_restrained * 0.55), ah).lstrip("#").upper()
+        accent_bar_hex = "#" + oklch_to_hex(0.70, c_restrained, ah).lstrip("#").upper()
+        badge_fill_hex = "#" + oklch_to_hex(0.255, min(0.072, c_restrained * 0.70), ah).lstrip("#").upper()
+        badge_border_hex = "#" + oklch_to_hex(0.64, min(0.115, c_restrained), ah).lstrip("#").upper()
+        fg_primary_hex = _ensure_hex_wcag_contrast("#F8FAFC", card_fill_hex, 7.8)
+        fg_secondary_hex = _ensure_hex_wcag_contrast("#E2E8F0", card_fill_hex, 7.5)
+        badge_text_hex = _ensure_hex_wcag_contrast("#F8FAFC", badge_fill_hex, 7.6)
+    else:
+        card_fill_hex = "#" + oklch_to_hex(0.985, min(0.008, c_restrained * 0.10), ah).lstrip("#").upper()
+        card_border_hex = "#" + oklch_to_hex(0.84, min(0.028, c_restrained * 0.30), ah).lstrip("#").upper()
+        accent_bar_hex = "#" + oklch_to_hex(0.46, c_restrained, ah).lstrip("#").upper()
+        badge_fill_hex = "#" + oklch_to_hex(0.935, min(0.032, c_restrained * 0.38), ah).lstrip("#").upper()
+        badge_border_hex = "#" + oklch_to_hex(0.56, min(0.095, c_restrained * 0.85), ah).lstrip("#").upper()
+        fg_primary_hex = _ensure_hex_wcag_contrast("#0F172A", card_fill_hex, 7.8)
+        fg_secondary_hex = _ensure_hex_wcag_contrast("#1E293B", card_fill_hex, 7.5)
+        badge_text_hex = _ensure_hex_wcag_contrast("#0F172A", badge_fill_hex, 7.6)
+
+    # Guarantee >= 7.2:1 fallback if color helper returned slightly lower due to gamut clipping
+    if wcag_contrast(fg_primary_hex, card_fill_hex) < 7.2:
+        fg_primary_hex = "#FFFFFF" if is_dark else "#090D16"
+    if wcag_contrast(fg_secondary_hex, card_fill_hex) < 7.2:
+        fg_secondary_hex = "#F1F5F9" if is_dark else "#111827"
+    if wcag_contrast(badge_text_hex, badge_fill_hex) < 7.2:
+        badge_text_hex = "#FFFFFF" if is_dark else "#090D16"
+
+    sx = sw_emu / 960.0
+    sy = sh_emu / 540.0
+
+    def _px(pt_x: float) -> int:
+        return int(round(pt_x * sx))
+
+    def _py(pt_y: float) -> int:
+        return int(round(pt_y * sy))
+
+    existing_ids = [
+        int(nv.get("id", "1"))
+        for nv in sp_tree.findall(f".//{{{P_NS}}}cNvPr")
+        if (nv.get("id") or "").isdigit()
+    ]
+    next_id = max(existing_ids or [10]) + 1
+
+    def _alloc_id() -> int:
+        nonlocal next_id
+        cid = next_id
+        next_id += 1
+        return cid
+
+    if target_scene == "toc":
+        k_ch = max(2, min(8, int(toc_chapters or 4)))
+        # Header backing card + left accent bar + 2 crisp header text slots
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_toc_hdr_panel",
+                _px(60.0),
+                _py(30.0),
+                _px(840.0),
+                _py(76.0),
+                prst="roundRect",
+                round_adj=10000,
+                fill_hex=card_fill_hex,
+                line_hex=card_border_hex,
+                line_w_emu=12700,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_toc_hdr_bar",
+                _px(60.0),
+                _py(42.0),
+                _px(5.0),
+                _py(52.0),
+                prst="rect",
+                fill_hex=accent_bar_hex,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_toc_title",
+                _px(82.0),
+                _py(34.0),
+                _px(360.0),
+                _py(44.0),
+                text="汇报目录",
+                font_pt=28.0,
+                bold=True,
+                text_hex=fg_primary_hex,
+                ea_font=fonts["title_ea"],
+                latin_font=fonts["title_latin"],
+                align="l",
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_toc_subtitle",
+                _px(84.0),
+                _py(76.0),
+                _px(280.0),
+                _py(24.0),
+                text="CONTENTS",
+                font_pt=12.0,
+                bold=True,
+                text_hex=fg_secondary_hex,
+                ea_font=fonts["heading_ea"],
+                latin_font=fonts["title_latin"],
+                align="l",
+            )
+        )
+
+        if k_ch <= 6:
+            area_top = 124.0
+            area_bot = 496.0
+            avail_h = area_bot - area_top
+            gap_y = 14.0 if k_ch <= 4 else (10.0 if k_ch == 5 else 8.0)
+            row_h = min(66.0, (avail_h - gap_y * (k_ch - 1)) / float(k_ch))
+            total_stack_h = row_h * k_ch + gap_y * (k_ch - 1)
+            start_y = area_top + max(0.0, (avail_h - total_stack_h) * 0.5)
+            badge_h = min(34.0, row_h - 14.0)
+            title_pt = 20.0 if k_ch <= 5 else 18.0
+            badge_pt = 15.0 if k_ch <= 5 else 13.5
+
+            for idx_c in range(1, k_ch + 1):
+                ry = start_y + (idx_c - 1) * (row_h + gap_y)
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_card_{idx_c:02d}",
+                        _px(60.0),
+                        _py(ry),
+                        _px(840.0),
+                        _py(row_h),
+                        prst="roundRect",
+                        round_adj=12000,
+                        fill_hex=card_fill_hex,
+                        line_hex=card_border_hex,
+                        line_w_emu=12700,
+                    )
+                )
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_badge_{idx_c:02d}",
+                        _px(82.0),
+                        _py(ry + (row_h - badge_h) * 0.5),
+                        _px(62.0),
+                        _py(badge_h),
+                        prst="roundRect",
+                        round_adj=16000,
+                        fill_hex=badge_fill_hex,
+                        line_hex=badge_border_hex,
+                        line_w_emu=12700,
+                        text=f"{idx_c:02d}",
+                        font_pt=badge_pt,
+                        bold=True,
+                        text_hex=badge_text_hex,
+                        ea_font=fonts["heading_ea"],
+                        latin_font=fonts["title_latin"],
+                        align="ctr",
+                    )
+                )
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_item_{idx_c:02d}",
+                        _px(162.0),
+                        _py(ry + (row_h - 36.0) * 0.5),
+                        _px(712.0),
+                        _py(36.0),
+                        text=_SYNTH_TOC_PLACEHOLDERS[(idx_c - 1) % len(_SYNTH_TOC_PLACEHOLDERS)],
+                        font_pt=title_pt,
+                        bold=True,
+                        text_hex=fg_primary_hex,
+                        ea_font=fonts["heading_ea"],
+                        latin_font=fonts["heading_latin"],
+                        align="l",
+                    )
+                )
+        else:
+            # 7..8 chapters: clean 2-column row-major reading order (01 left, 02 right on row 1; 03 left, 04 right on row 2...)
+            n_rows = (k_ch + 1) // 2
+            row_h = 64.0
+            gap_y = 14.0
+            total_h = n_rows * row_h + (n_rows - 1) * gap_y
+            start_y = 128.0 + max(0.0, (366.0 - total_h) * 0.5)
+            col_w = 408.0
+            col_xs = (60.0, 492.0)
+            for idx_c in range(1, k_ch + 1):
+                r_i = (idx_c - 1) // 2
+                c_i = (idx_c - 1) % 2
+                cx_pt = col_xs[c_i]
+                ry = start_y + r_i * (row_h + gap_y)
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_card_{idx_c:02d}",
+                        _px(cx_pt),
+                        _py(ry),
+                        _px(col_w),
+                        _py(row_h),
+                        prst="roundRect",
+                        round_adj=12000,
+                        fill_hex=card_fill_hex,
+                        line_hex=card_border_hex,
+                        line_w_emu=12700,
+                    )
+                )
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_badge_{idx_c:02d}",
+                        _px(cx_pt + 16.0),
+                        _py(ry + 15.0),
+                        _px(54.0),
+                        _py(34.0),
+                        prst="roundRect",
+                        round_adj=16000,
+                        fill_hex=badge_fill_hex,
+                        line_hex=badge_border_hex,
+                        line_w_emu=12700,
+                        text=f"{idx_c:02d}",
+                        font_pt=14.0,
+                        bold=True,
+                        text_hex=badge_text_hex,
+                        ea_font=fonts["heading_ea"],
+                        latin_font=fonts["title_latin"],
+                        align="ctr",
+                    )
+                )
+                sp_tree.append(
+                    _make_synth_sp(
+                        _alloc_id(),
+                        f"openppt_synth_toc_item_{idx_c:02d}",
+                        _px(cx_pt + 82.0),
+                        _py(ry + 14.0),
+                        _px(col_w - 96.0),
+                        _py(36.0),
+                        text=_SYNTH_TOC_PLACEHOLDERS[(idx_c - 1) % len(_SYNTH_TOC_PLACEHOLDERS)],
+                        font_pt=17.0,
+                        bold=True,
+                        text_hex=fg_primary_hex,
+                        ea_font=fonts["heading_ea"],
+                        latin_font=fonts["heading_latin"],
+                        align="l",
+                    )
+                )
+
+    elif target_scene == "section_divider":
+        ord_val = max(1, int(divider_ordinal or 1))
+        # Backing stage panel (< 0.35 slide_area so shell_harmonizer never mistakes it for a full-bleed backdrop)
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_div_panel",
+                _px(90.0),
+                _py(146.0),
+                _px(780.0),
+                _py(228.0),
+                prst="roundRect",
+                round_adj=8000,
+                fill_hex=card_fill_hex,
+                line_hex=card_border_hex,
+                line_w_emu=15875,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_div_accent_bar",
+                _px(90.0),
+                _py(170.0),
+                _px(6.0),
+                _py(180.0),
+                prst="rect",
+                fill_hex=accent_bar_hex,
+            )
+        )
+        # Exactly 3 clean editable slots: PART 01..0K badge + 38pt chapter title + 17pt 1-line subtitle
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_div_badge",
+                _px(126.0),
+                _py(168.0),
+                _px(138.0),
+                _py(36.0),
+                prst="roundRect",
+                round_adj=16000,
+                fill_hex=badge_fill_hex,
+                line_hex=badge_border_hex,
+                line_w_emu=12700,
+                text=f"PART {ord_val:02d}",
+                font_pt=15.0,
+                bold=True,
+                text_hex=badge_text_hex,
+                ea_font=fonts["heading_ea"],
+                latin_font=fonts["title_latin"],
+                align="ctr",
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_div_title",
+                _px(126.0),
+                _py(218.0),
+                _px(708.0),
+                _py(68.0),
+                text="核心技术架构与关键方法",
+                font_pt=38.0,
+                bold=True,
+                text_hex=fg_primary_hex,
+                ea_font=fonts["title_ea"],
+                latin_font=fonts["title_latin"],
+                align="l",
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_div_subtitle",
+                _px(126.0),
+                _py(298.0),
+                _px(708.0),
+                _py(42.0),
+                text="围绕关键挑战展开系统设计与量化验证",
+                font_pt=17.0,
+                bold=False,
+                text_hex=fg_secondary_hex,
+                ea_font=fonts["body_ea"],
+                latin_font=fonts["body_latin"],
+                align="l",
+            )
+        )
+
+    elif target_scene == "closing":
+        # Centered backing stage panel (< 0.35 slide_area) + top accent rule + 2 clean centered slots
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_closing_panel",
+                _px(100.0),
+                _py(152.0),
+                _px(760.0),
+                _py(228.0),
+                prst="roundRect",
+                round_adj=8000,
+                fill_hex=card_fill_hex,
+                line_hex=card_border_hex,
+                line_w_emu=15875,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_closing_bar",
+                _px(424.0),
+                _py(178.0),
+                _px(112.0),
+                _py(4.0),
+                prst="rect",
+                fill_hex=accent_bar_hex,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_closing_title",
+                _px(130.0),
+                _py(198.0),
+                _px(700.0),
+                _py(76.0),
+                text="感谢聆听 敬请指正",
+                font_pt=44.0,
+                bold=True,
+                text_hex=fg_primary_hex,
+                ea_font=fonts["title_ea"],
+                latin_font=fonts["title_latin"],
+                align="ctr",
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_closing_subtitle",
+                _px(160.0),
+                _py(290.0),
+                _px(640.0),
+                _py(42.0),
+                text="汇报团队署名与核心致谢信息",
+                font_pt=17.0,
+                bold=False,
+                text_hex=fg_secondary_hex,
+                ea_font=fonts["body_ea"],
+                latin_font=fonts["body_latin"],
+                align="ctr",
+            )
+        )
+
+
 def _scale_shape_element_if_needed(ch: ET._Element, donor_sz: Tuple[int, int], anchor_sz: Tuple[int, int]) -> None:
     dcx, dcy = donor_sz
     acx, acy = anchor_sz
@@ -1259,7 +2027,12 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
 
         new_slide_paths: list[str] = []
         bg_transplanted = 0
+        slides_synthesized = 0
         section_divider_ord = 0
+        seq_dividers_total = sum(1 for it_s in seq if str(it_s.get("target_scene") or "") == "section_divider")
+        default_toc_chapters = seq_dividers_total if seq_dividers_total >= 2 else 4
+        anchor_media_usage = _count_media_usage_across_slides(anchor_orig_map, anchor_slides)
+        base_synth_fonts = _resolve_anchor_fonts_for_synthesis(recipe.get("font_profile"), anchor_orig_map, anchor_slides)
 
         for out_i, item in enumerate(seq, start=1):
             raw_src = str(Path(item["src"]).resolve())
@@ -1274,6 +2047,8 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
 
             orig_slide_part = d_slides[pno - 1]
             is_anchor = src_abs == anchor_abs
+            is_synth = str(item.get("source_role") or "") == "anchor_synth"
+            target_sc_str = str(item.get("target_scene") or "")
             tag_pref = f"anc{out_i}" if is_anchor else f"dnr{out_i}"
 
             sl_root = ET.fromstring(d_map[orig_slide_part])
@@ -1284,6 +2059,17 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                 else ET.Element(f"{{{REL_NS}}}Relationships")
             )
             dest_slide_part = f"ppt/slides/slide{out_i}.xml"
+            kept_synth_rids: Optional[Set[str]] = None
+            if is_synth and target_sc_str in ("toc", "section_divider", "closing"):
+                src_media_usage = anchor_media_usage if is_anchor else _count_media_usage_across_slides(d_map, d_slides)
+                kept_synth_rids = _strip_slide_for_same_master_synthesis(
+                    sl_root,
+                    orig_slide_part,
+                    d_map,
+                    d_sz,
+                    target_scene=target_sc_str,
+                    media_usage_counts=src_media_usage,
+                )
             used_rids = {r.get("Id") for r in sl_rels}
 
             orig_rel_els = list(sl_rels)
@@ -1363,6 +2149,9 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                         rel.set("Target", posixpath.relpath(use_lay, "ppt/slides"))
                     continue
                 if rtype.endswith("/slide"):
+                    sl_rels.remove(rel)
+                    continue
+                if kept_synth_rids is not None and (rel.get("Id") or "") not in kept_synth_rids:
                     sl_rels.remove(rel)
                     continue
                 tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
@@ -1495,9 +2284,33 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                         if grafted_dark:
                             bg_transplanted += 1
 
-            if str(item.get("target_scene") or "") == "section_divider":
+            if target_sc_str == "section_divider":
                 section_divider_ord += 1
-                _normalize_section_divider_ordinal(sl_root, section_divider_ord, anchor_sz)
+                if not is_synth:
+                    _normalize_section_divider_ordinal(sl_root, section_divider_ord, anchor_sz)
+
+            if is_synth and target_sc_str in ("toc", "section_divider", "closing"):
+                if not is_anchor:
+                    _scale_top_level_shapes_if_needed(sl_root, d_sz, anchor_sz)
+                item_fonts = (
+                    _resolve_anchor_fonts_for_synthesis(item.get("font_profile"), anchor_orig_map, anchor_slides)
+                    if item.get("font_profile")
+                    else base_synth_fonts
+                )
+                eff_toc_k = int(item.get("toc_chapters") or default_toc_chapters)
+                eff_div_ord = section_divider_ord if target_sc_str == "section_divider" else int(item.get("divider_ordinal") or 1)
+                _synthesize_same_master_slide(
+                    sl_root,
+                    target_scene=target_sc_str,
+                    dest_map=dest_map,
+                    dest_slide_part=dest_slide_part,
+                    sl_rels=sl_rels,
+                    slide_sz=anchor_sz,
+                    fonts=item_fonts,
+                    toc_chapters=eff_toc_k,
+                    divider_ordinal=eff_div_ord,
+                )
+                slides_synthesized += 1
 
             _sanitize_slide_xml_tree(sl_root)
             dest_map[dest_slide_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
@@ -1550,6 +2363,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             "out_pptx": str(Path(target_out).resolve()),
             "slides": len(new_slide_paths),
             "bg_transplanted": bg_transplanted,
+            "slides_synthesized": slides_synthesized,
             "donors_recolored": len(recolored_srcs),
             **gc_stats,
         }

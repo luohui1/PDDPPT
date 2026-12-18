@@ -357,6 +357,7 @@ def _build_slide_rewrite_entries(
     mt_idx = 0
     num_idx = 1
     title_assigned = False
+    closing_title_assigned = False
 
     slots_out: dict[str, Any] = {}
     for sl in sorted_slots:
@@ -388,7 +389,13 @@ def _build_slide_rewrite_entries(
             else:
                 hidden.append(sid)
         elif role == "closing_title":
-            slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 12.0))
+            if not closing_title_assigned:
+                slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 12.0))
+                closing_title_assigned = True
+            elif orig_text and all(ord(c) < 128 for c in orig_text):
+                slots_out[sid] = "THANK YOU"
+            else:
+                slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
         elif role == "closing_subtitle":
             slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
         elif role == "slide_title":
