@@ -13,6 +13,7 @@
 [![3D Charts 22](https://img.shields.io/badge/原生图表-22%20款%203D%2F2.5D-C2410C?style=flat)](#charts)
 [![Agent Ready](https://img.shields.io/badge/接入-CLI%20%7C%20Skill%20%7C%20MCP-6D28D9?style=flat)](#agent-skill)
 [![Non-Commercial](https://img.shields.io/badge/许可-仅限学习科研%20(非商用)-B91C1C?style=flat)](#license)
+[![LINUX DO](https://img.shields.io/badge/友链-LINUX%20DO-0F172A?style=flat)](https://linux.do/)
 
 **简体中文** | **[English](README_EN.md)**
 
@@ -23,7 +24,7 @@
 [CLI 用法](#cli) |
 [使用说明](#license) |
 [Star History](#star-history) |
-[LINUX DO 社区](https://linux.do/)
+[友情链接](#links)
 
 </div>
 
@@ -221,3 +222,11 @@ openppt rewrite work/assembled.pptx \
     </picture>
   </a>
 </div>
+
+---
+
+<a id="links"></a>
+
+## 友情链接
+
+- **[LINUX DO](https://linux.do/)** — 新的理想型技术与 AI 交流社区（真诚、友善、团结、专业，共建你我引以为荣之社区）

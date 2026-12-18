@@ -13,6 +13,7 @@
 [![3D Charts 22](https://img.shields.io/badge/Native%20Charts-22%203D%2F2.5D-C2410C?style=flat)](#charts)
 [![Agent Ready](https://img.shields.io/badge/Interfaces-CLI%20%7C%20Skill%20%7C%20MCP-6D28D9?style=flat)](#agent-skill)
 [![Non-Commercial](https://img.shields.io/badge/License-Academic%20%26%20Study%20Only-B91C1C?style=flat)](#license)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-0F172A?style=flat)](https://linux.do/)
 
 **[简体中文](README.md)** | **English**
 
@@ -22,7 +23,8 @@
 [Agent Setup](#agent-skill) |
 [CLI Usage](#cli) |
 [License](#license) |
-[Star History](#star-history)
+[Star History](#star-history) |
+[Friendly Links](#links)
 
 </div>
 
@@ -219,3 +221,11 @@ Includes **22 native editable chart types** (`cylinder_3d`, `cylinder_target_3d`
     </picture>
   </a>
 </div>
+
+---
+
+<a id="links"></a>
+
+## Friendly Links
+
+- **[LINUX DO](https://linux.do/)** — Technology & AI developer community (`https://linux.do/`)
