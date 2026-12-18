@@ -1,7 +1,7 @@
 """OpenPPT: Corpus-distilled dual-flagship native editable PPTX generation engine."""
 from __future__ import annotations
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 from .errors import LayoutOverflowError, OpenPPTError, PackageError, VaultError
 

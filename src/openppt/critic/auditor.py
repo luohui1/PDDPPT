@@ -1437,12 +1437,25 @@ def inspect_package_visual_risks(
         table_frames: list[tuple[ET._Element, tuple[float, float, float, float]]] = []
         chart_count = 0
         connector_or_arrow_count = 0
+        arrow_or_routed_connector_count = 0
         compact_node_count = 0
 
         for z_idx, (ln, el, bx) in enumerate(slide_nodes):
             if ln == "cxnSp":
                 if bx[2] >= 6.0 or bx[3] >= 6.0:
                     connector_or_arrow_count += 1
+                    prst_c = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}prstGeom")
+                    prst_cnm = (prst_c.get("prst") or "") if prst_c is not None else ""
+                    ln_c = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln")
+                    has_cxn_arrow = False
+                    if ln_c is not None:
+                        he_c = ln_c.find(f"{{{A_NS}}}headEnd")
+                        te_c = ln_c.find(f"{{{A_NS}}}tailEnd")
+                        has_cxn_arrow = any(
+                            e is not None and (e.get("type") or "none") != "none" for e in (he_c, te_c)
+                        )
+                    if has_cxn_arrow or (prst_cnm and prst_cnm not in ("line", "straightConnector1")):
+                        arrow_or_routed_connector_count += 1
                 continue
             if bx[2] <= 2.0 or bx[3] <= 2.0 or bx[0] >= sw_pt - 2.0 or bx[1] >= sh_pt - 2.0:
                 continue
@@ -1459,6 +1472,8 @@ def inspect_package_visual_risks(
                     )
                 if prst_nm in _ARROW_OR_LINE_PRESETS or has_arrow_end:
                     connector_or_arrow_count += 1
+                    if has_arrow_end or prst_nm not in ("line", "straightConnector1"):
+                        arrow_or_routed_connector_count += 1
                 if bx[2] <= 280.0 and bx[3] <= 145.0 and (bx[2] * bx[3]) >= 180.0:
                     compact_node_count += 1
                 if el.find(f".//{{{_MATH_NS}}}oMath") is not None:
@@ -2033,7 +2048,16 @@ def inspect_package_visual_risks(
             )
         )
         if is_toc_target and not is_custom_tpl:
-            if table_frames or chart_count > 0 or (compact_node_count >= 10 and connector_or_arrow_count >= 4):
+            has_explicit_toc_banner = any(
+                _TOC_BANNER_RE.match(re.sub(r"\s+", "", t)) or ("目录" in t) or ("CATALOG" in t.upper()) or ("CONTENTS" in t.upper())
+                for _, _, _, t in text_shapes
+            )
+            eff_diag_connectors = (
+                arrow_or_routed_connector_count
+                if (s_no in (2, 3) and has_explicit_toc_banner)
+                else connector_or_arrow_count
+            )
+            if table_frames or chart_count > 0 or (compact_node_count >= 10 and eff_diag_connectors >= 4):
                 risks.append({
                     "slide": s_no,
                     "type": "diagram_or_data_as_toc",

@@ -38,31 +38,29 @@ from ..rewriter.slot_contract import (
 from ..visuals import compile_visual_constraints
 
 _CLOSING_HDR_RE = re.compile(
-    r"(?:^(?:感谢|致谢|谢谢|敬请|欢迎(?:各位)?(?:老师|专家)?(?:批评|指导)|汇报完毕|报告完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)"
-    r"|(?:感谢聆听|感谢观看|敬请(?:各位)?(?:专家|老师|评委)?(?:批评)?指正|谢谢观看|欢迎各位老师指导))",
+    r"(?:^(?:感谢|衷心感谢|诚挚感谢|致谢|谢谢|敬请|欢迎(?:各位)?(?:老师|专家)?(?:批评|指导)|汇报完毕|报告完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)"
+    r"|(?:感谢聆听|感谢观看|衷心感谢|感谢(?:各位)?(?:专家|老师|评委|领导)|敬请(?:各位)?(?:专家|老师|评委)?(?:批评)?指正|谢谢观看|欢迎各位老师指导))",
     re.IGNORECASE,
 )
 _CLOSING_DISQUALIFY_HDR_RE = re.compile(
-    r"(互联网\+|创新创业大赛|挑战杯|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]"
-    r"|项目过程成果|论文成果|团队创新成果|技能大赛|XX学院|XX系|XX级)",
+    r"(项目过程成果|论文成果|团队创新成果|经费预算|预算详情|参考文献（|^参考文献$)",
     re.IGNORECASE,
 )
 _TOC_HDR_RE = re.compile(
-    r"^(?:目录|汇报目录|报告目录|目录导航|汇报提纲|报告提纲|提纲|导航|CONTENTS?|CATALOG|OUTLINE|INDEX)\b",
+    r"^(?:目\s*录|汇报目录|报告目录|目录导航|汇报提纲|报告提纲|提\s*纲|导\s*航|CONTENTS?|CATALOG|OUTLINE|INDEX)\b",
     re.IGNORECASE,
 )
 _TOC_EXPLICIT_KW_RE = re.compile(
-    r"(?:(?:^|[\s|/：:【\[（(])(?:汇报目录|报告目录|目录导航|汇报提纲|报告提纲|章节目录|章节导航|目录|提纲|导航)(?:$|[\s|/：:】\]）)])"
+    r"(?:(?:^|[\s|/：:【\[（(])(?:汇报目录|报告目录|目录导航|汇报提纲|报告提纲|章节目录|章节导航|目\s*录|提\s*纲|导\s*航)(?:$|[\s|/：:】\]）)])"
     r"|\b(?:CONTENTS?|CATALOG|OUTLINE|INDEX|TABLE\s+OF\s+CONTENTS)\b)",
     re.IGNORECASE,
 )
 _NON_TOC_CONTENT_HDR_RE = re.compile(
-    r"(目标客[户群]|目标用户|客户细分|受众类别|融资(?:计划|占比|需求|用途|结构)?|股权(?:结构|架构|分配)"
-    r"|财务(?:预测|结构|规划)|业绩预测|盈利模式|收入来源|商业模式|市场(?:容量|规模|痛点|空间)|竞品(?:分析|对比)"
-    r"|政策(?:背景|支持)|拟解决的(?:关键)?(?:科学)?问题|行业痛点|痛点分析|立项依据与研究现状|国内外研究现状"
-    r"|项目考核指标|考核目标|经费预算|项目成果展示|成果展示|团队荣誉|核心团队|核心成员|指导老师|专业顾问"
-    r"|项目研究团队|项目主持人|研发团队与工作基础|工作基础与平台条件|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]"
-    r"|^基本信息$|^\s*\d+\.\d+\b|^\s*[1-9]\s*[.、]?\s*\S+\s*[┃|])",
+    r"(^(?:目标客[户群]|目标用户|客户细分|受众类别|融资(?:计划|占比|需求|用途|结构)|股权(?:结构|架构|分配)"
+    r"|财务(?:预测|结构|规划)|业绩预测|拟解决的(?:关键)?(?:科学)?问题|立项依据与研究现状|国内外研究现状"
+    r"|项目考核指标|考核目标|经费预算|项目成果展示|成果展示|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]|基本信息)$"
+    r"|依托单位\s*[：:]|完成单位\s*[：:]|申报单位\s*[：:]"
+    r"|^\s*\d+\.\d+\b|^\s*[1-9]\s*[.、]?\s*\S+\s*[┃|])",
     re.IGNORECASE,
 )
 _NAV_HELP_OR_PROMO_RE = re.compile(
@@ -80,7 +78,7 @@ _CV_YEAR_RANGE_HDR_RE = re.compile(r"^\s*(?:19|20)\d{2}\s*[-—~至]\s*(?:19|20)
 _HONORIFIC_TITLE_RE = re.compile(r"(院士|教授|副教授|研究员|博士生导师|讲师|主任医师)")
 _PSEUDO_DIVIDER_SHOWCASE_RE = re.compile(
     r"(经费预算|预算详情|考核目标|考核完成情况|项目成果展示|成果展示|获得的奖项|荣誉证书"
-    r"|授权发明专利|发表文章|知识产权|产品展示|产品性能认证|项目查重)",
+    r"|授权发明专利|发表文章|知识产权|产品展示|产品性能认证|项目查重|服务成果|真实运用|实地调研)",
     re.IGNORECASE,
 )
 _PSEUDO_TOC_DIAGRAM_RE = re.compile(
@@ -157,6 +155,7 @@ _FIXED_TOC_TOKENS = frozenset({
     "CONTENTS",
     "CONTENT",
     "CATALOG",
+    "CATALOGUE",
     "OUTLINE",
     "INDEX",
     "AGENDA",
@@ -630,13 +629,6 @@ def is_true_closing_meta(
 
     n_t = _count_meta(slide_meta.get("n_t"))
     fillable_n = int(slide_meta["fillable_slots"]) if slide_meta.get("fillable_slots") is not None else n_t
-    if not (1 <= fillable_n <= 5):
-        return False
-
-    u_sum = float(slide_meta.get("u_sum") or 0.0)
-    if u_sum > 85.0:
-        return False
-
     hdr = str(slide_meta.get("hdr") or "").strip()
     preview_joined = " ".join(str(x) for x in (slide_meta.get("preview_texts") or []))
     all_txt = str(slide_meta.get("all_text") or "")
@@ -645,21 +637,42 @@ def is_true_closing_meta(
         return False
 
     has_thank_marker = bool(_CLOSING_HDR_RE.search(hdr) or _CLOSING_HDR_RE.search(corpus))
-    if has_thank_marker:
-        return True
-    if orig_sc != "closing":
+    is_sym_closing = bool(slide_meta.get("is_symmetrical_final_closing"))
+    is_trusted_closing = orig_sc == "closing" or has_thank_marker or is_sym_closing
+    # Reject 0-text / 1-empty-box baked brand slogan bitmaps (e.g. 10-高空外墙清洁无人机 p22 n_t=1 hdr='')
+    if fillable_n <= 1 and not corpus:
+        return False
+    # Allow native designer closing slides with split-char calligraphy titles + metadata pills (slot_contract shields >4 slots automatically),
+    # while still rejecting 18-25 slot multi-card achievement grids (e.g. 38-绿之源 20-card wall).
+    has_hero_calligraphy = int(slide_meta.get("sc_big") or 0) >= 2 or float(slide_meta.get("max_pt") or 0.0) >= 60.0
+    max_closing_slots = 17 if (is_trusted_closing and has_hero_calligraphy) else (7 if is_trusted_closing else 5)
+    if not (1 <= fillable_n <= max_closing_slots):
         return False
 
+    u_sum = float(slide_meta.get("u_sum") or 0.0)
+    max_closing_u = 230.0 if (has_thank_marker and fillable_n <= 10) else (120.0 if is_trusted_closing else 75.0)
+    if u_sum > max_closing_u:
+        return False
+
+    if has_thank_marker:
+        return True
+    if orig_sc != "closing" and not is_sym_closing:
+        return False
+
+    has_known_cpics = slide_meta.get("content_pics") is not None
     n_pic = _count_meta(
         slide_meta.get("content_pics")
-        if slide_meta.get("content_pics") is not None
+        if has_known_cpics
         else (slide_meta.get("pics") if "pics" in slide_meta else slide_meta.get("pic"))
     )
-    if not corpus and n_pic >= 4:
+    if not corpus and n_pic >= 1:
         return False
-    if slide_meta.get("content_pics") is not None and int(slide_meta.get("content_pics") or 0) > 2:
-        return False
-    return n_pic <= (3 if mode == "scientific" else 5)
+    if has_known_cpics:
+        return int(slide_meta.get("content_pics") or 0) <= (4 if mode == "scientific" else 6)
+    if mode == "scientific":
+        return n_pic <= 4
+    # In un-enriched flagship catalog metadata, `pic` counts decorative 3D light particles/rings/pedestals (often 10..28)
+    return True
 
 
 def is_true_toc_meta(
@@ -691,8 +704,6 @@ def is_true_toc_meta(
     n_tb = _count_meta(slide_meta.get("tables"))
     if n_ch > 0 or n_tb > 0:
         return False
-    if slide_meta.get("cxn_sp") is not None and int(slide_meta.get("cxn_sp") or 0) > 4:
-        return False
 
     hdr = str(slide_meta.get("hdr") or "").strip()
     slot_txts: list[str] = []
@@ -703,6 +714,12 @@ def is_true_toc_meta(
     all_txt = str(slide_meta.get("all_text") or "").strip()
     has_full_text = bool(all_txt or slot_txts)
     hdr_corpus = " ".join(part for part in (hdr, " ".join(slot_txts), all_txt) if part).strip()
+    has_explicit_hdr_kw = bool(_TOC_HDR_RE.search(hdr) or _TOC_EXPLICIT_KW_RE.search(hdr_corpus))
+
+    # Scientific pathway diagrams on p>=3 have many connectors; authentic p=2 TOCs often use 6..12 horizontal divider lines
+    max_cxn = 14 if (pno == 2 and (has_explicit_hdr_kw or (mode != "scientific" and orig_sc == "toc"))) else 4
+    if slide_meta.get("cxn_sp") is not None and int(slide_meta.get("cxn_sp") or 0) > max_cxn:
+        return False
 
     if _NAV_HELP_OR_PROMO_RE.search(hdr_corpus):
         return False
@@ -711,30 +728,33 @@ def is_true_toc_meta(
     if _PSEUDO_DIVIDER_SHOWCASE_RE.search(hdr_corpus):
         return False
 
-    has_explicit_hdr_kw = bool(_TOC_HDR_RE.search(hdr))
     if _NON_TOC_CONTENT_HDR_RE.search(hdr) and not has_explicit_hdr_kw:
         return False
 
     n_t = _count_meta(slide_meta.get("n_t"))
     u_sum = float(slide_meta.get("u_sum") or 0.0)
     n_pic = _count_meta(slide_meta.get("pics") if "pics" in slide_meta else (slide_meta.get("pic") if "pic" in slide_meta else slide_meta.get("n_pic")))
-    if n_t < 3 or (u_sum > 185.0 and "输入内容" in hdr_corpus) or (u_sum > 135.0 and not has_explicit_hdr_kw):
+    is_front_explicit_toc = pno in (2, 3) and bool(_TOC_HDR_RE.search(hdr))
+    if n_t < 3 or (not is_front_explicit_toc and u_sum > 185.0 and "输入内容" in hdr_corpus) or (u_sum > 145.0 and not has_explicit_hdr_kw):
         return False
-    if mode == "scientific" and n_pic >= 6:
+    if mode == "scientific" and n_pic >= 8 and not has_explicit_hdr_kw:
         return False
-    if mode != "scientific" and n_pic >= 12:
+    if mode != "scientific" and n_pic >= 16 and not has_explicit_hdr_kw:
         return False
 
-    has_explicit_kw = has_explicit_hdr_kw or bool(_TOC_EXPLICIT_KW_RE.search(hdr_corpus))
+    has_explicit_kw = has_explicit_hdr_kw
     has_chapters = has_monotonic_chapter_list(hdr_corpus, slot_txts or ([hdr] if hdr else None), min_chapters=3)
     if has_explicit_kw or has_chapters:
         if not has_explicit_hdr_kw and not has_chapters and _NON_TOC_CONTENT_HDR_RE.search(hdr_corpus):
             return False
         return True
 
-    if not has_full_text and orig_sc == "toc" and 2 <= pno <= 4 and 4 <= n_t <= 20 and u_sum <= 95.0:
-        if not _NON_TOC_CONTENT_HDR_RE.search(hdr_corpus):
-            return True
+    # Authentic designer p=2..3 TOC slides where "目录" is a graphical emblem/icon and text boxes hold 3..6 short chapter titles (e.g. 46-智灾先锋 p2)
+    if orig_sc == "toc" and 2 <= pno <= 3 and 4 <= n_t <= 20 and u_sum <= 105.0:
+        if not _NON_TOC_CONTENT_HDR_RE.search(hdr):
+            short_tokens = [tok for tok in (slot_txts or hdr.split()) if 2 <= len(tok.strip()) <= 12]
+            if len(short_tokens) >= 3 or not has_full_text:
+                return True
     return False
 
 
@@ -765,6 +785,8 @@ def is_true_section_divider_meta(
     corpus = f"{hdr} {preview_joined} {all_txt}".strip()
     if _NAV_HELP_OR_PROMO_RE.search(corpus) or _CLOSING_HDR_RE.search(hdr) or _PSEUDO_DIVIDER_SHOWCASE_RE.search(corpus):
         return False
+    if re.search(r"数据来源|资料来源|图表来源|统计口径", corpus):
+        return False
     is_resume, has_p_grid = is_resume_or_portrait_slide_meta(slide_meta)
     if is_resume or has_p_grid:
         return False
@@ -774,30 +796,51 @@ def is_true_section_divider_meta(
     if n_ch > 0 or n_tb > 0:
         return False
 
-    if slide_meta.get("content_pics") is not None:
-        if int(slide_meta.get("content_pics") or 0) > 1:
-            return False
-    else:
-        raw_pics = _count_meta(slide_meta.get("pics") if "pics" in slide_meta else slide_meta.get("pic"))
-        max_raw_pics = 1 if mode == "scientific" else 3
-        if raw_pics > max_raw_pics:
-            return False
-
-    n_t = _count_meta(slide_meta.get("n_t"))
-    fillable_n = int(slide_meta["fillable_slots"]) if slide_meta.get("fillable_slots") is not None else n_t
-    if not (1 <= fillable_n <= 5):
-        return False
-
     if slide_meta.get("fillable_budget_u") is not None:
         budget_u = float(slide_meta["fillable_budget_u"] or 0.0)
     else:
         budget_u = float(slide_meta.get("u_sum") or 0.0)
-    if budget_u > 48.0:
+    max_div_budget = 62.0 if mode == "scientific" else 52.0
+    if budget_u > max_div_budget:
         return False
 
-    if slide_meta.get("max_pt") is not None and float(slide_meta.get("max_pt") or 0.0) > 0.0:
-        if float(slide_meta["max_pt"]) < 20.0:
+    if slide_meta.get("content_pics") is not None:
+        max_cpics = 1 if mode == "scientific" else 2
+        if int(slide_meta.get("content_pics") or 0) > max_cpics:
             return False
+    else:
+        raw_pics = _count_meta(slide_meta.get("pics") if "pics" in slide_meta else slide_meta.get("pic"))
+        if mode == "scientific":
+            if raw_pics > 3:
+                return False
+        elif orig_sc != "section_divider" and raw_pics > 5:
+            return False
+
+    n_t = _count_meta(slide_meta.get("n_t"))
+    has_merged_fillable = slide_meta.get("fillable_slots") is not None
+    fillable_n = int(slide_meta["fillable_slots"]) if has_merged_fillable else n_t
+    has_split_div_chars = not has_merged_fillable and int(slide_meta.get("sc_big") or 0) >= 2
+    max_div_slots = 7 if (mode != "scientific" and has_split_div_chars) else 5
+    if not (1 <= fillable_n <= max_div_slots):
+        return False
+
+    mpt_val = float(slide_meta.get("max_pt") or 0.0) if slide_meta.get("max_pt") is not None else 0.0
+    if slide_meta.get("max_pt") is not None:
+        if mode != "scientific" and mpt_val <= 0.0:
+            return False
+        if mpt_val > 0.0 and mpt_val < 20.0:
+            return False
+
+    has_div_ordinal = bool(
+        _PART_OR_BADGE_NUM_RE.search(corpus)
+        or re.search(r"(?:^|\D)0?[1-8](?:\D|$)|[壹贰叁肆伍陆柒捌]|PART|CHAPTER|SECTION|篇章", corpus, re.IGNORECASE)
+    )
+    if ("—" in hdr or "--" in hdr) and not has_div_ordinal:
+        return False
+    if orig_sc != "section_divider" and _NON_TOC_CONTENT_HDR_RE.search(hdr) and not has_div_ordinal:
+        return False
+    if orig_sc != "section_divider" and not has_div_ordinal and mpt_val < 34.0:
+        return False
 
     return True
 
@@ -966,12 +1009,12 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 if str(s.get("slot_id") or "") not in clos_followers
                 and str(s.get("role_hint") or "") not in ("nav_tab", "footer")
             ]
-            if len(clos_fillable) > 5 or _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or _CLOSING_DISQUALIFY_HDR_RE.search(joined_sample):
+            if len(clos_fillable) > 16 or _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or _CLOSING_DISQUALIFY_HDR_RE.search(joined_sample):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "dense_cards_in_closing_scene",
-                    "detail": f"第 {s_no} 页封底包含 {len(clos_fillable)} 个可填文本框或成果墙文案（封底需为 1..5 个极简致谢槽位）",
+                    "detail": f"第 {s_no} 页封底包含 {len(clos_fillable)} 个可填文本框或成果墙文案（封底不应使用多卡片成果墙）",
                 })
                 continue
 
@@ -1009,8 +1052,8 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
             )
             max_slot_pt = max([float(s.get("max_pt") or 0.0) for s in vis_slots] or [float(ooxml_s.get("max_pt") or 0.0)])
             if _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or (
-                not (1 <= len(fillable_slots) <= 6)
-                or fillable_budget > 56.0
+                not (1 <= len(fillable_slots) <= 7)
+                or fillable_budget > 64.0
                 or (max_slot_pt > 0.0 and max_slot_pt < 20.0)
             ):
                 issues.append({
@@ -1033,7 +1076,18 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "detail": f"第 {s_no} 页目录页混入了图表({len(real_charts)})或表格({len(real_tables)})",
                 })
                 continue
-            if int(ooxml_s.get("cxn_sp") or 0) > 4 or _PSEUDO_TOC_DIAGRAM_RE.search(joined_sample) or _PSEUDO_TOC_DIAGRAM_RE.search(all_slide_text):
+            vis_texts = [str(s.get("text") or "").strip() for s in vis_slots if str(s.get("text") or "").strip()]
+            lead_hdr = vis_texts[0] if vis_texts else ""
+            joined_no_space = "".join(t for t in vis_texts if len(t) == 1)
+            has_toc_kw_live = bool(
+                any(_TOC_HDR_RE.search(vt) for vt in vis_texts)
+                or _TOC_EXPLICIT_KW_RE.search(all_slide_text)
+                or ("目录" in joined_no_space)
+            )
+            has_toc_ch_live = has_monotonic_chapter_list(all_slide_text, vis_texts, min_chapters=3)
+            eff_mode_v = str(contract.get("mode") or "flagship_3d")
+            max_cxn_live = 14 if (has_toc_kw_live or (eff_mode_v != "scientific" and orig_p in (2, 3))) else 4
+            if int(ooxml_s.get("cxn_sp") or 0) > max_cxn_live or _PSEUDO_TOC_DIAGRAM_RE.search(joined_sample) or _PSEUDO_TOC_DIAGRAM_RE.search(all_slide_text):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
@@ -1057,12 +1111,15 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "detail": f"第 {s_no} 页目录页为单章高亮其余发灰的局部过渡页",
                 })
                 continue
-            vis_texts = [str(s.get("text") or "").strip() for s in vis_slots if str(s.get("text") or "").strip()]
-            lead_hdr = vis_texts[0] if vis_texts else ""
-            has_toc_kw_live = bool(_TOC_HDR_RE.search(lead_hdr) or _TOC_EXPLICIT_KW_RE.search(all_slide_text))
-            has_toc_ch_live = has_monotonic_chapter_list(all_slide_text, vis_texts, min_chapters=3)
-            if (not has_toc_kw_live and not has_toc_ch_live) or (
-                _NON_TOC_CONTENT_HDR_RE.search(lead_hdr) and not _TOC_HDR_RE.search(lead_hdr)
+            is_authentic_p2_short_toc = (
+                orig_p in (2, 3)
+                and 3 <= len(vis_texts) <= 18
+                and sum(cjk_units(vt) for vt in vis_texts) <= 115.0
+                and sum(1 for vt in vis_texts if 2 <= len(vt) <= 12) >= 3
+                and not _NON_TOC_CONTENT_HDR_RE.search(lead_hdr)
+            )
+            if (not has_toc_kw_live and not has_toc_ch_live and not is_authentic_p2_short_toc) or (
+                _NON_TOC_CONTENT_HDR_RE.search(lead_hdr) and not has_toc_kw_live
             ):
                 issues.append({
                     "slide": s_no,
@@ -1443,7 +1500,24 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
                         continue
                     if ln == "pic":
                         if 2200.0 <= area < 0.65 * slide_area and min(w, h) >= 34.0:
-                            pic_boxes.append((x, y, w, h))
+                            is_decor_cutout = False
+                            blip_p = el.find(f".//{{{A_NS}}}blip")
+                            rid_p = blip_p.get(f"{{{R_NS}}}embed", "") if blip_p is not None else ""
+                            mp_p = rm_s.get(rid_p, "")
+                            if mp_p and mp_p in zmap:
+                                try:
+                                    with Image.open(io.BytesIO(zmap[mp_p])) as im_p:
+                                        if im_p.mode in ("RGBA", "LA") or "transparency" in im_p.info:
+                                            arr_a = np.asarray(im_p.convert("RGBA").resize((24, 24)), dtype=np.float32)[..., 3]
+                                            edge_a = float(
+                                                np.concatenate([arr_a[0, :], arr_a[-1, :], arr_a[:, 0], arr_a[:, -1]]).mean()
+                                            )
+                                            if float(arr_a.mean()) < 210.0 or edge_a < 150.0:
+                                                is_decor_cutout = True
+                                except Exception:
+                                    pass
+                            if not is_decor_cutout:
+                                pic_boxes.append((x, y, w, h))
                     elif ln == "sp":
                         tx = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
                         if tx:

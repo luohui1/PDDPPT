@@ -1585,6 +1585,14 @@ def expand_and_merge_cluster_in_slide_xml(
             continue
         if set_shape_world_box_pt(sp_el, target_box):
             sp_boxes[lead_id] = target_box
+        # Prevent single-character fade-from-transparent (<a:alpha val="0"/>) WordArt gradients
+        # from blacking out the leading characters when expanded across a multi-character merged title
+        for rpr_el in sp_el.findall(f".//{{{A_NS}}}rPr") + sp_el.findall(f".//{{{A_NS}}}defRPr"):
+            for gf_el in rpr_el.findall(f".//{{{A_NS}}}gradFill"):
+                for al_el in gf_el.findall(f".//{{{A_NS}}}alpha"):
+                    av = al_el.get("val") or ""
+                    if av.isdigit() and int(av) < 85000:
+                        al_el.set("val", "90000")
         ov = slot_overrides.get(lead_id)
         if isinstance(ov, dict) and ov.get("wrap"):
             body_pr = sp_el.find(f"{{{P_NS}}}txBody/{{{A_NS}}}bodyPr")

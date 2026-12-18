@@ -904,11 +904,11 @@ def plan_scientific_deck(
         rich_b = 12.0 if usable_n >= min_rich_s else (4.0 if usable_n >= len(req_scenes) else -28.0)
 
         has_indep_clos = any(int(s.get("p", 0)) > 1 and _sci_slide_affinity(s, "closing", deck=d) > 0 for s in usable_d)
-        clos_b = 12.0 if has_indep_clos else -22.0
+        clos_b = 18.0 if has_indep_clos else -24.0
 
         ready_b = 0.0
         if "toc" in req_canon_set:
-            ready_b += 11.0 if any(_sci_slide_affinity(s, "toc", deck=d) > 0 for s in usable_d) else -14.0
+            ready_b += 18.0 if any(_sci_slide_affinity(s, "toc", deck=d) > 0 for s in usable_d) else -18.0
         if "section_divider" in req_canon_set:
             ready_b += 16.0 if any(is_true_section_divider_meta(s, mode="scientific") for s in usable_d) else -10.0
         if "comparison_table" in req_canon_set:
@@ -996,6 +996,36 @@ def plan_scientific_deck(
         ]
         if clean_sci_gated:
             candidates = clean_sci_gated
+        need_sci_toc = "toc" in req_canon_set
+        need_sci_clos = "closing" in req_canon_set
+
+        def _sci_has_native_toc_and_closing(cand_d: dict[str, Any]) -> bool:
+            us_d = [
+                s for s in cand_d.get("slides", [])
+                if not _is_instruction_or_help_slide(s) and s.get("scene") != "instruction_help"
+            ]
+            toc_ps = {
+                int(s.get("p", 0) or 0)
+                for s in us_d
+                if int(s.get("p", 0) or 0) > 1 and _sci_slide_affinity(s, "toc", deck=cand_d) > 0
+            }
+            clos_ps = {
+                int(s.get("p", 0) or 0)
+                for s in us_d
+                if int(s.get("p", 0) or 0) > 1 and _sci_slide_affinity(s, "closing", deck=cand_d) > 0
+            }
+            eff_need_toc = need_sci_toc and not has_persistent_navbar_deck(cand_d)
+            if eff_need_toc and not toc_ps:
+                return False
+            if need_sci_clos and not clos_ps:
+                return False
+            if eff_need_toc and need_sci_clos and len(toc_ps | clos_ps) < 2:
+                return False
+            return True
+
+        complete_sci_gated = [item for item in candidates if _sci_has_native_toc_and_closing(item[2])]
+        if complete_sci_gated:
+            candidates = complete_sci_gated
     candidates.sort(key=lambda z: (-z[0], -z[1]))
     if anchor_query:
         _, _, anchor = candidates[0]
@@ -1046,10 +1076,58 @@ def plan_scientific_deck(
     plan_slides: list[dict[str, Any]] = []
     donor_decks_used: dict[str, int] = {}
 
+    def _pick_compatible_real_sci_skeleton_donor(target_sc: str) -> tuple[float, dict[str, Any], dict[str, Any]] | None:
+        """Borrow a real designer `toc`, `section_divider`, or `closing` slide of matching academic palette instead of hand-crafting."""
+        if len(bank.get("decks", [])) <= 1:
+            return None
+        if has_navbar_lock and target_sc in ("toc", "section_divider"):
+            return None
+        cands_sk: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+        for dd_raw in bank.get("decks", []):
+            if dd_raw["id"] == anchor["id"]:
+                continue
+            if _dirty_scientific_deck_penalty(dd_raw, topic=topic) >= 50.0:
+                continue
+            if anchor_stem and _sci_stem(dd_raw["name"]) == anchor_stem:
+                continue
+            if dd_raw.get("color_family") != anchor.get("color_family"):
+                continue
+            if target_fam == "nsfc_navy" and any(k in dd_raw["name"] for k in ("粉", "pink")):
+                continue
+            if has_persistent_navbar_deck(dd_raw) and target_sc in ("toc", "section_divider"):
+                continue
+            dd = enrich_deck_slides_from_ooxml(dd_raw)
+            local_b = 22.0 if (dd.get("path") and Path(str(dd["path"])).is_file()) else 0.0
+            reuse_b = 14.0 if dd["rel"] in donor_decks_used else 0.0
+            same_sz_b = 10.0 if tuple(round(x) for x in dd["size_pt"]) == tuple(round(x) for x in anchor["size_pt"]) else -20.0
+            core_b = 14.0 if dd.get("rel") in _SCI_CORE_TEMPLATES else 0.0
+            for ds in dd.get("slides", []):
+                if _is_instruction_or_help_slide(ds):
+                    continue
+                da = _sci_slide_affinity(ds, target_sc, deck=dd)
+                if da <= 0.0:
+                    continue
+                if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
+                    continue
+                cands_sk.append((da + local_b + reuse_b + same_sz_b + core_b, da, dd, ds))
+        if not cands_sk:
+            return None
+        cands_sk.sort(key=lambda z: -z[0])
+        return select_diverse_donor(
+            cands_sk,
+            topic=topic,
+            scene_salt=f"sciskel:{target_sc}",
+            variant=variant,
+            score_window=8.0,
+            max_pool=4,
+        )
+
     # Pre-select a SINGLE canonical section_divider slide on the Anchor deck so all N>=2 chapter dividers
-    # clone the exact same layout; when the Anchor lacks a true section_divider, synthesize on a clean same-master base!
+    # clone the exact same layout. When the Anchor lacks a true section_divider:
+    # - If `deck_max_donors > 0`, borrow 1 canonical same-palette real designer divider;
+    # - Otherwise (`--max-donors 0` default), DO NOT force-add hand-crafted transition boxes — omit `section_divider`!
     canon_divider_slide: dict[str, Any] | None = None
-    canon_synth_divider_base: dict[str, Any] | None = None
+    canon_donor_divider: tuple[float, dict[str, Any], dict[str, Any]] | None = None
     if n_dividers_req >= 1:
         true_divs = [
             s for s in anchor_usable_slides
@@ -1072,20 +1150,28 @@ def plan_scientific_deck(
             )
             if not only_closing:
                 used_anchor_p.add(int(canon_divider_slide["p"]))
-        else:
-            canon_synth_divider_base = _pick_sci_synth_base_slide(anchor, used_anchor_p)
+        elif deck_max_donors > 0 and not has_navbar_lock:
+            canon_donor_divider = _pick_compatible_real_sci_skeleton_donor("section_divider")
+
+        if canon_divider_slide is None and canon_donor_divider is None:
+            if any(_canonical_sci_scene(s_tok) != "section_divider" for s_tok in req_scenes):
+                req_scenes = [s_tok for s_tok in req_scenes if _canonical_sci_scene(s_tok) != "section_divider"]
+                n_dividers_req = 0
+                if "omitted_unsupported_section_divider" not in sequence_repairs:
+                    sequence_repairs.append("omitted_unsupported_section_divider")
 
     toc_chapters_target = n_dividers_req if n_dividers_req >= 2 else 4
     divider_seen_cnt = 0
 
-    for idx, orig_sc in enumerate(req_scenes, start=1):
+    for _raw_idx, orig_sc in enumerate(req_scenes, start=1):
+        out_idx = len(plan_slides) + 1
         sc = _canonical_sci_scene(orig_sc)
         if sc == "section_divider":
             divider_seen_cnt += 1
             if canon_divider_slide is not None:
                 div_aff = _sci_slide_affinity(canon_divider_slide, "section_divider", deck=anchor) or float(canon_divider_slide.get("cool_score", 65.0))
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
                     "source_role": "anchor",
@@ -1104,27 +1190,29 @@ def plan_scientific_deck(
                     "degraded_minimal_divider": False,
                 })
                 continue
-            synth_div_base = canon_synth_divider_base or _pick_sci_synth_base_slide(anchor, used_anchor_p)
-            plan_slides.append({
-                "out_slide": idx,
-                "target_scene": sc,
-                "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
-                "source_role": "anchor_synth",
-                "synth_scene": "section_divider",
-                "divider_ordinal": divider_seen_cnt,
-                "deck_name": anchor["name"],
-                "rel": anchor["rel"],
-                "path": anchor.get("path", ""),
-                "color_family": anchor["color_family"],
-                "orig_p": int(synth_div_base["p"]),
-                "orig_scene": "section_divider",
-                "affinity": 88.0,
-                "hdr": f"PART {divider_seen_cnt:02d}",
-                "n_t": 3,
-                "charts": 0,
-                "tables": 0,
-                "degraded_minimal_divider": False,
-            })
+            if canon_donor_divider is not None:
+                da_div, dd_div, ds_div = canon_donor_divider
+                donor_decks_used[dd_div["rel"]] = donor_decks_used.get(dd_div["rel"], 0) + 1
+                plan_slides.append({
+                    "out_slide": out_idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
+                    "source_role": "donor",
+                    "divider_ordinal": divider_seen_cnt,
+                    "deck_name": dd_div["name"],
+                    "rel": dd_div["rel"],
+                    "path": dd_div.get("path", ""),
+                    "color_family": dd_div["color_family"],
+                    "orig_p": int(ds_div["p"]),
+                    "orig_scene": ds_div["scene"],
+                    "affinity": round(da_div, 1),
+                    "hdr": ds_div.get("hdr", ""),
+                    "n_t": ds_div.get("n_t", 0),
+                    "charts": ds_div.get("charts", 0),
+                    "tables": ds_div.get("tables", 0),
+                    "degraded_minimal_divider": False,
+                })
+                continue
             continue
 
         best_a = 0.0
@@ -1204,7 +1292,7 @@ def plan_scientific_deck(
                 chosen_donor = select_diverse_donor(
                     cands,
                     topic=topic,
-                    scene_salt=f"{idx}:{sc}",
+                    scene_salt=f"{out_idx}:{sc}",
                     variant=variant,
                     score_window=9.5,
                     max_pool=5,
@@ -1214,7 +1302,7 @@ def plan_scientific_deck(
             da_raw, dd_win, ds_win = chosen_donor
             donor_decks_used[dd_win["rel"]] = donor_decks_used.get(dd_win["rel"], 0) + 1
             plan_slides.append({
-                "out_slide": idx,
+                "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
                 "source_role": "donor",
@@ -1233,7 +1321,7 @@ def plan_scientific_deck(
         elif best_s is not None:
             used_anchor_p.add(int(best_s["p"]))
             plan_slides.append({
-                "out_slide": idx,
+                "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
                 "source_role": "anchor",
@@ -1250,10 +1338,36 @@ def plan_scientific_deck(
                 "tables": best_s.get("tables", 0),
             })
         elif sc in ("toc", "closing"):
+            if sc == "toc" and has_navbar_lock and deck_max_donors <= 0 and len(req_scenes) > 2:
+                if "omitted_unsupported_toc" not in sequence_repairs:
+                    sequence_repairs.append("omitted_unsupported_toc")
+                continue
+            borrowed_skel = _pick_compatible_real_sci_skeleton_donor(sc)
+            if borrowed_skel is not None:
+                da_sk, dd_sk, ds_sk = borrowed_skel
+                donor_decks_used[dd_sk["rel"]] = donor_decks_used.get(dd_sk["rel"], 0) + 1
+                plan_slides.append({
+                    "out_slide": out_idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
+                    "source_role": "donor",
+                    "deck_name": dd_sk["name"],
+                    "rel": dd_sk["rel"],
+                    "path": dd_sk.get("path", ""),
+                    "color_family": dd_sk["color_family"],
+                    "orig_p": int(ds_sk["p"]),
+                    "orig_scene": ds_sk["scene"],
+                    "affinity": round(da_sk, 1),
+                    "hdr": ds_sk.get("hdr", ""),
+                    "n_t": ds_sk.get("n_t", 0),
+                    "charts": ds_sk.get("charts", 0),
+                    "tables": ds_sk.get("tables", 0),
+                })
+                continue
             synth_base = _pick_sci_synth_base_slide(anchor, used_anchor_p)
             if sc == "toc":
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": "toc",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["toc"]),
                     "source_role": "anchor_synth",
@@ -1273,7 +1387,7 @@ def plan_scientific_deck(
                 })
             else:
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": "closing",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["closing"]),
                     "source_role": "anchor_synth",
@@ -1354,7 +1468,7 @@ def plan_scientific_deck(
                 if int(fb["p"]) != 1 or sc == "cover":
                     used_anchor_p.add(int(fb["p"]))
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, sc)),
                     "source_role": "anchor_adapt",
@@ -1408,7 +1522,7 @@ def plan_scientific_deck(
             "restraint_score": anc_restraint_sc,
             "sequence_repairs": sequence_repairs,
             "synthesized_slides": synth_slide_nums,
-            "single_master_locked": deck_max_donors == 0,
+            "single_master_locked": deck_max_donors == 0 and not any(ps.get("source_role") == "donor" for ps in plan_slides),
             "navbar_locked": has_navbar_lock,
             "has_true_section_divider": any(is_true_section_divider_meta(s, mode="scientific") for s in anchor_usable_slides),
         },

@@ -233,19 +233,36 @@ def test_section_divider_whitelist_rejects_cert_shelves_budget_tables_and_clones
     assert slide_meta_satisfies_scene({**true_sd, "max_pt": 16.0}, "section_divider", mode="flagship_3d") is False
 
     # On 红色-重点项目结题答辩 (which has 0 true section dividers, only cert shelves p13-15 & budget tables p16-17),
-    # requesting 2 section_divider slides must NEVER pick p13/14/15/16/17 and must clone 1 clean minimal page!
+    # default single-master mode (max_donors=0) must NEVER force-add fake dividers or pick p13/14/15/16/17 — it omits section_divider;
+    # and when max_donors=1 is enabled, it borrows 1 canonical real crimson_award designer divider!
     sb = build_or_load_scientific_bank()
     plan_red = plan_scientific_deck(
         "仿生多孔骨修复材料结题汇报",
         anchor_query="红色-重点项目结题答辩",
         scenes=["cover", "toc", "section_divider", "pain_points", "section_divider", "process_workflow", "closing"],
+        max_donors=0,
         bank=sb,
         record_usage=False,
     )
     div_ps = [int(s["orig_p"]) for s in plan_red["slides"] if s["target_scene"] == "section_divider"]
-    assert len(div_ps) == 2
-    assert len(set(div_ps)) == 1
-    assert div_ps[0] not in {9, 13, 14, 15, 16, 17}, f"Must never pick cert shelf or budget table, got P{div_ps[0]}"
+    assert div_ps == []
+    assert "omitted_unsupported_section_divider" in plan_red["sequence_repairs"]
+    assert all(int(s["orig_p"]) not in {9, 13, 14, 15, 16, 17} or s["target_scene"] != "section_divider" for s in plan_red["slides"])
+
+    plan_red_borrow = plan_scientific_deck(
+        "仿生多孔骨修复材料结题汇报",
+        anchor_query="红色-重点项目结题答辩",
+        scenes=["cover", "toc", "section_divider", "pain_points", "section_divider", "process_workflow", "closing"],
+        max_donors=1,
+        bank=sb,
+        record_usage=False,
+    )
+    div_borrowed = [s for s in plan_red_borrow["slides"] if s["target_scene"] == "section_divider"]
+    assert len(div_borrowed) == 2
+    assert all(s["source_role"] == "donor" for s in div_borrowed)
+    assert all(s["color_family"] == "crimson_award" for s in div_borrowed)
+    assert len({(s["deck_name"], int(s["orig_p"])) for s in div_borrowed}) == 1
+    assert [int(s["divider_ordinal"]) for s in div_borrowed] == [1, 2]
 
 
 def test_ooxml_splicer_clones_same_slide_independently_with_monotonic_ordinals(tmp_path: Path) -> None:

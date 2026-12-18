@@ -722,24 +722,26 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
         font_prof = SCIENTIFIC_FONT_PROFILES["nsfc_navy"]
         mode_str = "scientific"
 
-    # 1. Single-master unity & normalized scene order
-    assert len(plan["slides"]) == len(malformed_scenes)
+    # 1. Single-master unity, unsupported section_divider omission, & normalized scene order
+    assert "omitted_unsupported_section_divider" in plan["sequence_repairs"]
+    assert len(plan["slides"]) == 8
     assert len({s["deck_name"] for s in plan["slides"]}) == 1
     assert plan["sequence_repairs"], "Expected sequence normalization repairs recorded"
     norm_scenes = [s["target_scene"] for s in plan["slides"]]
     assert norm_scenes[0] == "cover"
     assert norm_scenes[1] == "toc"
     assert norm_scenes[-1] == "closing"
+    assert "section_divider" not in norm_scenes
 
-    # All skeleton slides lacking valid native slides MUST be emitted as anchor_synth
+    # On an isolated 1-deck offline master (len(bank["decks"]) == 1) with no native TOC/closing/dividers:
+    # - unsupported section_dividers are omitted rather than hand-crafted;
+    # - toc and closing use the translucent-glass/open-stage offline fallback (zero opaque dark slabs).
     toc_item = next(s for s in plan["slides"] if s["target_scene"] == "toc")
     div_items = [s for s in plan["slides"] if s["target_scene"] == "section_divider"]
     clos_item = next(s for s in plan["slides"] if s["target_scene"] == "closing")
     assert toc_item["source_role"] == "anchor_synth"
-    assert toc_item["toc_chapters"] == 3
-    assert len(div_items) == 3
-    assert all(d["source_role"] == "anchor_synth" for d in div_items)
-    assert [d["divider_ordinal"] for d in div_items] == [1, 2, 3]
+    assert toc_item["toc_chapters"] == 4
+    assert div_items == []
     assert clos_item["source_role"] == "anchor_synth"
 
     # 2. Materialize OOXML assembly + shell harmonization
@@ -767,8 +769,8 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
         },
         assembled_pptx,
     )
-    assert comp_res["slides_synthesized"] == 5
-    h_spec = auto_build_harmonize_spec(assembled_pptx, seq, chapters=["研究背景", "核心架构", "实验对比"], mode=mode_str)
+    assert comp_res["slides_synthesized"] == 2
+    h_spec = auto_build_harmonize_spec(assembled_pptx, seq, chapters=["研究背景", "核心架构", "流程机制", "实验对比"], mode=mode_str)
     harmonize_assembled_shell(assembled_pptx, assembled_pptx, h_spec)
 
     # Validate OOXML package integrity & zero dangling relationships
@@ -794,7 +796,7 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
 
     by_out_slide = {int(sl["slide"]): sl for sl in contract["slides"]}
 
-    # Verify synthesized TOC (Slide 2): 0 charts, 0 tables, K=3 chapters in top-to-bottom reading order
+    # Verify offline-fallback TOC (Slide 2): 0 charts, 0 tables, K=4 chapters in top-to-bottom reading order
     toc_sl = by_out_slide[int(toc_item["out_slide"])]
     assert len(toc_sl["charts"]) == 0
     assert len(toc_sl["tables"]) == 0
@@ -802,25 +804,14 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
     assert toc_sl["dead_solid_placeholders"] == []
     toc_texts = [s["text"] for s in toc_sl["slots"]]
     assert "汇报目录" in toc_texts and "CONTENTS" in toc_texts
-    badge_slots = [s for s in toc_sl["slots"] if s["text"] in ("01", "02", "03")]
-    assert [s["text"] for s in badge_slots] == ["01", "02", "03"]
+    badge_slots = [s for s in toc_sl["slots"] if s["text"] in ("01", "02", "03", "04")]
+    assert [s["text"] for s in badge_slots] == ["01", "02", "03", "04"]
     badge_ys = [float(s["box_pt"][1]) for s in badge_slots]
-    assert badge_ys == sorted(badge_ys) and len(set(badge_ys)) == 3
-    toc_item_slots = [s for s in toc_sl["slots"] if s["text"] not in ("汇报目录", "CONTENTS", "01", "02", "03")]
-    assert len(toc_item_slots) == 3
+    assert badge_ys == sorted(badge_ys) and len(set(badge_ys)) == 4
+    toc_item_slots = [s for s in toc_sl["slots"] if s["text"] not in ("汇报目录", "CONTENTS", "01", "02", "03", "04")]
+    assert len(toc_item_slots) == 4
 
-    # Verify synthesized section_dividers: strictly monotonic PART 01, PART 02, PART 03 and exactly 3 clean slots each
-    seen_part_badges: list[str] = []
-    for div_it in div_items:
-        d_sl = by_out_slide[int(div_it["out_slide"])]
-        assert len(d_sl["charts"]) == 0
-        assert len(d_sl["tables"]) == 0
-        assert not any(p["role"] == "content_photo" for p in d_sl["replaceable_pics"])
-        assert len(d_sl["slots"]) == 3
-        seen_part_badges.append(d_sl["slots"][0]["text"])
-    assert seen_part_badges == ["PART 01", "PART 02", "PART 03"]
-
-    # Verify synthesized closing: 0 charts, 0 tables, 0 legacy slogan bitmaps, exactly 2 centered slots
+    # Verify offline-fallback closing: 0 charts, 0 tables, 0 legacy slogan bitmaps, exactly 2 centered slots
     clos_sl = by_out_slide[int(clos_item["out_slide"])]
     assert len(clos_sl["charts"]) == 0
     assert len(clos_sl["tables"]) == 0
@@ -828,38 +819,33 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
     assert len(clos_sl["slots"]) == 2
     assert "感谢聆听" in clos_sl["slots"][0]["text"]
 
-    # Verify >= 7:1 WCAG contrast and anchor font inheritance across all 5 synthesized slides directly in OOXML
+    # Verify >= 7:1 WCAG contrast, ZERO opaque charcoal solidFill boxes, and anchor font inheritance directly in OOXML
     expected_stage_hex = "#0B1120" if dark_stage else "#F8FAFC"
-    synth_slide_indices = [int(toc_item["out_slide"]), *[int(d["out_slide"]) for d in div_items], int(clos_item["out_slide"])]
+    synth_slide_indices = [int(toc_item["out_slide"]), int(clos_item["out_slide"])]
     with zipfile.ZipFile(str(assembled_pptx), "r") as zf:
         for s_no in synth_slide_indices:
             s_xml_bytes = zf.read(f"ppt/slides/slide{s_no}.xml")
             assert font_prof["display_ea"].encode("utf-8") in s_xml_bytes
             s_rt = ET.fromstring(s_xml_bytes)
-            # Every non-backdrop <p:pic> must be absent on synthesized slides (shared dark backdrop is tagged openppt_backdrop_graft)
             for pic_el in s_rt.findall(f".//{{{P_NS}}}pic"):
                 nv = pic_el.find(f"{{{P_NS}}}nvPicPr/{{{P_NS}}}cNvPr")
                 assert nv is not None and nv.get("name") == BACKDROP_GRAFT_NAME
 
-            card_hexes = [
+            opaque_card_hexes = [
                 clr.get("val")
                 for sp_el in s_rt.findall(f".//{{{P_NS}}}sp")
                 if not "".join(t.text or "" for t in sp_el.findall(f".//{{{A_NS}}}t")).strip()
                 for clr in sp_el.findall(f"{{{P_NS}}}spPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
-                if clr.get("val")
+                if clr.get("val") and clr.find(f"{{{A_NS}}}alpha") is None
             ]
-            panel_bg_hex = f"#{card_hexes[0]}" if card_hexes else expected_stage_hex
+            assert opaque_card_hexes == [], f"Expected zero opaque solidFill card slabs, got {opaque_card_hexes}"
             for sp_el in s_rt.findall(f".//{{{P_NS}}}sp"):
                 txt_val = "".join(t.text or "" for t in sp_el.findall(f".//{{{A_NS}}}t")).strip()
                 if not txt_val:
                     continue
-                own_fill = sp_el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
-                eff_bg = f"#{own_fill.get('val')}" if (own_fill is not None and own_fill.get("val")) else panel_bg_hex
                 for r_clr in sp_el.findall(f".//{{{A_NS}}}rPr/{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr"):
                     fg_hx = f"#{r_clr.get('val')}"
-                    cr_panel = wcag_contrast(fg_hx, eff_bg)
                     cr_stage = wcag_contrast(fg_hx, expected_stage_hex)
-                    assert cr_panel >= 7.0, f"Slide {s_no} '{txt_val}' contrast {cr_panel:.2f} < 7.0 against {eff_bg}"
                     assert cr_stage >= 7.0, f"Slide {s_no} '{txt_val}' contrast {cr_stage:.2f} < 7.0 against stage {expected_stage_hex}"
 
     # 4. Verify 1-pass low-tier model workflow (`build_spec_template -> rewrite_deck_in_place`) succeeds with 0 hard_issues
@@ -869,6 +855,134 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
     rewritten_pptx = tmp_path / f"rewritten_{mode_str}.pptx"
     rw_res = rewrite_deck_in_place(assembled_pptx, spec_tpl, rewritten_pptx)
     assert rw_res["audit"]["hard_issues"] == 0
+
+
+def test_multi_deck_bank_borrows_real_designer_skeleton_and_never_synthesizes(tmp_path: Path) -> None:
+    backdrop_png = tmp_path / "shared_dark_backdrop.png"
+    Image.new("RGB", (960, 540), (11, 17, 32)).save(backdrop_png, format="PNG")
+    legacy_slogan_png = tmp_path / "baked_legacy_slogan.png"
+    Image.new("RGBA", (320, 110), (220, 40, 40, 255)).save(legacy_slogan_png, format="PNG")
+
+    incomplete_pptx = tmp_path / "01_incomplete_anchor.pptx"
+    incomplete_meta = _build_incomplete_anchor_pptx(
+        incomplete_pptx,
+        dark_stage=True,
+        backdrop_png=backdrop_png,
+        legacy_slogan_png=legacy_slogan_png,
+    )
+
+    # Build a clean same-color-family, same-polarity sibling template containing real designer TOC, divider, and closing
+    donor_prs = _new_widescreen_prs()
+    b_lay = donor_prs.slide_layouts[6]
+    ds1 = donor_prs.slides.add_slide(b_lay)
+    _set_solid_bg(ds1, "0B1120")
+    _add_textbox(ds1, "兄弟模板封面标题", 1.0, 2.0, 8.0, 1.0, pt=40, rgb=(255, 255, 255), bold=True)
+
+    ds2 = donor_prs.slides.add_slide(b_lay)
+    _set_solid_bg(ds2, "0B1120")
+    _add_textbox(ds2, "目录", 0.9, 1.2, 2.5, 0.9, pt=36, rgb=(255, 255, 255), bold=True)
+    _add_textbox(ds2, "CONTENTS", 0.9, 2.1, 2.5, 0.5, pt=16, rgb=(148, 197, 255))
+    for idx_ch in range(4):
+        _add_textbox(ds2, f"0{idx_ch + 1}", 4.2, 1.2 + idx_ch * 1.1, 0.8, 0.6, pt=20, rgb=(56, 189, 248), bold=True)
+        _add_textbox(ds2, f"核心章节主题{idx_ch + 1}", 5.2, 1.2 + idx_ch * 1.1, 4.5, 0.6, pt=20, rgb=(255, 255, 255), bold=True)
+
+    ds3 = donor_prs.slides.add_slide(b_lay)
+    _set_solid_bg(ds3, "0B1120")
+    _add_textbox(ds3, "01", 1.2, 1.8, 1.8, 1.2, pt=64, rgb=(56, 189, 248), bold=True)
+    _add_textbox(ds3, "核心技术章节过渡", 3.2, 2.1, 6.2, 0.9, pt=34, rgb=(255, 255, 255), bold=True)
+
+    ds4 = donor_prs.slides.add_slide(b_lay)
+    _set_solid_bg(ds4, "0B1120")
+    _add_textbox(ds4, "感谢聆听 敬请指正", 2.0, 2.4, 9.0, 1.2, pt=44, rgb=(255, 255, 255), bold=True)
+
+    donor_pptx = tmp_path / "02_complete_sibling.pptx"
+    donor_prs.save(str(donor_pptx))
+    donor_ooxml = inspect_pptx_slides_ooxml(donor_pptx)
+    donor_meta = {
+        "id": donor_pptx.name,
+        "name": donor_pptx.stem,
+        "rel": f"decks/{donor_pptx.name}",
+        "path": str(donor_pptx),
+        "mb": 1.2,
+        "size_pt": [960.0, 540.0],
+        "n_slides": 4,
+        "color_family": "neon_blue",
+        "polarity": "dark",
+        "light_text_ratio": 1.0,
+        "deck_cool_score": 92.0,
+        "cover_editable": True,
+        "total_charts": 0,
+        "total_tables": 0,
+        "unique_scenes": 4,
+        "slides": [
+            {
+                "p": pno,
+                "scene": sc_t,
+                "tags": [sc_t],
+                "cool_score": 90.0,
+                "hdr": ["兄弟模板封面标题", "目录 CONTENTS", "01 核心技术章节过渡", "感谢聆听 敬请指正"][pno - 1],
+                "all_text": donor_ooxml[pno]["all_text"],
+                "n_t": donor_ooxml[pno]["n_t"],
+                "u_sum": donor_ooxml[pno]["u_sum"],
+                "max_pt": donor_ooxml[pno]["max_pt"],
+                "pic": 0,
+                "pics": 0,
+                "content_pics": 0,
+                "vec": 8,
+                "charts": [],
+                "tables": [],
+                "table_cols": [],
+                "cxn_sp": 0,
+            }
+            for pno, sc_t in enumerate(("cover", "toc", "section_divider", "closing"), start=1)
+        ],
+    }
+    two_deck_bank = {"decks": [incomplete_meta, donor_meta]}
+    two_deck_manifest = {
+        "decks": [
+            {"orig_rel": incomplete_meta["rel"], "vault_path": str(incomplete_pptx)},
+            {"orig_rel": donor_meta["rel"], "vault_path": str(donor_pptx)},
+        ],
+        "capsules": [],
+    }
+
+    # A) max_donors=0 on pinned incomplete anchor: omits section_divider, borrows real designer toc & closing (0 anchor_synth!)
+    plan0 = plan_flagship_deck(
+        "深海自主作业机器人架构汇报",
+        anchor_query="01_incomplete_anchor",
+        style="neon_blue",
+        scenes=["cover", "toc", "section_divider", "pain_points", "section_divider", "tech_architecture", "closing"],
+        max_donors=0,
+        bank=two_deck_bank,
+        manifest=two_deck_manifest,
+        record_usage=False,
+    )
+    assert "omitted_unsupported_section_divider" in plan0["sequence_repairs"]
+    assert [s["target_scene"] for s in plan0["slides"]] == ["cover", "toc", "pain_points", "tech_architecture", "closing"]
+    assert all(s["source_role"] != "anchor_synth" for s in plan0["slides"])
+    assert plan0["slides"][1]["source_role"] == "donor" and plan0["slides"][1]["deck_name"] == donor_meta["name"]
+    assert plan0["slides"][-1]["source_role"] == "donor" and plan0["slides"][-1]["deck_name"] == donor_meta["name"]
+
+    # B) max_donors=1 on pinned incomplete anchor: borrows real designer section_divider too (0 anchor_synth!)
+    plan1 = plan_flagship_deck(
+        "深海自主作业机器人架构汇报",
+        anchor_query="01_incomplete_anchor",
+        style="neon_blue",
+        scenes=["cover", "toc", "section_divider", "pain_points", "section_divider", "tech_architecture", "closing"],
+        max_donors=1,
+        bank=two_deck_bank,
+        manifest=two_deck_manifest,
+        record_usage=False,
+    )
+    assert "omitted_unsupported_section_divider" not in plan1["sequence_repairs"]
+    assert [s["target_scene"] for s in plan1["slides"]] == [
+        "cover", "toc", "section_divider", "pain_points", "section_divider", "tech_architecture", "closing"
+    ]
+    assert all(s["source_role"] != "anchor_synth" for s in plan1["slides"])
+    divs1 = [s for s in plan1["slides"] if s["target_scene"] == "section_divider"]
+    assert len(divs1) == 2
+    assert all(d["source_role"] == "donor" and d["deck_name"] == donor_meta["name"] and int(d["orig_p"]) == 3 for d in divs1)
+    assert [d["divider_ordinal"] for d in divs1] == [1, 2]
 
 
 def test_synthesized_toc_defaults_to_4_chapters_when_fewer_than_2_section_dividers(tmp_path: Path) -> None:

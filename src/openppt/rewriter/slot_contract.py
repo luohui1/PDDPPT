@@ -60,9 +60,14 @@ _TOC_SLIDE_TRIGGER_TOKENS: set[str] = {
     "目录",
     "汇报目录",
     "目录导航",
+    "汇报提纲",
+    "报告提纲",
     "CONTENTS",
     "CONTENT",
     "CATALOG",
+    "CATALOGUE",
+    "OUTLINE",
+    "AGENDA",
     "TABLEOFCONTENTS",
 }
 
@@ -71,12 +76,19 @@ _TOC_FIXED_TOKENS: set[str] = {
     "录",
     "目录",
     "汇报目录",
+    "报告目录",
+    "汇报提纲",
+    "报告提纲",
     "提纲",
     "导航",
+    "目录导航",
     "CONTENTS",
     "CONTENT",
     "INDEX",
     "CATALOG",
+    "CATALOGUE",
+    "OUTLINE",
+    "AGENDA",
     "TABLEOFCONTENTS",
 }
 
@@ -3068,6 +3080,14 @@ def build_spec_template(
     toc_slide_nos = sorted(s_k for s_k, ctx_k in slide_ctx_by_no.items() if ctx_k["is_toc"])
     divider_slide_nos = sorted(s_k for s_k, ctx_k in slide_ctx_by_no.items() if ctx_k["sc_name"] == "section_divider")
     num_dividers = len(divider_slide_nos)
+    num_content_slides = sum(
+        1
+        for ctx_k in slide_ctx_by_no.values()
+        if not ctx_k["is_cover"]
+        and not ctx_k["is_toc"]
+        and not ctx_k["is_closing"]
+        and ctx_k["sc_name"] != "section_divider"
+    )
     primary_toc_slide_no = toc_slide_nos[0] if toc_slide_nos else None
     has_pre_divider_content = bool(
         primary_toc_slide_no is not None
@@ -3769,12 +3789,28 @@ def build_spec_template(
                             "sub_sids": subs_in_by_ord[_ov],
                         })
                 else:
-                    # Case C: Unnumbered TOC items — group primary toc_item tier and attach smaller sub-captions
-                    primary_toc_cands = [
+                    # Case C: Unnumbered TOC items — group primary toc_item tier and attach smaller sub-captions.
+                    # When fixed TOC emblem tokens ("目"/"录"/"目录"/"CONTENTS") already exist, top-row radial TOC items
+                    # at y <= 105pt may carry eff_role == "slide_title" despite sharing the exact peer font/width tier.
+                    base_toc_items = [
                         _tsid
                         for _tsid in toc_work_sids
                         if slot_meta_by_sid[_tsid]["eff_role"] in ("toc_item", "card_title")
                     ]
+                    peer_pts_c = [float(slot_meta_by_sid[_tsid]["max_pt"]) for _tsid in base_toc_items]
+                    peer_ws_c = [float(slot_meta_by_sid[_tsid]["box"][2]) for _tsid in base_toc_items]
+                    primary_toc_cands = list(base_toc_items)
+                    if toc_fixed_header_sids and base_toc_items:
+                        for _tsid in toc_work_sids:
+                            if _tsid in primary_toc_cands:
+                                continue
+                            _tm_c = slot_meta_by_sid[_tsid]
+                            if _tm_c["eff_role"] == "slide_title":
+                                _tpt = float(_tm_c["max_pt"])
+                                _tw = float(_tm_c["box"][2])
+                                if any(abs(_tpt - pp) <= 2.5 for pp in peer_pts_c) or any(abs(_tw - pw) <= 24.0 for pw in peer_ws_c):
+                                    primary_toc_cands.append(_tsid)
+                        primary_toc_cands.sort(key=lambda sid_k: toc_work_sids.index(sid_k))
                     if len(primary_toc_cands) >= 2:
                         lead_pt_c = max(slot_meta_by_sid[_tsid]["max_pt"] for _tsid in primary_toc_cands)
                         tier_primaries = [
@@ -3826,11 +3862,14 @@ def build_spec_template(
                         k_chapters = num_dividers
                         if s_no == primary_toc_slide_no:
                             chapter_offset_for_dividers = 0
+                elif num_dividers == 0 and 2 <= num_content_slides < m_toc:
+                    k_chapters = num_content_slides
                 else:
                     k_chapters = m_toc
 
-                kept_toc_entries = toc_entries_ordered[:k_chapters] if (num_dividers >= 2 and m_toc > k_chapters) else toc_entries_ordered
-                trimmed_toc_entries = toc_entries_ordered[k_chapters:] if (num_dividers >= 2 and m_toc > k_chapters) else []
+                should_trim_toc = m_toc > k_chapters and (num_dividers >= 2 or (num_dividers == 0 and num_content_slides >= 2))
+                kept_toc_entries = toc_entries_ordered[:k_chapters] if should_trim_toc else toc_entries_ordered
+                trimmed_toc_entries = toc_entries_ordered[k_chapters:] if should_trim_toc else []
 
                 for _tr_e in trimmed_toc_entries:
                     if _tr_e["num_sid"] is not None:

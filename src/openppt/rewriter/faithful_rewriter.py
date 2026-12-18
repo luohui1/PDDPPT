@@ -5807,6 +5807,8 @@ def rewrite_deck_in_place(
             elif ln == "pic":
                 pic_items.append((el, box))
                 nontext_decor_nodes.append((ln, el, box))
+            elif ln == "cxnSp":
+                nontext_decor_nodes.append((ln, el, box))
             elif ln == "graphicFrame":
                 ch_ref = el.find(f".//{{{C_NS}}}chart")
                 if ch_ref is not None:
@@ -6037,7 +6039,7 @@ def rewrite_deck_in_place(
                         continue
                     dx0, dy0, dw_d, dh_d = dbx
                     area_d = dw_d * dh_d
-                    if area_d <= 0.0 or area_d > 28000.0:
+                    if (dw_d <= 0.0 and dh_d <= 0.0) or area_d > 28000.0:
                         continue
                     dcx, dcy = dx0 + dw_d * 0.5, dy0 + dh_d * 0.5
                     is_backing_capsule = (
@@ -6050,11 +6052,11 @@ def rewrite_deck_in_place(
                     gap_left = hx - (dx0 + dw_d)
                     is_left_bullet_icon = (
                         dw_d <= 70.0
-                        and dh_d <= 70.0
-                        and -14.0 <= gap_left <= 36.0
-                        and abs(dcy - hcy) <= 19.0
+                        and dh_d <= max(84.0, hh * 2.4 + 20.0)
+                        and -18.0 <= gap_left <= 42.0
+                        and abs(dcy - hcy) <= max(24.0, hh * 0.85)
                         and not any(
-                            -14.0 <= (kx0 - (dx0 + dw_d)) <= 36.0 and abs(dcy - (ky0 + kh_k * 0.5)) <= 19.0
+                            -18.0 <= (kx0 - (dx0 + dw_d)) <= 42.0 and abs(dcy - (ky0 + kh_k * 0.5)) <= max(24.0, kh_k * 0.85)
                             for _ksid, _kel, (kx0, ky0, _kw_k, kh_k) in kept_slot_items
                         )
                     )

@@ -1105,8 +1105,30 @@ def plan_flagship_deck(
             ):
                 continue
 
+        ms_root_cand = _resolve_ms_root(cache_dir)
+        cand_vp = (deck_slim_lookup.get(d.get("rel")) or {}).get("vault_path")
+        if cand_vp and (ms_root_cand / Path(cand_vp)).is_file():
+            d = enrich_deck_slides_from_ooxml(d, ms_root_cand / Path(cand_vp))
+
         fam_bonus = (5.5 if is_auto_style else 36.0) if d.get("color_family") == inferred_style else 0.0
         usable_slides_d = [s for s in d.get("slides", []) if not _is_instruction_or_help_slide(s)]
+        # Tag symmetrical cover-reprise final closing slides (e.g. 10-智能AI p20 repeating p1 cover title with 0 charts/tables)
+        if len(usable_slides_d) >= 6:
+            p1_cand = usable_slides_d[0]
+            plast_cand = usable_slides_d[-1]
+            p1_h = re.sub(r"\s+", "", str(p1_cand.get("hdr") or ""))
+            pl_h = re.sub(r"\s+", "", str(plast_cand.get("hdr") or ""))
+            if (
+                int(plast_cand.get("p", 0) or 0) > 1
+                and _count_slide_items(plast_cand.get("charts")) == 0
+                and _count_slide_items(plast_cand.get("tables")) == 0
+                and 2 <= _count_slide_items(plast_cand.get("n_t")) <= 17
+                and float(plast_cand.get("u_sum") or 0.0) <= 95.0
+                and p1_h
+                and len(p1_h) >= 2
+                and pl_h == p1_h
+            ):
+                plast_cand["is_symmetrical_final_closing"] = True
         usable_n_d = len(usable_slides_d)
         min_rich_n = max(12, len(req_pairs) + 1)
         if usable_n_d >= min_rich_n:
@@ -1131,7 +1153,7 @@ def plan_flagship_deck(
             int(s.get("p", 0) or 0) > 1 and _slide_matches_scene(s, "closing") > 0
             for s in usable_slides_d
         )
-        closing_delta = 11.0 if has_indep_closing else -18.0
+        closing_delta = 18.0 if has_indep_closing else -24.0
 
         team_flood_pen = 0.0
         if usable_n_d >= 8:
@@ -1142,9 +1164,9 @@ def plan_flagship_deck(
         req_canon_set = {sc_c for _, sc_c in req_pairs}
         scene_ready_delta = 0.0
         if "toc" in req_canon_set:
-            scene_ready_delta += 11.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -14.0
+            scene_ready_delta += 22.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -20.0
         if "section_divider" in req_canon_set:
-            scene_ready_delta += 16.0 if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d) else -10.0
+            scene_ready_delta += 24.0 if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d) else -12.0
         if "comparison_table" in req_canon_set:
             if any(analyze_slide_tables_meta(s.get("tables"), s)[1] for s in usable_slides_d if int(s.get("p", 0) or 0) > 1):
                 scene_ready_delta += 12.0
@@ -1206,6 +1228,34 @@ def plan_flagship_deck(
         ]
         if clean_gated:
             candidates = clean_gated
+        req_canon_all = {sc_c for _, sc_c in req_pairs}
+        need_toc_gate = "toc" in req_canon_all
+        need_clos_gate = "closing" in req_canon_all
+
+        def _flagship_has_native_toc_and_closing(cand_d: dict[str, Any]) -> bool:
+            us_d = [s for s in cand_d.get("slides", []) if not _is_instruction_or_help_slide(s)]
+            toc_ps = {
+                int(s.get("p", 0) or 0)
+                for s in us_d
+                if int(s.get("p", 0) or 0) > 1 and _slide_matches_scene(s, "toc") > 0
+            }
+            clos_ps = {
+                int(s.get("p", 0) or 0)
+                for s in us_d
+                if int(s.get("p", 0) or 0) > 1 and _slide_matches_scene(s, "closing") > 0
+            }
+            eff_need_toc = need_toc_gate and not has_persistent_navbar_deck(cand_d)
+            if eff_need_toc and not toc_ps:
+                return False
+            if need_clos_gate and not clos_ps:
+                return False
+            if eff_need_toc and need_clos_gate and len(toc_ps | clos_ps) < 2:
+                return False
+            return True
+
+        complete_gated = [item for item in candidates if _flagship_has_native_toc_and_closing(item[2])]
+        if complete_gated:
+            candidates = complete_gated
     candidates.sort(key=lambda z: (-z[0], -z[1], -z[2].get("total_charts", 0)))
     if anchor_query:
         _, _, anchor = candidates[0]
@@ -1267,10 +1317,72 @@ def plan_flagship_deck(
     donor_decks_used: dict[str, int] = {}
     prev_topology: str | None = None
 
+    def _pick_compatible_real_skeleton_donor(target_sc: str) -> tuple[float, dict[str, Any], dict[str, Any]] | None:
+        """Borrow a real designer `toc`, `section_divider`, or `closing` slide of matching color family & polarity instead of hand-crafting."""
+        if len(bank.get("decks", [])) <= 1:
+            return None
+        if has_navbar_lock and target_sc in ("toc", "section_divider"):
+            return None
+        cands_sk: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
+        for dd in bank.get("decks", []):
+            if dd["id"] == anchor["id"]:
+                continue
+            if _dirty_flagship_deck_penalty(dd) >= 50.0:
+                continue
+            if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
+                continue
+            if dd.get("color_family") not in compat_fams:
+                continue
+            ok_pol, pol_delta = _donor_passes_polarity_guard(anchor, dd)
+            if not ok_pol:
+                continue
+            if tuple(round(x) for x in dd.get("size_pt", [0, 0])) != anchor_size:
+                continue
+            exact_fam_b = 52.0 if dd.get("color_family") == anchor.get("color_family") else 0.0
+            reuse_b = 14.0 if dd["rel"] in donor_decks_used else 0.0
+            clean_dd, rest_dd, _ = compute_flagship_restraint_and_cleanliness(dd)
+            aes_b = (clean_dd - 70.0) * 0.4 + (rest_dd - 65.0) * 0.25
+            for ds in dd.get("slides", []):
+                if _is_instruction_or_help_slide(ds):
+                    continue
+                ok_sp, _ = _donor_passes_polarity_guard(anchor, dd, ds)
+                if not ok_sp:
+                    continue
+                if (
+                    target_sc == "section_divider"
+                    and ds.get("scene") != "section_divider"
+                    and not re.search(
+                        r"(?:^|\D)0?[1-8](?:\D|$)|[壹贰叁肆伍陆]|PART|CHAPTER|SECTION|第一|第二|第三",
+                        f"{ds.get('hdr', '')} {ds.get('all_text', '')}",
+                        re.IGNORECASE,
+                    )
+                ):
+                    continue
+                da = _slide_matches_scene(ds, target_sc)
+                if da <= 0.0:
+                    continue
+                if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
+                    continue
+                has_cap_b = 6.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
+                cands_sk.append((da + exact_fam_b + reuse_b + aes_b + has_cap_b + pol_delta, da, dd, ds))
+        if not cands_sk:
+            return None
+        cands_sk.sort(key=lambda z: -z[0])
+        return select_diverse_donor(
+            cands_sk,
+            topic=topic,
+            scene_salt=f"skel:{target_sc}",
+            variant=variant,
+            score_window=8.0,
+            max_pool=4,
+        )
+
     # Pre-select a SINGLE canonical section_divider slide on the Anchor deck so all N>=2 chapter dividers
-    # clone the exact same layout; when the Anchor lacks a true section_divider, synthesize on a clean same-master base!
+    # clone the exact same layout. If the Anchor template was designed WITHOUT transition slides:
+    # - When `deck_max_donors > 0` (cross-deck borrowing enabled), borrow 1 canonical same-style real designer divider;
+    # - Otherwise (`--max-donors 0` default), DO NOT force-add hand-crafted fake transition boxes — omit `section_divider`!
     canon_divider_slide: dict[str, Any] | None = None
-    canon_synth_divider_base: dict[str, Any] | None = None
+    canon_donor_divider: tuple[float, dict[str, Any], dict[str, Any]] | None = None
     if n_dividers_req >= 1:
         true_divs = [
             s for s in anchor_usable_slides
@@ -1293,8 +1405,15 @@ def plan_flagship_deck(
             )
             if not only_closing:
                 used_anchor_p.add(int(canon_divider_slide["p"]))
-        else:
-            canon_synth_divider_base = _pick_anchor_synth_base_slide(anchor, used_anchor_p)
+        elif deck_max_donors > 0 and not has_navbar_lock:
+            canon_donor_divider = _pick_compatible_real_skeleton_donor("section_divider")
+
+        if canon_divider_slide is None and canon_donor_divider is None:
+            if any(sc_c != "section_divider" for _, sc_c in req_pairs):
+                req_pairs = [(o_sc, c_sc) for o_sc, c_sc in req_pairs if c_sc != "section_divider"]
+                n_dividers_req = 0
+                if "omitted_unsupported_section_divider" not in sequence_repairs:
+                    sequence_repairs.append("omitted_unsupported_section_divider")
 
     def _rhythm_delta(cand_slide: dict[str, Any]) -> float:
         if prev_topology != "dense_card_grid":
@@ -1309,7 +1428,8 @@ def plan_flagship_deck(
     toc_chapters_target = n_dividers_req if n_dividers_req >= 2 else 4
     divider_seen_cnt = 0
 
-    for idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
+    for _raw_idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
+        out_idx = len(plan_slides) + 1
         if sc == "section_divider":
             divider_seen_cnt += 1
             if canon_divider_slide is not None:
@@ -1320,7 +1440,7 @@ def plan_flagship_deck(
                 if n_dividers_req >= 2:
                     div_warns = list(div_warns) + [f"章节过渡页同版克隆复用 (P{canon_divider_slide['p']})"]
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                     "topology": chosen_topo,
@@ -1342,31 +1462,35 @@ def plan_flagship_deck(
                     "warnings": div_warns,
                 })
                 continue
-            synth_div_base = canon_synth_divider_base or _pick_anchor_synth_base_slide(anchor, used_anchor_p)
-            prev_topology = "compact_focus"
-            plan_slides.append({
-                "out_slide": idx,
-                "target_scene": sc,
-                "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
-                "topology": "compact_focus",
-                "source_role": "anchor_synth",
-                "synth_scene": "section_divider",
-                "divider_ordinal": divider_seen_cnt,
-                "deck_name": anchor["name"],
-                "rel": anchor["rel"],
-                "color_family": anchor["color_family"],
-                "orig_p": int(synth_div_base["p"]),
-                "orig_scene": "section_divider",
-                "affinity": 88.0,
-                "hdr": f"PART {divider_seen_cnt:02d}",
-                "n_t": 3,
-                "charts": 0,
-                "tables": 0,
-                "capsule_path": None,
-                "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
-                "degraded_minimal_divider": False,
-                "warnings": [f"主母版无独立过渡页，已基于同母版P{synth_div_base['p']}原生合成 PART {divider_seen_cnt:02d}"],
-            })
+            if canon_donor_divider is not None:
+                da_div, dd_div, ds_div = canon_donor_divider
+                donor_decks_used[dd_div["rel"]] = donor_decks_used.get(dd_div["rel"], 0) + 1
+                cap_div = cap_lookup.get((dd_div["rel"], int(ds_div["p"])))
+                chosen_topo = _infer_slide_topology(ds_div)
+                prev_topology = chosen_topo
+                plan_slides.append({
+                    "out_slide": out_idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                    "topology": chosen_topo,
+                    "source_role": "donor",
+                    "divider_ordinal": divider_seen_cnt,
+                    "deck_name": dd_div["name"],
+                    "rel": dd_div["rel"],
+                    "color_family": dd_div["color_family"],
+                    "orig_p": int(ds_div["p"]),
+                    "orig_scene": ds_div["scene"],
+                    "affinity": round(da_div, 1),
+                    "hdr": ds_div.get("hdr", ""),
+                    "n_t": ds_div.get("n_t", 0),
+                    "charts": len(ds_div.get("charts", [])),
+                    "tables": len(ds_div.get("tables", [])),
+                    "capsule_path": cap_div.get("vault_path") if cap_div else None,
+                    "deck_vault_path": (deck_slim_lookup.get(dd_div["rel"]) or {}).get("vault_path"),
+                    "degraded_minimal_divider": False,
+                    "warnings": list(_slide_warnings(ds_div)) + [f"主母版无过渡页，已借用同色系模板 {dd_div['name']} P{ds_div['p']}"],
+                })
+                continue
             continue
 
         best_a = 0.0
@@ -1464,7 +1588,7 @@ def plan_flagship_deck(
                 chosen_donor = select_diverse_donor(
                     donor_cands,
                     topic=topic,
-                    scene_salt=f"{idx}:{sc}",
+                    scene_salt=f"{out_idx}:{sc}",
                     variant=variant,
                     score_window=9.5,
                     max_pool=5,
@@ -1477,7 +1601,7 @@ def plan_flagship_deck(
             chosen_topo = _infer_slide_topology(ds_win)
             prev_topology = chosen_topo
             plan_slides.append({
-                "out_slide": idx,
+                "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                 "topology": chosen_topo,
@@ -1501,7 +1625,7 @@ def plan_flagship_deck(
             chosen_topo = _infer_slide_topology(best_s)
             prev_topology = chosen_topo
             plan_slides.append({
-                "out_slide": idx,
+                "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                 "topology": chosen_topo,
@@ -1521,11 +1645,43 @@ def plan_flagship_deck(
                 "warnings": _slide_warnings(best_s),
             })
         elif sc in ("toc", "closing"):
+            if sc == "toc" and has_navbar_lock and deck_max_donors <= 0 and len(req_pairs) > 2:
+                if "omitted_unsupported_toc" not in sequence_repairs:
+                    sequence_repairs.append("omitted_unsupported_toc")
+                continue
+            borrowed_skel = _pick_compatible_real_skeleton_donor(sc)
+            if borrowed_skel is not None:
+                da_sk, dd_sk, ds_sk = borrowed_skel
+                donor_decks_used[dd_sk["rel"]] = donor_decks_used.get(dd_sk["rel"], 0) + 1
+                cap_sk = cap_lookup.get((dd_sk["rel"], int(ds_sk["p"])))
+                chosen_topo = _infer_slide_topology(ds_sk)
+                prev_topology = chosen_topo
+                plan_slides.append({
+                    "out_slide": out_idx,
+                    "target_scene": sc,
+                    "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
+                    "topology": chosen_topo,
+                    "source_role": "donor",
+                    "deck_name": dd_sk["name"],
+                    "rel": dd_sk["rel"],
+                    "color_family": dd_sk["color_family"],
+                    "orig_p": int(ds_sk["p"]),
+                    "orig_scene": ds_sk["scene"],
+                    "affinity": round(da_sk, 1),
+                    "hdr": ds_sk.get("hdr", ""),
+                    "n_t": ds_sk.get("n_t", 0),
+                    "charts": len(ds_sk.get("charts", [])),
+                    "tables": len(ds_sk.get("tables", [])),
+                    "capsule_path": cap_sk.get("vault_path") if cap_sk else None,
+                    "deck_vault_path": (deck_slim_lookup.get(dd_sk["rel"]) or {}).get("vault_path"),
+                    "warnings": list(_slide_warnings(ds_sk)) + [f"主母版无独立{SCENE_LABELS_ZH.get(sc, sc)}，已借用同色系模板 {dd_sk['name']} P{ds_sk['p']}"],
+                })
+                continue
             synth_base = _pick_anchor_synth_base_slide(anchor, used_anchor_p)
             prev_topology = "compact_focus"
             if sc == "toc":
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": "toc",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["toc"]),
                     "topology": "compact_focus",
@@ -1544,11 +1700,11 @@ def plan_flagship_deck(
                     "tables": 0,
                     "capsule_path": None,
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
-                    "warnings": [f"主母版无合规目录页，已基于同母版P{synth_base['p']}原生合成{toc_chapters_target}章目录页"],
+                    "warnings": [f"离线单模板无目录页，已基于P{synth_base['p']}兜底合成目录页"],
                 })
             else:
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": "closing",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["closing"]),
                     "topology": "compact_focus",
@@ -1566,7 +1722,7 @@ def plan_flagship_deck(
                     "tables": 0,
                     "capsule_path": None,
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
-                    "warnings": [f"主母版无合规致谢页，已基于同母版P{synth_base['p']}原生合成封底页"],
+                    "warnings": [f"离线单模板无致谢页，已基于P{synth_base['p']}兜底合成封底页"],
                 })
         else:
             is_card_comp_fb = False
@@ -1657,7 +1813,7 @@ def plan_flagship_deck(
                 if is_card_comp_fb and not fb.get("tables"):
                     fb_warns.append("主母版无2-10列原生表格，已选用双栏/并列对比卡片页（无<a:tbl>）")
                 plan_slides.append({
-                    "out_slide": idx,
+                    "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                     "topology": chosen_topo,
@@ -1713,7 +1869,7 @@ def plan_flagship_deck(
             "restraint_score": anc_restraint_sc,
             "sequence_repairs": sequence_repairs,
             "synthesized_slides": synth_slide_nums,
-            "single_master_locked": deck_max_donors == 0,
+            "single_master_locked": deck_max_donors == 0 and not any(ps.get("source_role") == "donor" for ps in plan_slides),
             "navbar_locked": has_navbar_lock,
             "has_true_section_divider": any(is_true_section_divider_meta(s, mode="flagship_3d") for s in anchor_usable_slides),
         },

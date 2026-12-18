@@ -1193,6 +1193,174 @@ def _resolve_anchor_fonts_for_synthesis(
     }
 
 
+_STYLE_FALLBACK_BRAND_PAIRS: dict[str, Tuple[str, str]] = {
+    "neon_blue": ("#0A6CFF", "#22D3EE"),
+    "cyan_biotech": ("#0891B2", "#2DD4BF"),
+    "violet_cyber": ("#6D28D9", "#38BDF8"),
+    "emerald_cyber": ("#059669", "#34D399"),
+    "black_gold": ("#D97706", "#FBBF24"),
+    "crimson_red": ("#DC2626", "#F59E0B"),
+    "warm_heritage": ("#B45309", "#F59E0B"),
+    "cobalt_light": ("#1D4ED8", "#0EA5E9"),
+    "emerald_fresh": ("#047857", "#10B981"),
+    "nsfc_navy": ("#1E4E8C", "#2B6CB0"),
+    "crimson_award": ("#991B1B", "#C53030"),
+    "teal_lab": ("#0F766E", "#0D9488"),
+    "academic_purple": ("#5B21B6", "#7C3AED"),
+    "warm_academic": ("#9A3412", "#C2410C"),
+    "slate_minimal": ("#1E3A5F", "#3B82F6"),
+}
+
+_OFFICE_DEFAULT_ACCENTS = frozenset({"4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"})
+
+
+def _sample_anchor_visual_dna(
+    *,
+    dest_map: dict[str, bytes],
+    sl_root: ET._Element,
+    dest_slide_part: str,
+    sl_rels: ET._Element,
+    slide_sz: Tuple[int, int],
+    is_dark: bool,
+    anchor_orig_map: Optional[dict[str, bytes]] = None,
+    anchor_slides: Optional[list[str]] = None,
+    color_family: str = "",
+) -> dict[str, Any]:
+    """Extract the anchor template's authentic chromatic brand colors from real `<p:spPr>` shapes across interior slides."""
+    sw_emu, sh_emu = slide_sz
+    slide_area_emu = max(1.0, float(sw_emu) * float(sh_emu))
+    _, _, scheme_rgb = _resolve_slide_chain_and_scheme(dest_map, dest_slide_part, slide_rels_el=sl_rels)
+
+    src_map = anchor_orig_map if anchor_orig_map else dest_map
+    cand_slides = list(anchor_slides or [])
+    if not cand_slides:
+        cand_slides = sorted(
+            (k for k in src_map if re.fullmatch(r"ppt/slides/slide\d+\.xml", k)),
+            key=lambda p: int(re.search(r"slide(\d+)\.xml", p).group(1)),  # type: ignore[union-attr]
+        )
+    probe_slides = cand_slides[1:10] if len(cand_slides) > 2 else cand_slides[:8]
+
+    color_weights: dict[str, float] = {}
+
+    def _record_rgb(rgb: Tuple[int, int, int], alpha: float, weight_mul: float = 1.0) -> None:
+        if alpha < 0.08:
+            return
+        hx = f"{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}"
+        try:
+            lv, cv, _hv = hex_to_oklch(f"#{hx}")
+        except Exception:
+            return
+        if cv < 0.042 or lv < 0.16 or lv > 0.94:
+            return
+        office_pen = 0.28 if hx in _OFFICE_DEFAULT_ACCENTS else 1.0
+        w = (0.35 + float(cv) * 4.2) * min(1.0, 0.35 + alpha) * weight_mul * office_pen
+        color_weights[hx] = color_weights.get(hx, 0.0) + w
+
+    for sp_path in probe_slides:
+        blob = src_map.get(sp_path)
+        if not blob:
+            continue
+        try:
+            rt = ET.fromstring(blob)
+        except Exception:
+            continue
+        for sh in rt.findall(f".//{{{P_NS}}}sp"):
+            sp_pr = sh.find(f"{{{P_NS}}}spPr")
+            if sp_pr is None:
+                continue
+            xf = sp_pr.find(f"{{{A_NS}}}xfrm")
+            ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
+            if ext is not None:
+                try:
+                    area_ratio = (float(ext.get("cx") or 0) * float(ext.get("cy") or 0)) / slide_area_emu
+                    if area_ratio >= 0.62:
+                        continue
+                except Exception:
+                    pass
+            sf = sp_pr.find(f"{{{A_NS}}}solidFill")
+            if sf is not None:
+                ra = _resolve_color_container(sf, scheme_rgb)
+                if ra is not None:
+                    _record_rgb(ra[0], ra[1], 1.15)
+            gf = sp_pr.find(f"{{{A_NS}}}gradFill")
+            if gf is not None:
+                for gs in gf.findall(f"{{{A_NS}}}gsLst/{{{A_NS}}}gs"):
+                    ra_g = _resolve_color_container(gs, scheme_rgb)
+                    if ra_g is not None:
+                        _record_rgb(ra_g[0], ra_g[1], 1.25)
+            ln_el = sp_pr.find(f"{{{A_NS}}}ln")
+            if ln_el is not None:
+                lsf = ln_el.find(f"{{{A_NS}}}solidFill")
+                if lsf is not None:
+                    ra_l = _resolve_color_container(lsf, scheme_rgb)
+                    if ra_l is not None:
+                        _record_rgb(ra_l[0], ra_l[1], 0.9)
+                lgf = ln_el.find(f"{{{A_NS}}}gradFill")
+                if lgf is not None:
+                    for gs_l in lgf.findall(f"{{{A_NS}}}gsLst/{{{A_NS}}}gs"):
+                        ra_lg = _resolve_color_container(gs_l, scheme_rgb)
+                        if ra_lg is not None:
+                            _record_rgb(ra_lg[0], ra_lg[1], 0.95)
+
+    fb_pair = _STYLE_FALLBACK_BRAND_PAIRS.get(
+        color_family,
+        ("#0A6CFF", "#22D3EE") if is_dark else ("#1E4E8C", "#2B6CB0"),
+    )
+    primary_hex = fb_pair[0]
+    secondary_hex = fb_pair[1]
+
+    if color_weights:
+        ranked = sorted(color_weights.items(), key=lambda kv: -kv[1])
+        primary_hex = f"#{ranked[0][0]}"
+        _, p_c, p_h = hex_to_oklch(primary_hex)
+        sec_found: Optional[str] = None
+        for cand_hx, _w in ranked[1:12]:
+            try:
+                _sl, sc_v, sh_v = hex_to_oklch(f"#{cand_hx}")
+            except Exception:
+                continue
+            hue_diff = min(abs(sh_v - p_h), 360.0 - abs(sh_v - p_h))
+            if sc_v >= 0.065 and 12.0 <= hue_diff <= 95.0:
+                sec_found = f"#{cand_hx}"
+                break
+        if sec_found:
+            secondary_hex = sec_found
+        else:
+            shift_h = (p_h - 24.0) % 360.0 if 210.0 <= p_h <= 290.0 else (p_h + 24.0) % 360.0
+            secondary_hex = "#" + oklch_to_hex(0.70 if is_dark else 0.50, max(0.095, min(0.16, p_c)), shift_h).lstrip("#").upper()
+    else:
+        acc_rgb = scheme_rgb.get("accent1")
+        if acc_rgb is not None:
+            acc_hx = f"{acc_rgb[0]:02X}{acc_rgb[1]:02X}{acc_rgb[2]:02X}"
+            if acc_hx not in _OFFICE_DEFAULT_ACCENTS:
+                try:
+                    _al, ac_v, ah_v = hex_to_oklch(f"#{acc_hx}")
+                    if ac_v >= 0.05:
+                        primary_hex = f"#{acc_hx}"
+                        secondary_hex = "#" + oklch_to_hex(
+                            0.72 if is_dark else 0.52,
+                            max(0.095, min(0.16, ac_v)),
+                            (ah_v - 22.0) % 360.0,
+                        ).lstrip("#").upper()
+                except Exception:
+                    pass
+
+    p_l, p_c_raw, p_h = hex_to_oklch(primary_hex)
+    s_l, s_c_raw, s_h = hex_to_oklch(secondary_hex)
+    p_c = max(0.095, min(0.185, float(p_c_raw)))
+    s_c = max(0.090, min(0.175, float(s_c_raw)))
+    return {
+        "primary_hex": primary_hex,
+        "secondary_hex": secondary_hex,
+        "p_l": float(p_l),
+        "p_c": p_c,
+        "p_h": float(p_h),
+        "s_l": float(s_l),
+        "s_c": s_c,
+        "s_h": float(s_h),
+    }
+
+
 def _ensure_hex_wcag_contrast(fg_hex: str, bg_hex: str, min_ratio: float = 7.6) -> str:
     """Nudge `fg_hex` lightness in OKLCH until `wcag_contrast(fg, bg) >= min_ratio`."""
     fg_clean = "#" + fg_hex.lstrip("#").upper()
@@ -1209,10 +1377,32 @@ def _ensure_hex_wcag_contrast(fg_hex: str, bg_hex: str, min_ratio: float = 7.6) 
     cur_l = fg_l
     for _ in range(28):
         cur_l = max(0.04, min(0.99, cur_l + step))
-        cand = "#" + oklch_to_hex(cur_l, min(fg_c, 0.04), fg_h).lstrip("#").upper()
+        cand = "#" + oklch_to_hex(cur_l, min(fg_c, 0.055), fg_h).lstrip("#").upper()
         if wcag_contrast(cand, bg_clean) >= min_ratio:
             return cand
     return "#FFFFFF" if want_light else "#090D16"
+
+
+def _append_grad_fill(
+    parent: ET._Element,
+    stops: list[Tuple[int, str, float]],
+    *,
+    angle_deg: float = 0.0,
+) -> None:
+    gf = ET.SubElement(parent, f"{{{A_NS}}}gradFill", rotWithShape="1")
+    gs_lst = ET.SubElement(gf, f"{{{A_NS}}}gsLst")
+    for pos_val, hx_val, alpha_val in stops:
+        gs = ET.SubElement(gs_lst, f"{{{A_NS}}}gs", pos=str(max(0, min(100000, int(pos_val)))))
+        clr = ET.SubElement(gs, f"{{{A_NS}}}srgbClr", val=hx_val.lstrip("#").upper())
+        a_clamped = max(0.0, min(1.0, float(alpha_val)))
+        if a_clamped < 0.999:
+            ET.SubElement(clr, f"{{{A_NS}}}alpha", val=str(int(round(a_clamped * 100000))))
+    ET.SubElement(
+        gf,
+        f"{{{A_NS}}}lin",
+        ang=str(int(round((angle_deg % 360.0) * 60000))),
+        scaled="1",
+    )
 
 
 def _make_synth_sp(
@@ -1226,18 +1416,24 @@ def _make_synth_sp(
     prst: str = "rect",
     round_adj: int = 12000,
     fill_hex: Optional[str] = None,
+    fill_alpha: float = 1.0,
+    grad_stops: Optional[list[Tuple[int, str, float]]] = None,
+    grad_angle_deg: float = 0.0,
     line_hex: Optional[str] = None,
+    line_alpha: float = 1.0,
+    line_grad_stops: Optional[list[Tuple[int, str, float]]] = None,
     line_w_emu: int = 12700,
     text: Optional[str] = None,
     font_pt: float = 18.0,
     bold: bool = False,
     text_hex: str = "FFFFFF",
+    text_shadow: bool = False,
     ea_font: str = "HarmonyOS Sans SC",
     latin_font: str = "HarmonyOS Sans SC",
     align: str = "l",
     anchor: str = "ctr",
 ) -> ET._Element:
-    """Build an ECMA-376 compliant native vector `<p:sp>` element."""
+    """Build an ECMA-376 compliant native vector `<p:sp>` element supporting translucent glass gradients."""
     sp = ET.Element(f"{{{P_NS}}}sp")
     nv_sp_pr = ET.SubElement(sp, f"{{{P_NS}}}nvSpPr")
     ET.SubElement(nv_sp_pr, f"{{{P_NS}}}cNvPr", id=str(shape_id), name=name)
@@ -1255,16 +1451,24 @@ def _make_synth_sp(
     if prst == "roundRect":
         ET.SubElement(av_lst, f"{{{A_NS}}}gd", name="adj", fmla=f"val {int(round_adj)}")
 
-    if fill_hex:
+    if grad_stops:
+        _append_grad_fill(sp_pr, grad_stops, angle_deg=grad_angle_deg)
+    elif fill_hex:
         sf = ET.SubElement(sp_pr, f"{{{A_NS}}}solidFill")
-        ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=fill_hex.lstrip("#").upper())
+        clr_el = ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=fill_hex.lstrip("#").upper())
+        if fill_alpha < 0.999:
+            ET.SubElement(clr_el, f"{{{A_NS}}}alpha", val=str(int(round(max(0.0, min(1.0, fill_alpha)) * 100000))))
     else:
         ET.SubElement(sp_pr, f"{{{A_NS}}}noFill")
 
     ln_el = ET.SubElement(sp_pr, f"{{{A_NS}}}ln", w=str(max(6350, int(line_w_emu))))
-    if line_hex:
+    if line_grad_stops:
+        _append_grad_fill(ln_el, line_grad_stops, angle_deg=0.0)
+    elif line_hex:
         lsf = ET.SubElement(ln_el, f"{{{A_NS}}}solidFill")
-        ET.SubElement(lsf, f"{{{A_NS}}}srgbClr", val=line_hex.lstrip("#").upper())
+        lclr = ET.SubElement(lsf, f"{{{A_NS}}}srgbClr", val=line_hex.lstrip("#").upper())
+        if line_alpha < 0.999:
+            ET.SubElement(lclr, f"{{{A_NS}}}alpha", val=str(int(round(max(0.0, min(1.0, line_alpha)) * 100000))))
     else:
         ET.SubElement(ln_el, f"{{{A_NS}}}noFill")
 
@@ -1296,6 +1500,18 @@ def _make_synth_sp(
         )
         tsf = ET.SubElement(r_pr, f"{{{A_NS}}}solidFill")
         ET.SubElement(tsf, f"{{{A_NS}}}srgbClr", val=text_hex.lstrip("#").upper())
+        if text_shadow:
+            eff_lst = ET.SubElement(r_pr, f"{{{A_NS}}}effectLst")
+            shdw = ET.SubElement(
+                eff_lst,
+                f"{{{A_NS}}}outerShdw",
+                blurRad="76200",
+                dist="19050",
+                dir="5400000",
+                algn="ctr",
+            )
+            shdw_clr = ET.SubElement(shdw, f"{{{A_NS}}}srgbClr", val="000818")
+            ET.SubElement(shdw_clr, f"{{{A_NS}}}alpha", val="48000")
         ET.SubElement(r_pr, f"{{{A_NS}}}latin", typeface=latin_font)
         ET.SubElement(r_pr, f"{{{A_NS}}}ea", typeface=ea_font)
         ET.SubElement(r_pr, f"{{{A_NS}}}cs", typeface=latin_font)
@@ -1315,8 +1531,11 @@ def _synthesize_same_master_slide(
     fonts: dict[str, str],
     toc_chapters: int = 4,
     divider_ordinal: int = 1,
+    anchor_orig_map: Optional[dict[str, bytes]] = None,
+    anchor_slides: Optional[list[str]] = None,
+    color_family: str = "",
 ) -> None:
-    """Materialize clean, editable native vector OOXML shapes (`>= 7:1` WCAG contrast) for `toc`, `section_divider`, or `closing`."""
+    """Materialize template-faithful open-stage & translucent-glass OOXML shapes (`>= 7:1` WCAG contrast) without opaque dark boxes."""
     c_sld = sl_root.find(f"{{{P_NS}}}cSld")
     if c_sld is None:
         c_sld = ET.SubElement(sl_root, f"{{{P_NS}}}cSld")
@@ -1334,42 +1553,99 @@ def _synthesize_same_master_slide(
     )
     is_dark = stage_lum < 0.46
 
-    # Ensure closing slides with stripped 1-off bitmaps still have a crisp explicit <p:bg> matching stage polarity
-    _, _, scheme_rgb = _resolve_slide_chain_and_scheme(dest_map, dest_slide_part, slide_rels_el=sl_rels)
-    acc_rgb = scheme_rgb.get("accent1", (37, 99, 235))
-    acc_hex = f"#{acc_rgb[0]:02X}{acc_rgb[1]:02X}{acc_rgb[2]:02X}"
-    try:
-        _al, ac_raw, ah = hex_to_oklch(acc_hex)
-    except Exception:
-        ac_raw, ah = 0.10, 250.0
-    c_restrained = max(0.045, min(0.13, float(ac_raw) if float(ac_raw) > 0.018 else 0.095))
+    dna = _sample_anchor_visual_dna(
+        dest_map=dest_map,
+        sl_root=sl_root,
+        dest_slide_part=dest_slide_part,
+        sl_rels=sl_rels,
+        slide_sz=slide_sz,
+        is_dark=is_dark,
+        anchor_orig_map=anchor_orig_map,
+        anchor_slides=anchor_slides,
+        color_family=color_family,
+    )
+    p_c, p_h = dna["p_c"], dna["p_h"]
+    s_c, s_h = dna["s_c"], dna["s_h"]
 
+    # Build vivid, full-chroma brand gradients & translucent glass stops that let the template's stage shine through
     if is_dark:
-        card_fill_hex = "#" + oklch_to_hex(0.175, min(0.024, c_restrained * 0.25), ah).lstrip("#").upper()
-        card_border_hex = "#" + oklch_to_hex(0.34, min(0.055, c_restrained * 0.55), ah).lstrip("#").upper()
-        accent_bar_hex = "#" + oklch_to_hex(0.70, c_restrained, ah).lstrip("#").upper()
-        badge_fill_hex = "#" + oklch_to_hex(0.255, min(0.072, c_restrained * 0.70), ah).lstrip("#").upper()
-        badge_border_hex = "#" + oklch_to_hex(0.64, min(0.115, c_restrained), ah).lstrip("#").upper()
-        fg_primary_hex = _ensure_hex_wcag_contrast("#F8FAFC", card_fill_hex, 7.8)
-        fg_secondary_hex = _ensure_hex_wcag_contrast("#E2E8F0", card_fill_hex, 7.5)
-        badge_text_hex = _ensure_hex_wcag_contrast("#F8FAFC", badge_fill_hex, 7.6)
-    else:
-        card_fill_hex = "#" + oklch_to_hex(0.985, min(0.008, c_restrained * 0.10), ah).lstrip("#").upper()
-        card_border_hex = "#" + oklch_to_hex(0.84, min(0.028, c_restrained * 0.30), ah).lstrip("#").upper()
-        accent_bar_hex = "#" + oklch_to_hex(0.46, c_restrained, ah).lstrip("#").upper()
-        badge_fill_hex = "#" + oklch_to_hex(0.935, min(0.032, c_restrained * 0.38), ah).lstrip("#").upper()
-        badge_border_hex = "#" + oklch_to_hex(0.56, min(0.095, c_restrained * 0.85), ah).lstrip("#").upper()
-        fg_primary_hex = _ensure_hex_wcag_contrast("#0F172A", card_fill_hex, 7.8)
-        fg_secondary_hex = _ensure_hex_wcag_contrast("#1E293B", card_fill_hex, 7.5)
-        badge_text_hex = _ensure_hex_wcag_contrast("#0F172A", badge_fill_hex, 7.6)
+        stage_ref_hex = "#" + oklch_to_hex(max(0.14, min(0.24, stage_lum + 0.14)), min(0.04, p_c * 0.35), p_h).lstrip("#").upper()
+        vivid_primary_hex = "#" + oklch_to_hex(0.54, p_c, p_h).lstrip("#").upper()
+        vivid_secondary_hex = "#" + oklch_to_hex(0.64, s_c, s_h).lstrip("#").upper()
+        vivid_glow_hex = "#" + oklch_to_hex(0.76, max(0.095, min(0.155, s_c)), s_h).lstrip("#").upper()
+        fg_primary_hex = "#FFFFFF"
+        tinted_sub_cand = "#" + oklch_to_hex(0.92, min(0.032, s_c * 0.28), s_h).lstrip("#").upper()
+        fg_secondary_hex = _ensure_hex_wcag_contrast(tinted_sub_cand, stage_ref_hex, 8.2)
+        badge_text_hex = "#FFFFFF"
 
-    # Guarantee >= 7.2:1 fallback if color helper returned slightly lower due to gamut clipping
-    if wcag_contrast(fg_primary_hex, card_fill_hex) < 7.2:
-        fg_primary_hex = "#FFFFFF" if is_dark else "#090D16"
-    if wcag_contrast(fg_secondary_hex, card_fill_hex) < 7.2:
-        fg_secondary_hex = "#F1F5F9" if is_dark else "#111827"
-    if wcag_contrast(badge_text_hex, badge_fill_hex) < 7.2:
-        badge_text_hex = "#FFFFFF" if is_dark else "#090D16"
+        toc_card_grad = [
+            (0, vivid_primary_hex, 0.28),
+            (62000, vivid_secondary_hex, 0.15),
+            (100000, vivid_secondary_hex, 0.06),
+        ]
+        toc_card_border_grad = [
+            (0, vivid_glow_hex, 0.72),
+            (65000, vivid_secondary_hex, 0.32),
+            (100000, vivid_primary_hex, 0.12),
+        ]
+        badge_grad = [
+            (0, "#" + oklch_to_hex(0.45, p_c, p_h).lstrip("#").upper(), 0.62),
+            (100000, "#" + oklch_to_hex(0.50, s_c, s_h).lstrip("#").upper(), 0.32),
+        ]
+        badge_border_grad = [
+            (0, vivid_glow_hex, 0.88),
+            (100000, vivid_secondary_hex, 0.42),
+        ]
+        beam_grad_left = [
+            (0, vivid_glow_hex, 0.96),
+            (48000, vivid_primary_hex, 0.72),
+            (100000, vivid_primary_hex, 0.0),
+        ]
+        beam_grad_center = [
+            (0, vivid_primary_hex, 0.0),
+            (50000, vivid_glow_hex, 0.95),
+            (100000, vivid_primary_hex, 0.0),
+        ]
+    else:
+        stage_ref_hex = "#" + oklch_to_hex(min(0.95, max(0.84, stage_lum)), min(0.02, p_c * 0.15), p_h).lstrip("#").upper()
+        vivid_primary_hex = "#" + oklch_to_hex(0.44, p_c, p_h).lstrip("#").upper()
+        vivid_secondary_hex = "#" + oklch_to_hex(0.52, s_c, s_h).lstrip("#").upper()
+        deep_brand_ink = "#" + oklch_to_hex(0.23, min(0.092, p_c * 0.82), p_h).lstrip("#").upper()
+        sub_brand_ink = "#" + oklch_to_hex(0.30, min(0.048, p_c * 0.45), p_h).lstrip("#").upper()
+        fg_primary_hex = _ensure_hex_wcag_contrast(deep_brand_ink, stage_ref_hex, 8.2)
+        fg_secondary_hex = _ensure_hex_wcag_contrast(sub_brand_ink, stage_ref_hex, 7.6)
+        badge_text_hex = _ensure_hex_wcag_contrast(
+            "#" + oklch_to_hex(0.25, min(0.105, p_c * 0.90), p_h).lstrip("#").upper(),
+            stage_ref_hex,
+            7.8,
+        )
+
+        toc_card_grad = [
+            (0, vivid_primary_hex, 0.095),
+            (100000, vivid_secondary_hex, 0.03),
+        ]
+        toc_card_border_grad = [
+            (0, vivid_primary_hex, 0.42),
+            (100000, vivid_secondary_hex, 0.16),
+        ]
+        badge_grad = [
+            (0, vivid_primary_hex, 0.16),
+            (100000, vivid_secondary_hex, 0.07),
+        ]
+        badge_border_grad = [
+            (0, vivid_primary_hex, 0.58),
+            (100000, vivid_secondary_hex, 0.30),
+        ]
+        beam_grad_left = [
+            (0, vivid_primary_hex, 0.96),
+            (55000, vivid_secondary_hex, 0.65),
+            (100000, vivid_secondary_hex, 0.0),
+        ]
+        beam_grad_center = [
+            (0, vivid_primary_hex, 0.0),
+            (50000, vivid_primary_hex, 0.90),
+            (100000, vivid_primary_hex, 0.0),
+        ]
 
     sx = sw_emu / 960.0
     sy = sh_emu / 540.0
@@ -1395,46 +1671,34 @@ def _synthesize_same_master_slide(
 
     if target_scene == "toc":
         k_ch = max(2, min(8, int(toc_chapters or 4)))
-        # Header backing card + left accent bar + 2 crisp header text slots
-        sp_tree.append(
-            _make_synth_sp(
-                _alloc_id(),
-                "openppt_synth_toc_hdr_panel",
-                _px(60.0),
-                _py(30.0),
-                _px(840.0),
-                _py(76.0),
-                prst="roundRect",
-                round_adj=10000,
-                fill_hex=card_fill_hex,
-                line_hex=card_border_hex,
-                line_w_emu=12700,
-            )
-        )
+        # Open-stage header (no opaque backing box!) + vivid brand accent bar + luminous fading underline
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_toc_hdr_bar",
-                _px(60.0),
-                _py(42.0),
+                _px(62.0),
+                _py(38.0),
                 _px(5.0),
-                _py(52.0),
-                prst="rect",
-                fill_hex=accent_bar_hex,
+                _py(54.0),
+                prst="roundRect",
+                round_adj=50000,
+                grad_stops=[(0, vivid_secondary_hex, 0.98), (100000, vivid_primary_hex, 0.75)],
+                grad_angle_deg=90.0,
             )
         )
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_toc_title",
-                _px(82.0),
-                _py(34.0),
+                _px(80.0),
+                _py(32.0),
                 _px(360.0),
                 _py(44.0),
                 text="汇报目录",
-                font_pt=28.0,
+                font_pt=30.0,
                 bold=True,
                 text_hex=fg_primary_hex,
+                text_shadow=is_dark,
                 ea_font=fonts["title_ea"],
                 latin_font=fonts["title_latin"],
                 align="l",
@@ -1444,8 +1708,8 @@ def _synthesize_same_master_slide(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_toc_subtitle",
-                _px(84.0),
-                _py(76.0),
+                _px(82.0),
+                _py(74.0),
                 _px(280.0),
                 _py(24.0),
                 text="CONTENTS",
@@ -1457,9 +1721,22 @@ def _synthesize_same_master_slide(
                 align="l",
             )
         )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_toc_hdr_rule",
+                _px(62.0),
+                _py(104.0),
+                _px(520.0),
+                _py(2.2),
+                prst="rect",
+                grad_stops=beam_grad_left,
+                grad_angle_deg=0.0,
+            )
+        )
 
         if k_ch <= 6:
-            area_top = 124.0
+            area_top = 126.0
             area_bot = 496.0
             avail_h = area_bot - area_top
             gap_y = 14.0 if k_ch <= 4 else (10.0 if k_ch == 5 else 8.0)
@@ -1476,14 +1753,15 @@ def _synthesize_same_master_slide(
                     _make_synth_sp(
                         _alloc_id(),
                         f"openppt_synth_toc_card_{idx_c:02d}",
-                        _px(60.0),
+                        _px(62.0),
                         _py(ry),
-                        _px(840.0),
+                        _px(836.0),
                         _py(row_h),
                         prst="roundRect",
-                        round_adj=12000,
-                        fill_hex=card_fill_hex,
-                        line_hex=card_border_hex,
+                        round_adj=14000,
+                        grad_stops=toc_card_grad,
+                        grad_angle_deg=0.0,
+                        line_grad_stops=toc_card_border_grad,
                         line_w_emu=12700,
                     )
                 )
@@ -1491,14 +1769,15 @@ def _synthesize_same_master_slide(
                     _make_synth_sp(
                         _alloc_id(),
                         f"openppt_synth_toc_badge_{idx_c:02d}",
-                        _px(82.0),
+                        _px(84.0),
                         _py(ry + (row_h - badge_h) * 0.5),
-                        _px(62.0),
+                        _px(64.0),
                         _py(badge_h),
                         prst="roundRect",
-                        round_adj=16000,
-                        fill_hex=badge_fill_hex,
-                        line_hex=badge_border_hex,
+                        round_adj=50000,
+                        grad_stops=badge_grad,
+                        grad_angle_deg=0.0,
+                        line_grad_stops=badge_border_grad,
                         line_w_emu=12700,
                         text=f"{idx_c:02d}",
                         font_pt=badge_pt,
@@ -1513,14 +1792,15 @@ def _synthesize_same_master_slide(
                     _make_synth_sp(
                         _alloc_id(),
                         f"openppt_synth_toc_item_{idx_c:02d}",
-                        _px(162.0),
+                        _px(166.0),
                         _py(ry + (row_h - 36.0) * 0.5),
-                        _px(712.0),
+                        _px(706.0),
                         _py(36.0),
                         text=_SYNTH_TOC_PLACEHOLDERS[(idx_c - 1) % len(_SYNTH_TOC_PLACEHOLDERS)],
                         font_pt=title_pt,
                         bold=True,
                         text_hex=fg_primary_hex,
+                        text_shadow=is_dark,
                         ea_font=fonts["heading_ea"],
                         latin_font=fonts["heading_latin"],
                         align="l",
@@ -1533,8 +1813,8 @@ def _synthesize_same_master_slide(
             gap_y = 14.0
             total_h = n_rows * row_h + (n_rows - 1) * gap_y
             start_y = 128.0 + max(0.0, (366.0 - total_h) * 0.5)
-            col_w = 408.0
-            col_xs = (60.0, 492.0)
+            col_w = 406.0
+            col_xs = (62.0, 492.0)
             for idx_c in range(1, k_ch + 1):
                 r_i = (idx_c - 1) // 2
                 c_i = (idx_c - 1) % 2
@@ -1549,9 +1829,10 @@ def _synthesize_same_master_slide(
                         _px(col_w),
                         _py(row_h),
                         prst="roundRect",
-                        round_adj=12000,
-                        fill_hex=card_fill_hex,
-                        line_hex=card_border_hex,
+                        round_adj=14000,
+                        grad_stops=toc_card_grad,
+                        grad_angle_deg=0.0,
+                        line_grad_stops=toc_card_border_grad,
                         line_w_emu=12700,
                     )
                 )
@@ -1561,12 +1842,13 @@ def _synthesize_same_master_slide(
                         f"openppt_synth_toc_badge_{idx_c:02d}",
                         _px(cx_pt + 16.0),
                         _py(ry + 15.0),
-                        _px(54.0),
+                        _px(56.0),
                         _py(34.0),
                         prst="roundRect",
-                        round_adj=16000,
-                        fill_hex=badge_fill_hex,
-                        line_hex=badge_border_hex,
+                        round_adj=50000,
+                        grad_stops=badge_grad,
+                        grad_angle_deg=0.0,
+                        line_grad_stops=badge_border_grad,
                         line_w_emu=12700,
                         text=f"{idx_c:02d}",
                         font_pt=14.0,
@@ -1581,14 +1863,15 @@ def _synthesize_same_master_slide(
                     _make_synth_sp(
                         _alloc_id(),
                         f"openppt_synth_toc_item_{idx_c:02d}",
-                        _px(cx_pt + 82.0),
+                        _px(cx_pt + 84.0),
                         _py(ry + 14.0),
-                        _px(col_w - 96.0),
+                        _px(col_w - 98.0),
                         _py(36.0),
                         text=_SYNTH_TOC_PLACEHOLDERS[(idx_c - 1) % len(_SYNTH_TOC_PLACEHOLDERS)],
                         font_pt=17.0,
                         bold=True,
                         text_hex=fg_primary_hex,
+                        text_shadow=is_dark,
                         ea_font=fonts["heading_ea"],
                         latin_font=fonts["heading_latin"],
                         align="l",
@@ -1597,47 +1880,58 @@ def _synthesize_same_master_slide(
 
     elif target_scene == "section_divider":
         ord_val = max(1, int(divider_ordinal or 1))
-        # Backing stage panel (< 0.35 slide_area so shell_harmonizer never mistakes it for a full-bleed backdrop)
+        # Open-stage floating hero chapter layout: ZERO opaque dark box covering the template's 3D stage art!
+        # Subtle left-edge full-chroma holographic glass aura fading to 0% transparent on the right
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
-                "openppt_synth_div_panel",
-                _px(90.0),
-                _py(146.0),
-                _px(780.0),
-                _py(228.0),
+                "openppt_synth_div_aura",
+                _px(76.0),
+                _py(144.0),
+                _px(640.0),
+                _py(240.0),
                 prst="roundRect",
-                round_adj=8000,
-                fill_hex=card_fill_hex,
-                line_hex=card_border_hex,
-                line_w_emu=15875,
+                round_adj=10000,
+                grad_stops=[
+                    (0, vivid_primary_hex, 0.20 if is_dark else 0.08),
+                    (58000, vivid_secondary_hex, 0.07 if is_dark else 0.025),
+                    (100000, vivid_secondary_hex, 0.0),
+                ],
+                grad_angle_deg=0.0,
             )
         )
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
-                "openppt_synth_div_accent_bar",
-                _px(90.0),
-                _py(170.0),
-                _px(6.0),
-                _py(180.0),
-                prst="rect",
-                fill_hex=accent_bar_hex,
+                "openppt_synth_div_left_rail",
+                _px(76.0),
+                _py(162.0),
+                _px(4.5),
+                _py(204.0),
+                prst="roundRect",
+                round_adj=50000,
+                grad_stops=[
+                    (0, vivid_secondary_hex, 0.95),
+                    (60000, vivid_primary_hex, 0.80),
+                    (100000, vivid_primary_hex, 0.08),
+                ],
+                grad_angle_deg=90.0,
             )
         )
-        # Exactly 3 clean editable slots: PART 01..0K badge + 38pt chapter title + 17pt 1-line subtitle
+        # Exactly 3 clean editable slots: PART 01..0K capsule pill + 42pt open-stage chapter title + 18pt subtitle
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_div_badge",
-                _px(126.0),
-                _py(168.0),
-                _px(138.0),
-                _py(36.0),
+                _px(108.0),
+                _py(166.0),
+                _px(142.0),
+                _py(38.0),
                 prst="roundRect",
-                round_adj=16000,
-                fill_hex=badge_fill_hex,
-                line_hex=badge_border_hex,
+                round_adj=50000,
+                grad_stops=badge_grad,
+                grad_angle_deg=0.0,
+                line_grad_stops=badge_border_grad,
                 line_w_emu=12700,
                 text=f"PART {ord_val:02d}",
                 font_pt=15.0,
@@ -1652,14 +1946,15 @@ def _synthesize_same_master_slide(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_div_title",
-                _px(126.0),
-                _py(218.0),
-                _px(708.0),
-                _py(68.0),
+                _px(106.0),
+                _py(216.0),
+                _px(740.0),
+                _py(72.0),
                 text="核心技术架构与关键方法",
-                font_pt=38.0,
+                font_pt=42.0,
                 bold=True,
                 text_hex=fg_primary_hex,
+                text_shadow=is_dark,
                 ea_font=fonts["title_ea"],
                 latin_font=fonts["title_latin"],
                 align="l",
@@ -1668,15 +1963,29 @@ def _synthesize_same_master_slide(
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
+                "openppt_synth_div_accent_bar",
+                _px(108.0),
+                _py(296.0),
+                _px(380.0),
+                _py(3.0),
+                prst="rect",
+                grad_stops=beam_grad_left,
+                grad_angle_deg=0.0,
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
                 "openppt_synth_div_subtitle",
-                _px(126.0),
-                _py(298.0),
-                _px(708.0),
+                _px(106.0),
+                _py(312.0),
+                _px(720.0),
                 _py(42.0),
                 text="围绕关键挑战展开系统设计与量化验证",
-                font_pt=17.0,
+                font_pt=17.5,
                 bold=False,
                 text_hex=fg_secondary_hex,
+                text_shadow=is_dark,
                 ea_font=fonts["body_ea"],
                 latin_font=fonts["body_latin"],
                 align="l",
@@ -1684,46 +1993,33 @@ def _synthesize_same_master_slide(
         )
 
     elif target_scene == "closing":
-        # Centered backing stage panel (< 0.35 slide_area) + top accent rule + 2 clean centered slots
-        sp_tree.append(
-            _make_synth_sp(
-                _alloc_id(),
-                "openppt_synth_closing_panel",
-                _px(100.0),
-                _py(152.0),
-                _px(760.0),
-                _py(228.0),
-                prst="roundRect",
-                round_adj=8000,
-                fill_hex=card_fill_hex,
-                line_hex=card_border_hex,
-                line_w_emu=15875,
-            )
-        )
+        # Open-stage centered hero closing layout (modeled on real 3D designer closings — ZERO opaque black box!)
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_closing_bar",
-                _px(424.0),
-                _py(178.0),
-                _px(112.0),
-                _py(4.0),
+                _px(330.0),
+                _py(182.0),
+                _px(300.0),
+                _py(3.0),
                 prst="rect",
-                fill_hex=accent_bar_hex,
+                grad_stops=beam_grad_center,
+                grad_angle_deg=0.0,
             )
         )
         sp_tree.append(
             _make_synth_sp(
                 _alloc_id(),
                 "openppt_synth_closing_title",
-                _px(130.0),
-                _py(198.0),
-                _px(700.0),
-                _py(76.0),
+                _px(110.0),
+                _py(202.0),
+                _px(740.0),
+                _py(78.0),
                 text="感谢聆听 敬请指正",
-                font_pt=44.0,
+                font_pt=46.0,
                 bold=True,
                 text_hex=fg_primary_hex,
+                text_shadow=is_dark,
                 ea_font=fonts["title_ea"],
                 latin_font=fonts["title_latin"],
                 align="ctr",
@@ -1734,16 +2030,30 @@ def _synthesize_same_master_slide(
                 _alloc_id(),
                 "openppt_synth_closing_subtitle",
                 _px(160.0),
-                _py(290.0),
+                _py(294.0),
                 _px(640.0),
                 _py(42.0),
                 text="汇报团队署名与核心致谢信息",
-                font_pt=17.0,
+                font_pt=17.5,
                 bold=False,
                 text_hex=fg_secondary_hex,
+                text_shadow=is_dark,
                 ea_font=fonts["body_ea"],
                 latin_font=fonts["body_latin"],
                 align="ctr",
+            )
+        )
+        sp_tree.append(
+            _make_synth_sp(
+                _alloc_id(),
+                "openppt_synth_closing_bottom_bar",
+                _px(400.0),
+                _py(352.0),
+                _px(160.0),
+                _py(2.0),
+                prst="rect",
+                grad_stops=beam_grad_center,
+                grad_angle_deg=0.0,
             )
         )
 
@@ -2309,6 +2619,9 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                     fonts=item_fonts,
                     toc_chapters=eff_toc_k,
                     divider_ordinal=eff_div_ord,
+                    anchor_orig_map=anchor_orig_map,
+                    anchor_slides=anchor_slides,
+                    color_family=str(item.get("color_family") or ""),
                 )
                 slides_synthesized += 1
 
