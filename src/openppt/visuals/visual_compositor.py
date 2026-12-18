@@ -263,8 +263,9 @@ def _knockout_studio_backdrop_rgba(
 
 
 def _slot_max_long_px(orig_long: int, target_pt: float) -> int:
-    """Compute slot-aware pixel cap: `min(orig_dim, max(1280, int(target_pt * 2.4)))`, never > 1920px."""
-    budget = min(1920, max(1280, int(max(1.0, float(target_pt)) * 2.4)))
+    """Compute slot-aware pixel cap: `min(orig_dim, min(1440, max(640, int(slot_max_pt * 2.2))))`."""
+    slot_max_pt = max(1.0, float(target_pt))
+    budget = min(1440, max(640, int(slot_max_pt * 2.2)))
     return max(1, min(int(orig_long), budget))
 
 
@@ -305,7 +306,7 @@ def _save_clean(work: Image.Image, has_alpha: bool = False, *, target_pt: float 
         rgb_im = bg
     else:
         rgb_im = work.convert("RGB")
-    rgb_im.save(bio, format="JPEG", quality=88, optimize=True)
+    rgb_im.save(bio, format="JPEG", quality=84, optimize=True)
     return bio.getvalue(), "jpg"
 
 
@@ -329,7 +330,7 @@ def composite_replacement_image(
     bx, by, bw, bh = float(box_pt[0]), float(box_pt[1]), float(box_pt[2]), float(box_pt[3])
     sw, sh = max(1.0, float(slide_size_pt[0])), max(1.0, float(slide_size_pt[1]))
     target_pt = max(bw, bh) if (bw > 0.0 and bh > 0.0) else max(sw, sh)
-    slot_cap_px = float(min(1920, max(1280, int(target_pt * 2.4))))
+    slot_cap_px = float(min(1440, max(640, int(max(1.0, target_pt) * 2.2))))
 
     if blend_mode == "ui_device_frame" and bw > 4.0 and bh > 4.0:
         px_scale = min(max(work.width / bw, work.height / bh, 3.0), slot_cap_px / max(bw, bh))

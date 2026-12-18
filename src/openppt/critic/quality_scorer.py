@@ -37,15 +37,42 @@ Delivery Tiers:
 from __future__ import annotations
 
 import hashlib
+import io
 from pathlib import Path
+import re
 from typing import Any
 
+from lxml import etree as ET
 import numpy as np
+from PIL import Image
 
-from ..ooxml.package import NS, P, Package, R_NS
+from ..ooxml.package import A_NS, NS, P, P_NS, Package, R_NS
 from ..privacy.sanitizer import audit_pptx_privacy
-from .auditor import _slide_bg_hex, audit_pptx
+from .auditor import _REL_LAYOUT, _REL_MASTER, _TOC_BANNER_RE, _slide_bg_hex, audit_pptx, audit_slide_visuals
 from .visual_qa import analyze_rendered_slides
+
+_ENGINE_ASSET_PREFIXES = (
+    "openppt_",
+    "useremblem",
+    "user_emblem",
+    "hud_",
+    "pedestal_",
+    "chart_",
+    "chflr_",
+    "chhdr_",
+    "chped_",
+    "charr_",
+)
+_EXPLICIT_DONOR_EMBLEM_TEXT_RE = re.compile(
+    r"(?:转曲副标题|像素答辩|互联网\+|大学生创新创业大赛|挑战杯|创青春|半刻不晚|寻创设计|熊猫办公|千图网|千库网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|慧灵办公"
+    r"|北京大学|清华大学|北京师范大学|华南农业大学|中国科学院|中国工程院|中国科技学院|浙江大学|复旦大学|上海交通大学|南京大学|武汉大学|中山大学|华中科技大学|中国科学技术大学|哈尔滨工业大学|西安交通大学|同济大学|南开大学|天津大学|四川大学|山东大学|厦门大学|中南大学|东南大学|吉林大学|中国人民大学|北京航空航天大学|北京理工大学|西北工业大学"
+    r"|PEKING\s+UNIVERSITY|TSINGHUA\s+UNIVERSITY|BEIJING\s+NORMAL\s+UNIVERSITY|SOUTH\s+CHINA\s+AGRICULTURAL\s+UNIVERSITY|CHINESE\s+ACADEMY\s+OF\s+SCIENCES)",
+    re.IGNORECASE,
+)
+_TOP_BAND_INSTITUTION_TEXT_RE = re.compile(
+    r"(?:[\u4e00-\u9fa5]{2,12}(?:大学(?!生|城|科)|学院|科学院)|\bUNIVERSITY\b|\bACADEMY\s+OF\s+SCIENCES\b|Zhong\s*guo\s*ke\s*(?:ji\s*)?xue\s*yuan)",
+    re.IGNORECASE,
+)
 
 
 def _hex_lum(hex_str: str) -> float:
@@ -88,79 +115,378 @@ def _detect_ooxml_polarity_outliers(pkg: Package, *, default_bg: str = "0B1120")
     return outliers
 
 
+def _inspect_logo_bitmap_detail(blob: bytes) -> tuple[float, float, float, float, float]:
+    """Return `(alpha_mean, alpha_frac, hard_of_vis, grad_vis, corner_alpha_mean)` for a raster media blob."""
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            rgba = im.convert("RGBA")
+            tw = min(96, max(4, rgba.width))
+            th = min(96, max(4, rgba.height))
+            arr = np.asarray(rgba.resize((tw, th), Image.Resampling.BILINEAR), dtype=np.float32)
+            a_ch = arr[..., 3]
+            rgb = arr[..., :3]
+            has_a = im.mode in ("RGBA", "LA", "PA") or ("transparency" in im.info)
+            alpha_mean = float(a_ch.mean() / 255.0) if has_a else 1.0
+            alpha_frac = float((a_ch < 240).mean()) if has_a else 0.0
+            vis = a_ch >= 28
+            hard_of_vis = float((a_ch[vis] >= 210).mean()) if (has_a and vis.any()) else (1.0 if not has_a else 0.0)
+            gx = np.abs(np.diff(rgb, axis=1))
+            gy = np.abs(np.diff(rgb, axis=0))
+            vm_x = (a_ch[:, :-1] >= 20) & (a_ch[:, 1:] >= 20)
+            vm_y = (a_ch[:-1, :] >= 20) & (a_ch[1:, :] >= 20)
+            grad_vis = float(
+                0.5 * ((gx[vm_x].mean() if vm_x.any() else 0.0) + (gy[vm_y].mean() if vm_y.any() else 0.0))
+            )
+            c_sz = max(1, min(tw, th) // 10)
+            corners = np.concatenate([
+                a_ch[:c_sz, :c_sz].reshape(-1),
+                a_ch[:c_sz, -c_sz:].reshape(-1),
+                a_ch[-c_sz:, :c_sz].reshape(-1),
+                a_ch[-c_sz:, -c_sz:].reshape(-1),
+            ])
+            corner_a = float(corners.mean() / 255.0) if has_a else 1.0
+            return (alpha_mean, alpha_frac, hard_of_vis, grad_vis, corner_a)
+    except Exception:
+        return (1.0, 0.0, 0.0, 0.0, 1.0)
+
+
 def _detect_persistent_corner_logo_bleed(
     pkg: Package,
     *,
     is_custom_user_template: bool = False,
 ) -> list[dict[str, Any]]:
-    """Check whether repeated non-user corner bitmap logos remain across >=3 slides or on slideMasters."""
+    """Detect unscrubbed donor corner/top-bar emblems, vector crests, seal watermarks, and vendor/competition branding."""
     if is_custom_user_template:
         return []
+    from ..rewriter.slot_contract import _iter_tree_world, _xfrm_box_pt
+
     EMU_PT = 12700.0
-    sw_pt = 960.0
+    sw_pt, sh_pt = 960.0, 540.0
     if "ppt/presentation.xml" in pkg.parts:
         pres = pkg.xml("ppt/presentation.xml")
         sld_sz = pres.find(P + "sldSz")
-        if sld_sz is not None and (sld_sz.get("cx") or "").isdigit():
-            sw_pt = int(sld_sz.get("cx", "12192000")) / EMU_PT
+        if sld_sz is not None:
+            if (sld_sz.get("cx") or "").isdigit():
+                sw_pt = int(sld_sz.get("cx", "12192000")) / EMU_PT
+            if (sld_sz.get("cy") or "").isdigit():
+                sh_pt = int(sld_sz.get("cy", "6858000")) / EMU_PT
+
+    slides = pkg.slides()
+    total_slides = len(slides)
     digest_slides: dict[str, set[int]] = {}
     master_hits: list[str] = []
+    single_emblem_hits: list[dict[str, Any]] = []
+
+    referenced_aux: set[str] = set()
+    for sp in slides:
+        for r in pkg.relationships(sp):
+            if not r["external"] and r["type"] == _REL_LAYOUT and r["resolved"] in pkg.parts:
+                lay_p = r["resolved"]
+                referenced_aux.add(lay_p)
+                for rl in pkg.relationships(lay_p):
+                    if not rl["external"] and rl["type"] == _REL_MASTER and rl["resolved"] in pkg.parts:
+                        referenced_aux.add(rl["resolved"])
+
+    def _is_engine_or_user_emblem(nm_low: str, mp_low: str) -> bool:
+        if nm_low.startswith(_ENGINE_ASSET_PREFIXES):
+            return True
+        return any(tok in mp_low for tok in ("user_emblem_", "useremblem", "openppt_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
 
     def _scan_part(part_name: str, slide_idx: int | None) -> None:
         root = pkg.xml(part_name)
         rel_map = {r["id"]: r["resolved"] for r in pkg.relationships(part_name) if not r["external"]}
-        for pic in root.findall(".//" + P + "pic"):
-            nv = pic.find(P + "nvPicPr/" + P + "cNvPr")
-            nm = (nv.get("name") or "").lower() if nv is not None else ""
-            if nm.startswith(("openppt_", "useremblem", "hud_", "pedestal_", "chart_")):
-                continue
-            xf = pic.find(P + "spPr/a:xfrm", NS)
-            if xf is None:
-                continue
-            off = xf.find("a:off", NS)
-            ext = xf.find("a:ext", NS)
-            if off is None or ext is None:
-                continue
-            try:
-                x = int(off.get("x", "0")) / EMU_PT
-                y = int(off.get("y", "0")) / EMU_PT
-                w = int(ext.get("cx", "0")) / EMU_PT
-                h = int(ext.get("cy", "0")) / EMU_PT
-            except Exception:
-                continue
-            if not (y <= 56.0 and 14.0 <= w <= 195.0 and 14.0 <= h <= 64.0 and (x <= 185.0 or x >= sw_pt - 215.0)):
-                continue
-            if w / max(1.0, h) > 4.5:
-                continue
-            blip = pic.find(".//a:blip", NS)
-            if blip is None:
-                continue
-            rid = blip.get(f"{{{R_NS}}}embed", "")
-            mp = rel_map.get(rid, "")
-            if not mp or "user_emblem_" in mp.lower() or "openppt_" in mp.lower():
-                continue
-            blob = pkg.parts.get(mp)
-            if not blob:
-                continue
-            dig = hashlib.sha1(blob).hexdigest()[:12]
-            if slide_idx is None:
-                master_hits.append(f"{part_name}:{mp}")
-            else:
-                digest_slides.setdefault(dig, set()).add(slide_idx)
+        sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        if sp_tree is None:
+            return
+        is_bookend = slide_idx is not None and (slide_idx == 1 or slide_idx == total_slides)
 
-    for part in pkg.parts:
-        if (part.startswith("ppt/slideMasters/") or part.startswith("ppt/slideLayouts/")) and part.endswith(".xml"):
-            _scan_part(part, None)
-    for s_no, sp in enumerate(pkg.slides(), start=1):
+        # 1) Top-level vector crest groups (<p:grpSp> / <p:sp>) in full-width top band (y <= 96pt, 16<=w<=260pt, 16<=h<=76pt)
+        for ch in sp_tree:
+            ln_top = ch.tag.split("}")[-1]
+            if ln_top in ("nvGrpSpPr", "grpSpPr", "extLst"):
+                continue
+            bx_top = _xfrm_box_pt(ch)
+            tx_top, ty_top, tw_top, th_top = bx_top
+            if tw_top <= 0.0 or th_top <= 0.0:
+                continue
+            nv_top = ch.find(f".//{{{P_NS}}}cNvPr")
+            nm_top = ((nv_top.get("name") or "") if nv_top is not None else "").lower()
+            if nm_top.startswith(_ENGINE_ASSET_PREFIXES):
+                continue
+            txt_top = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
+            in_top_emblem_band = ty_top <= 96.0 and 16.0 <= tw_top <= 265.0 and 16.0 <= th_top <= 78.0
+            if (is_bookend or slide_idx is None) and in_top_emblem_band and not txt_top and ln_top in ("grpSp", "sp"):
+                if len(ch.findall(f".//{{{P_NS}}}pic")) == 0:
+                    mv_cnt = len(ch.findall(f".//{{{A_NS}}}moveTo"))
+                    seg_cnt = len(ch.findall(f".//{{{A_NS}}}lnTo")) + len(ch.findall(f".//{{{A_NS}}}cubicBezTo"))
+                    if mv_cnt >= 25 and seg_cnt >= 100:
+                        single_emblem_hits.append({
+                            "source": "top_band_vector_crest",
+                            "slide": slide_idx,
+                            "part": part_name,
+                            "box_pt": list(bx_top),
+                            "paths": mv_cnt,
+                        })
+
+        # 2) World-coordinate scan for text brand/institution leaks, top-band/corner emblem bitmaps & large seal watermarks
+        for ln, el, bx in _iter_tree_world(sp_tree):
+            x, y, w, h = bx
+            if w <= 1.0 or h <= 1.0:
+                continue
+            nv = el.find(f".//{{{P_NS}}}cNvPr")
+            nm_low = ((nv.get("name") or "") if nv is not None else "").lower()
+
+            if ln == "sp":
+                if el.find(f".//{{{P_NS}}}ph") is not None and slide_idx is None:
+                    continue
+                txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
+                if txt:
+                    m_exp = _EXPLICIT_DONOR_EMBLEM_TEXT_RE.search(txt)
+                    in_top_or_corner_badge = (y <= 96.0 and h <= 82.0 and w <= 340.0) or (
+                        is_bookend and y >= sh_pt - 92.0 and h <= 78.0 and w <= 300.0 and (x <= 240.0 or x >= sw_pt - 310.0)
+                    )
+                    m_inst = _TOP_BAND_INSTITUTION_TEXT_RE.search(txt) if in_top_or_corner_badge else None
+                    hit_tok = (m_exp.group(0) if m_exp else (m_inst.group(0) if m_inst else "")).strip()
+                    if hit_tok:
+                        single_emblem_hits.append({
+                            "source": "donor_emblem_or_brand_text",
+                            "slide": slide_idx,
+                            "token": hit_tok[:24],
+                            "box_pt": list(bx),
+                        })
+                        continue
+                if txt or el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill/{{{A_NS}}}blip") is None:
+                    continue
+
+            if ln in ("pic", "sp"):
+                blip = el.find(".//a:blip", NS)
+                if blip is None:
+                    continue
+                rid = blip.get(f"{{{R_NS}}}embed", "")
+                mp = rel_map.get(rid, "")
+                if not mp or _is_engine_or_user_emblem(nm_low, mp.lower()):
+                    continue
+                blob = pkg.parts.get(mp)
+                if not blob:
+                    continue
+                amf = blip.find(f"{{{A_NS}}}alphaModFix")
+                amf_mul = (int(amf.get("amt", "100000")) / 100000.0) if (amf is not None and (amf.get("amt") or "").isdigit()) else 1.0
+                a_mean, a_frac, hard_vis, grad_vis, corner_a = _inspect_logo_bitmap_detail(blob)
+                eff_a_mean = a_mean * amf_mul
+
+                in_top_band = y <= 96.0 and 14.0 <= w <= 262.0 and 14.0 <= h <= 76.0 and (w / max(1.0, h)) <= 5.2
+                in_corner = y <= 56.0 and 14.0 <= w <= 195.0 and 14.0 <= h <= 64.0 and (x <= 185.0 or x >= sw_pt - 215.0) and (w / max(1.0, h)) <= 4.5
+                in_closing_corner = (
+                    slide_idx == total_slides
+                    and y >= sh_pt - 96.0
+                    and 16.0 <= w <= 260.0
+                    and 16.0 <= h <= 76.0
+                    and (x <= 220.0 or x >= sw_pt - 280.0)
+                    and (w / max(1.0, h)) <= 5.2
+                )
+
+                if in_corner or in_top_band:
+                    dig = hashlib.sha1(blob).hexdigest()[:12]
+                    if slide_idx is None and (in_corner or grad_vis >= 3.2):
+                        master_hits.append(f"{part_name}:{mp}")
+                    elif slide_idx is not None:
+                        digest_slides.setdefault(dig, set()).add(slide_idx)
+
+                # Single-slide cover/closing independent high-detail emblem bitmap in full-width top band or closing corner
+                if is_bookend and (in_top_band or in_closing_corner):
+                    is_cutout_crest = 0.12 <= a_frac <= 0.98 and hard_vis >= 0.15 and grad_vis >= 4.0
+                    is_square_seal = 0.68 <= (w / max(1.0, h)) <= 1.48 and max(w, h) <= 92.0 and grad_vis >= 5.2
+                    if is_cutout_crest or is_square_seal:
+                        single_emblem_hits.append({
+                            "source": "bookend_top_or_corner_emblem",
+                            "slide": slide_idx,
+                            "media": mp,
+                            "box_pt": list(bx),
+                        })
+                        continue
+
+                # Cover/closing giant faded circular seal watermark (e.g. Case 14 S08 Tsinghua seal 558x521, alpha_mean ~ 0.036)
+                if is_bookend and w >= 160.0 and h >= 160.0 and w < 0.82 * sw_pt and 0.75 <= (w / max(1.0, h)) <= 1.32:
+                    if 0.005 <= eff_a_mean <= 0.38 and (corner_a * amf_mul) <= 0.03 and a_frac >= 0.50:
+                        single_emblem_hits.append({
+                            "source": "faded_seal_watermark",
+                            "slide": slide_idx,
+                            "media": mp,
+                            "box_pt": list(bx),
+                            "alpha_mean": round(eff_a_mean, 3),
+                        })
+
+    for part in sorted(referenced_aux):
+        _scan_part(part, None)
+    for part in sorted(pkg.parts):
+        if part not in referenced_aux and (part.startswith("ppt/slideMasters/") or part.startswith("ppt/slideLayouts/")) and part.endswith(".xml"):
+            if not slides:
+                _scan_part(part, None)
+    for s_no, sp in enumerate(slides, start=1):
         _scan_part(sp, s_no)
 
     bleeds: list[dict[str, Any]] = []
     if master_hits:
         bleeds.append({"source": "master_or_layout", "items": master_hits[:4]})
     for dig, s_set in digest_slides.items():
-        if len(s_set) >= max(3, len(pkg.slides()) // 2):
+        if len(s_set) >= max(3, total_slides // 2):
             bleeds.append({"source": "repeated_slide_corner_logo", "digest": dig, "slides": sorted(s_set)})
+    if single_emblem_hits:
+        bleeds.extend(single_emblem_hits[:6])
     return bleeds
+
+
+def _detect_ooxml_navbar_and_master_inconsistency(
+    pkg: Package,
+    *,
+    contract: dict[str, Any] | None = None,
+    is_custom_user_template: bool = False,
+) -> dict[str, Any]:
+    """Inspect inner slides (2..N-1) for inconsistent left/top navigation bars and cross-master splicing."""
+    if is_custom_user_template:
+        return {"navbar_inconsistent": False, "referenced_inner_masters": []}
+
+    from ..rewriter.slot_contract import _iter_tree_world
+
+    EMU_PT = 12700.0
+    sw_pt, sh_pt = 960.0, 540.0
+    if "ppt/presentation.xml" in pkg.parts:
+        pres = pkg.xml("ppt/presentation.xml")
+        sld_sz = pres.find(P + "sldSz")
+        if sld_sz is not None:
+            if (sld_sz.get("cx") or "").isdigit():
+                sw_pt = int(sld_sz.get("cx", "12192000")) / EMU_PT
+            if (sld_sz.get("cy") or "").isdigit():
+                sh_pt = int(sld_sz.get("cy", "6858000")) / EMU_PT
+
+    slides = pkg.slides()
+    total_slides = len(slides)
+    if total_slides < 4:
+        return {"navbar_inconsistent": False, "referenced_inner_masters": []}
+
+    scene_map = {
+        int(it["slide"]): str(it.get("target_scene") or "")
+        for it in ((contract.get("slide_scenes") if isinstance(contract, dict) else None) or [])
+        if isinstance(it, dict) and "slide" in it
+    }
+
+    inner_records: list[dict[str, Any]] = []
+    inner_masters: list[str] = []
+
+    for s_no in range(2, total_slides):
+        sp = slides[s_no - 1]
+        rt_s = pkg.xml(sp)
+        lay_p: str | None = None
+        mas_p: str | None = None
+        for r in pkg.relationships(sp):
+            if not r["external"] and r["type"] == _REL_LAYOUT:
+                lay_p = r["resolved"]
+                break
+        if lay_p and lay_p in pkg.parts:
+            for rl in pkg.relationships(lay_p):
+                if not rl["external"] and rl["type"] == _REL_MASTER:
+                    mas_p = rl["resolved"]
+                    break
+        if mas_p and mas_p not in inner_masters:
+            inner_masters.append(mas_p)
+
+        rt_l = pkg.xml(lay_p) if (lay_p and lay_p in pkg.parts) else None
+        rt_m = pkg.xml(mas_p) if (mas_p and mas_p in pkg.parts) else None
+        sl_show = (rt_s.get("showMasterSp") or "1").lower() not in ("0", "false")
+        lay_show = (rt_l.get("showMasterSp") or "1").lower() not in ("0", "false") if rt_l is not None else True
+
+        roots_to_scan: list[tuple[bool, ET._Element]] = []
+        if rt_m is not None and sl_show and lay_show:
+            roots_to_scan.append((False, rt_m))
+        if rt_l is not None and sl_show:
+            roots_to_scan.append((False, rt_l))
+        roots_to_scan.append((True, rt_s))
+
+        has_left_nav = False
+        top_tab_xs: list[tuple[float, float]] = []
+        slide_texts: list[str] = []
+        for is_sl, rt_c in roots_to_scan:
+            tr = rt_c.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+            if tr is None:
+                continue
+            for ln, el, bx in _iter_tree_world(tr):
+                if not is_sl and el.find(f".//{{{P_NS}}}ph") is not None:
+                    continue
+                x, y, w, h = bx
+                if -20.0 <= x <= 15.0 and 75.0 <= w <= 165.0 and h >= 0.65 * sh_pt:
+                    if ln in ("pic", "grpSp"):
+                        has_left_nav = True
+                    elif ln == "sp":
+                        has_vis_sp = (
+                            el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}noFill") is None
+                            or el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}ln/{{{A_NS}}}solidFill") is not None
+                            or bool("".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip())
+                        )
+                        if has_vis_sp:
+                            has_left_nav = True
+                if ln == "sp":
+                    t_s = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
+                    if t_s:
+                        if is_sl:
+                            slide_texts.append(t_s)
+                        t_clean = re.sub(r"\s+", "", t_s)
+                        if y <= 62.0 and h <= 44.0 and 24.0 <= w <= 165.0 and 2 <= len(t_clean) <= 8:
+                            top_tab_xs.append((x + w * 0.5, y + h * 0.5))
+
+        has_top_nav = False
+        if len(top_tab_xs) >= 4:
+            for _cx_ref, cy_ref in top_tab_xs:
+                aligned = [cx for cx, cy in top_tab_xs if abs(cy - cy_ref) <= 10.0]
+                if len(aligned) >= 4 and (max(aligned) - min(aligned)) >= 0.40 * sw_pt:
+                    has_top_nav = True
+                    break
+
+        sc = scene_map.get(s_no, "")
+        is_toc = (sc == "toc") or (
+            s_no == 2
+            and total_slides >= 5
+            and any(_TOC_BANNER_RE.match(re.sub(r"\s+", "", t)) for t in slide_texts)
+        )
+        inner_records.append({
+            "slide": s_no,
+            "scene": sc,
+            "is_toc": is_toc,
+            "is_divider": sc == "section_divider",
+            "has_left_nav": has_left_nav,
+            "has_top_nav": has_top_nav,
+        })
+
+    non_toc_inner = [r for r in inner_records if not r["is_toc"]]
+    check_pool = non_toc_inner if len(non_toc_inner) >= 2 else inner_records
+
+    left_with = [r["slide"] for r in check_pool if r["has_left_nav"]]
+    left_without = [r["slide"] for r in check_pool if not r["has_left_nav"]]
+    if left_with and left_without:
+        return {
+            "navbar_inconsistent": True,
+            "kind": "left_sidebar",
+            "with_nav": left_with,
+            "without_nav": left_without,
+            "referenced_inner_masters": inner_masters,
+        }
+
+    content_only = [r for r in check_pool if not r["is_divider"]]
+    top_pool = content_only if len(content_only) >= 2 else check_pool
+    top_with = [r["slide"] for r in top_pool if r["has_top_nav"]]
+    top_without = [r["slide"] for r in top_pool if not r["has_top_nav"]]
+    if top_with and top_without:
+        return {
+            "navbar_inconsistent": True,
+            "kind": "top_navbar",
+            "with_nav": top_with,
+            "without_nav": top_without,
+            "referenced_inner_masters": inner_masters,
+        }
+
+    return {
+        "navbar_inconsistent": False,
+        "referenced_inner_masters": inner_masters,
+    }
 
 
 _VALID_BI_SUFFIXES = {"对比", "占比", "配比", "同比", "环比", "评比", "类比", "之比", "性价比"}
@@ -333,40 +659,67 @@ def score_presentation(
         size_mb = round(len(raw_bytes) / (1024.0 * 1024.0), 2)
         pkg = Package(raw_bytes)
 
+    eff_mode = str((contract or {}).get("mode") or mode or "flagship_3d")
+
     if rewrite_result is not None:
         audit_obj = dict(rewrite_result.get("audit") or {})
-        visual_audit = dict(rewrite_result.get("visual_audit") or {})
+        visual_audit = dict(rewrite_result.get("visual_audit") or audit_obj.get("visual_audit") or {})
         privacy_san = dict(rewrite_result.get("privacy_sanitize") or {})
         if rendered_visual_qa is None and isinstance(rewrite_result.get("rendered_visual_qa"), dict):
             rendered_visual_qa = rewrite_result["rendered_visual_qa"]
     else:
         audit_obj = dict(audit_report or {})
-        visual_audit = {}
+        visual_audit = dict(audit_obj.get("visual_audit") or {}) if isinstance(audit_obj.get("visual_audit"), dict) else {}
         privacy_san = {}
 
-    if not audit_obj and pkg is not None:
+    if rewrite_result is None and pkg is not None:
         from ..rewriter.faithful_rewriter import audit_faithful_pptx
         from .auditor import inspect_package_visual_risks
 
-        faithful_au = audit_faithful_pptx(pptx_path) if pptx_path is not None else {}
-        synth_au = audit_pptx(pkg, mode=mode, auto_repair=False, contract=contract)
-        vis_risks = inspect_package_visual_risks(pkg, contract=contract)
-        merged_lw = list(faithful_au.get("layout_warnings") or [])
-        seen_lw = {(w.get("slide"), w.get("type"), w.get("detail")) for w in merged_lw if isinstance(w, dict)}
-        for rk in vis_risks:
-            sig = (rk.get("slide"), rk.get("type"), rk.get("detail"))
-            if sig not in seen_lw:
-                merged_lw.append(rk)
-                seen_lw.add(sig)
-        audit_obj = {
-            **faithful_au,
-            "hard_issues": int(faithful_au.get("hard_issues", 0) or 0),
-            "ooxml_validation_errors": synth_au.get("ooxml_validation_errors", []),
-            "contrast_issues": synth_au.get("contrast_issues", []),
-            "overflow_issues": synth_au.get("overflow_issues", []),
-            "layout_warnings": merged_lw,
-            "visual_risks": vis_risks,
-        }
+        if not audit_obj:
+            faithful_au = audit_faithful_pptx(pptx_path, contract=contract) if pptx_path is not None else {}
+            synth_au = audit_pptx(pkg, mode=eff_mode, auto_repair=False, contract=contract)
+            vis_risks = list(synth_au.get("visual_risks") or inspect_package_visual_risks(pkg, contract=contract))
+            visual_audit = dict(synth_au.get("visual_audit") or {})
+            if not visual_audit:
+                visual_audit = audit_slide_visuals(pkg, contract=contract, mode=eff_mode, allow_visual_warnings=False)
+            merged_lw = list(faithful_au.get("layout_warnings") or [])
+            seen_lw = {(w.get("slide"), w.get("type"), w.get("detail")) for w in merged_lw if isinstance(w, dict)}
+            for rk in vis_risks:
+                sig = (rk.get("slide"), rk.get("type"), rk.get("detail"))
+                if sig not in seen_lw:
+                    merged_lw.append(rk)
+                    seen_lw.add(sig)
+            hard_vis_cnt = int(visual_audit.get("hard_visual_issues", visual_audit.get("visual_issues", 0)) or 0)
+            audit_obj = {
+                **faithful_au,
+                "hard_issues": int(faithful_au.get("hard_issues", 0) or 0) + hard_vis_cnt,
+                "ooxml_validation_errors": synth_au.get("ooxml_validation_errors", []),
+                "contrast_issues": synth_au.get("contrast_issues", []),
+                "overflow_issues": synth_au.get("overflow_issues", []),
+                "visual_audit": visual_audit,
+                "visual_issues": int(visual_audit.get("visual_issues", 0) or 0),
+                "layout_warnings": merged_lw,
+                "visual_risks": vis_risks,
+            }
+        else:
+            if not visual_audit:
+                visual_audit = audit_slide_visuals(pkg, contract=contract, mode=eff_mode, allow_visual_warnings=False)
+                hard_vis_cnt = int(visual_audit.get("hard_visual_issues", visual_audit.get("visual_issues", 0)) or 0)
+                audit_obj["visual_audit"] = visual_audit
+                audit_obj["visual_issues"] = int(visual_audit.get("visual_issues", 0) or 0)
+                audit_obj["hard_issues"] = int(audit_obj.get("hard_issues", 0) or 0) + hard_vis_cnt
+            if "visual_risks" not in audit_obj:
+                vis_risks = inspect_package_visual_risks(pkg, contract=contract)
+                merged_lw = list(audit_obj.get("layout_warnings") or [])
+                seen_lw = {(w.get("slide"), w.get("type"), w.get("detail")) for w in merged_lw if isinstance(w, dict)}
+                for rk in vis_risks:
+                    sig = (rk.get("slide"), rk.get("type"), rk.get("detail"))
+                    if sig not in seen_lw:
+                        merged_lw.append(rk)
+                        seen_lw.add(sig)
+                audit_obj["layout_warnings"] = merged_lw
+                audit_obj["visual_risks"] = vis_risks
 
     if rendered_visual_qa is None and render_dir is not None and Path(render_dir).is_dir():
         slide_scenes_meta = contract.get("slide_scenes") if isinstance(contract, dict) else None
@@ -377,7 +730,6 @@ def score_presentation(
         (isinstance(contract, dict) and contract.get("custom_user_template"))
         or (isinstance(rewrite_result, dict) and rewrite_result.get("custom_user_template"))
     )
-    eff_mode = str((contract or {}).get("mode") or mode or "flagship_3d")
 
     dim_items: dict[str, list[dict[str, Any]]] = {
         "template_purity": [],
@@ -441,22 +793,102 @@ def score_presentation(
                 action="运行 openppt sanitize 彻底清除作者与联系方式残留",
             )
 
+    # Normalize visual_audit entries across both `issues` and `errors` keys
+    norm_vis_entries: list[dict[str, Any]] = []
+    seen_vis_sigs: set[tuple[Any, Any, str]] = set()
+    for raw_ve in list(visual_audit.get("issues") or []) + list(visual_audit.get("errors") or []):
+        if not isinstance(raw_ve, dict):
+            continue
+        v_code = str(raw_ve.get("issue") or raw_ve.get("type") or "visual_asset_defect")
+        v_sl = raw_ve.get("slide")
+        v_pi = raw_ve.get("pic_idx")
+        v_sig = (v_sl, v_pi, v_code)
+        if v_sig in seen_vis_sigs:
+            continue
+        seen_vis_sigs.add(v_sig)
+        norm_vis_entries.append({
+            "slide": int(v_sl) if v_sl is not None else None,
+            "pic_idx": v_pi,
+            "code": v_code,
+            "detail": str(raw_ve.get("detail") or raw_ve.get("message") or "配图比例变形、低清或重复复用"),
+        })
+
+    # Cross-template splicing & navigation bar consistency checks (Dimension 1: template_purity)
+    unique_deck_count = 0
+    unique_deck_names: list[str] = []
+    if not is_custom_tpl and isinstance(contract, dict):
+        unique_deck_names = sorted({
+            str(it.get("deck_name") or "").strip()
+            for it in (contract.get("slide_scenes") or [])
+            if isinstance(it, dict) and str(it.get("deck_name") or "").strip()
+        })
+        unique_deck_count = int(contract.get("unique_deck_count") or len(unique_deck_names))
+        if unique_deck_count > 1:
+            extra_donors = unique_deck_count - 1
+            _add_deduction(
+                "template_purity",
+                round(0.8 * extra_donors, 2),
+                "cross_template_splice",
+                f"跨 {unique_deck_count} 套外部模板混拼 ({', '.join(unique_deck_names[:4])})，破坏母版视觉一致性",
+                action="重新运行 openppt assemble --max-donors 0 锁定单一主母版，消除跨模板混拼",
+            )
+            if unique_deck_count >= 3:
+                _trigger_cap(7.5, f"跨 {unique_deck_count} 套模板混拼导致全套母版严重割裂")
+
     if pkg is not None:
+        nav_chk = _detect_ooxml_navbar_and_master_inconsistency(
+            pkg,
+            contract=contract,
+            is_custom_user_template=is_custom_tpl,
+        )
+        if nav_chk.get("navbar_inconsistent"):
+            nav_lbl = "左侧常驻导航栏" if nav_chk.get("kind") == "left_sidebar" else "顶部章节导航栏"
+            _add_deduction(
+                "template_purity",
+                1.0,
+                "inconsistent_navigation_bar",
+                f"内页{nav_lbl}忽有忽无 (带导航页={nav_chk.get('with_nav')}, 缺失页={nav_chk.get('without_nav')})",
+                action=f"重新运行 openppt assemble --max-donors 0 统一全套单一母版，确保内页{nav_lbl}一致",
+            )
+        elif not is_custom_tpl and unique_deck_count <= 1:
+            dnr_indices = {
+                m_dnr.group(1)
+                for part_k in pkg.parts
+                if (m_dnr := re.search(r"(?:^|/)dnr(\d+)_", part_k)) is not None
+            }
+            ref_inner_masters = list(nav_chk.get("referenced_inner_masters") or [])
+            inferred_decks = max(1 + len(dnr_indices) if dnr_indices else 1, len(ref_inner_masters) if dnr_indices else 1)
+            if inferred_decks > 1:
+                extra_inferred = inferred_decks - 1
+                _add_deduction(
+                    "template_purity",
+                    round(0.8 * extra_inferred, 2),
+                    "cross_template_splice",
+                    f"检测到包内跨 {inferred_decks} 套外部模板拼接痕迹，母版与版式未统一",
+                    action="重新运行 openppt assemble --max-donors 0 锁定单一主母版",
+                )
+                if inferred_decks >= 3:
+                    _trigger_cap(7.5, f"跨 {inferred_decks} 套模板混拼导致母版割裂")
+
         logo_bleeds = _detect_persistent_corner_logo_bleed(pkg, is_custom_user_template=is_custom_tpl)
         if logo_bleeds:
+            first_b = logo_bleeds[0]
+            sl_b = first_b.get("slide") if isinstance(first_b, dict) else None
+            tok_b = first_b.get("token") or first_b.get("source") or "logo"
             _add_deduction(
                 "template_purity",
                 1.5,
                 "persistent_corner_logo",
-                f"存在跨页母版/角标位图 Logo 残留 ({len(logo_bleeds)} 组)",
-                action="运行 openppt sanitize 或隐藏残留的原模板页角机构标志/校徽",
+                f"存在未清除的原模板校徽/机构徽标/赛事标残留 ({len(logo_bleeds)} 处, 样本: {tok_b})",
+                slide=int(sl_b) if sl_b is not None else None,
+                action="运行 openppt sanitize 或隐藏封面/封底/顶栏残留的原模板校徽与机构徽标",
             )
-            _trigger_cap(7.5, "存在全套/跨页原模板位图角标 Logo 残留")
+            _trigger_cap(7.5, "存在原模板校徽/机构徽标/赛事标残留")
 
     omitted_pic_slides: set[int] = set()
-    for v_iss in (visual_audit.get("issues") or []):
-        if isinstance(v_iss, dict) and str(v_iss.get("issue") or "") == "omitted_content_photo":
-            sl_p = int(v_iss.get("slide") or 0)
+    for v_iss in norm_vis_entries:
+        if v_iss["code"] == "omitted_content_photo":
+            sl_p = int(v_iss["slide"] or 0)
             if sl_p not in omitted_pic_slides:
                 omitted_pic_slides.add(sl_p)
                 _add_deduction(
@@ -490,6 +922,23 @@ def score_presentation(
         )
         _trigger_cap(6.5, f"第 {sl_pol} 页出现整页明暗极性崩坏（白底/黑底炸页）")
 
+    invisible_text_slides: dict[int, dict[str, Any]] = {}
+    for lw in lw_list:
+        if lw.get("type") == "invisible_large_text" and lw.get("slide") is not None:
+            sl_inv = int(lw["slide"])
+            invisible_text_slides.setdefault(sl_inv, lw)
+    for sl_inv in sorted(invisible_text_slides):
+        inv_w = invisible_text_slides[sl_inv]
+        _add_deduction(
+            "polarity_contrast",
+            1.5,
+            "invisible_large_text",
+            str(inv_w.get("detail") or f"第 {sl_inv} 页主标题/大字与局部背景对比度 < 1.45:1 发生隐身"),
+            slide=sl_inv,
+            action=f"S{sl_inv:02d}: 修正隐身大字颜色（如白底白字改为深色主色、暗底黑字改为亮白字）确保对比度 >= 4.5:1",
+        )
+        _trigger_cap(6.5, f"第 {sl_inv} 页主标题/大字与局部真实背景对比度 < 1.45:1 发生隐身")
+
     low_contrast_slides: set[int] = set()
     for ci in (audit_obj.get("contrast_issues") or []):
         if isinstance(ci, dict) and ci.get("slide") is not None:
@@ -497,7 +946,7 @@ def score_presentation(
     for lw in lw_list:
         if lw.get("type") == "faint_low_contrast_text" and lw.get("slide") is not None:
             low_contrast_slides.add(int(lw["slide"]))
-    for sl_lc in sorted(low_contrast_slides):
+    for sl_lc in sorted(low_contrast_slides - set(invisible_text_slides)):
         _add_deduction(
             "polarity_contrast",
             0.4,
@@ -508,6 +957,7 @@ def score_presentation(
         )
 
     # --- Dimension 3: Typography & Collision Hygiene (max -2.0) ---
+    crushed_tbl_slides: set[int] = set()
     for lw in lw_list:
         wtype = str(lw.get("type") or "")
         sl_w = int(lw["slide"]) if lw.get("slide") is not None else None
@@ -516,11 +966,11 @@ def score_presentation(
                 "typography_collision",
                 0.5,
                 "picture_occludes_text",
-                str(lw.get("detail") or f"第 {sl_w} 页不透明图片遮挡底层文字"),
+                str(lw.get("detail") or f"第 {sl_w} 页图片遮挡或叠压正文文字"),
                 slide=sl_w,
-                action=f"S{sl_w or 0:02d}: 将压字图片加入 hide_pics、换用 blend='cutout' 透明主体或下沉图层",
+                action=f"S{sl_w or 0:02d}: 将压字图片加入 hide_pics、换用透明抠图或更换图文分离版式",
             )
-            _trigger_cap(6.5, f"第 {sl_w} 页正文被上层不透明图片遮挡")
+            _trigger_cap(6.5, f"第 {sl_w} 页正文与高纹理/不透明图片严重叠压遮挡")
         elif wtype == "empty_table_highlight_column":
             _add_deduction(
                 "typography_collision",
@@ -531,6 +981,18 @@ def score_presentation(
                 action=f"S{sl_w or 0:02d}: 恢复并填写表侧高亮列槽位，切勿将其放入 hide_slots",
             )
             _trigger_cap(6.5, f"第 {sl_w} 页对比表高亮列整列空白")
+        elif wtype == "crushed_or_gantt_table" and sl_w not in crushed_tbl_slides:
+            if sl_w is not None:
+                crushed_tbl_slides.add(sl_w)
+            _add_deduction(
+                "typography_collision",
+                1.2,
+                "crushed_or_gantt_table",
+                str(lw.get("detail") or f"第 {sl_w} 页表格数据列被压扁或误用超宽甘特表"),
+                slide=sl_w,
+                action=f"S{sl_w or 0:02d}: 运行 openppt swap-slide --slide {sl_w or 0} --scene comparison_table 更换为 <=8 列的正常对比矩阵页",
+            )
+            _trigger_cap(6.5, f"第 {sl_w} 页表格列宽严重压扁 (<28pt) 或误用超宽甘特表")
 
     for cl_iss in (audit_obj.get("cluster_char_issues") or []):
         sl_c = int(cl_iss.get("slide") or 0) if isinstance(cl_iss, dict) else None
@@ -578,16 +1040,78 @@ def score_presentation(
             )
 
     # --- Dimension 4: Scene & Structural Fit (max -1.5) ---
+    dead_block_slides: dict[int, dict[str, Any]] = {}
+    fake_divider_slides: dict[int, dict[str, Any]] = {}
+    diagram_toc_slides: dict[int, dict[str, Any]] = {}
+    divider_jump_items: list[dict[str, Any]] = []
+
+    for lw in lw_list:
+        ltype = str(lw.get("type") or "")
+        if ltype == "dead_color_block" and lw.get("slide") is not None:
+            dead_block_slides.setdefault(int(lw["slide"]), lw)
+        elif ltype == "fake_section_divider" and lw.get("slide") is not None:
+            fake_divider_slides.setdefault(int(lw["slide"]), lw)
+        elif ltype == "diagram_or_data_as_toc" and lw.get("slide") is not None:
+            diagram_toc_slides.setdefault(int(lw["slide"]), lw)
+        elif ltype == "divider_number_disorder":
+            divider_jump_items.append(lw)
+
+    for sl_db in sorted(dead_block_slides):
+        db_w = dead_block_slides[sl_db]
+        _add_deduction(
+            "scene_structure",
+            1.0,
+            "dead_color_block",
+            str(db_w.get("detail") or f"第 {sl_db} 页残留大面积高饱和纯色死块"),
+            slide=sl_db,
+            action=f"S{sl_db:02d}: 移除未暴露的大面积纯色占位死块或运行 openppt swap-slide --slide {sl_db} 换页",
+        )
+        _trigger_cap(6.5, f"第 {sl_db} 页残留未替换的大面积高饱和纯色死块")
+
+    for sl_fd in sorted(fake_divider_slides):
+        fd_w = fake_divider_slides[sl_fd]
+        _add_deduction(
+            "scene_structure",
+            0.6,
+            "fake_section_divider",
+            str(fd_w.get("detail") or f"第 {sl_fd} 页伪章节过渡页（实为高密度表格/图表/多图内容页）"),
+            slide=sl_fd,
+            action=f"S{sl_fd:02d}: 运行 openppt swap-slide --slide {sl_fd} --scene section_divider 换为纯净章节过渡页",
+        )
+
+    for sl_dt in sorted(diagram_toc_slides):
+        dt_w = diagram_toc_slides[sl_dt]
+        _add_deduction(
+            "scene_structure",
+            0.8,
+            "diagram_or_data_as_toc",
+            str(dt_w.get("detail") or f"第 {sl_dt} 页目录页误用流程图或数据表版式"),
+            slide=sl_dt,
+            action=f"S{sl_dt:02d}: 运行 openppt swap-slide --slide {sl_dt} --scene toc 更换为标准章节目录页",
+        )
+
+    if divider_jump_items:
+        dj_w = divider_jump_items[0]
+        sl_dj = int(dj_w["slide"]) if dj_w.get("slide") is not None else None
+        _add_deduction(
+            "scene_structure",
+            0.6,
+            "divider_number_disorder",
+            str(dj_w.get("detail") or "章节过渡页大数字编号出现跳号或倒序"),
+            slide=sl_dj,
+            action="统一所有 section_divider 页母版并按 01/02/03 严格单调递增重编号",
+        )
+
     scene_mismatch_slides: set[int] = set()
     for sm in (audit_obj.get("scene_mismatches") or []):
         if isinstance(sm, dict) and sm.get("slide") is not None:
             scene_mismatch_slides.add(int(sm["slide"]))
-    if isinstance(contract, dict) and contract.get("slides"):
+    if isinstance(contract, dict) and contract.get("slides") and not is_custom_tpl:
         from ..scene_bank.scene_validator import verify_contract_scene_structures
         for sc_iss in verify_contract_scene_structures(contract):
             if sc_iss.get("slide") is not None:
                 scene_mismatch_slides.add(int(sc_iss["slide"]))
-    for sl_sm in sorted(scene_mismatch_slides):
+    for sl_sm in sorted(scene_mismatch_slides - set(fake_divider_slides) - set(diagram_toc_slides)):
         _add_deduction(
             "scene_structure",
             0.6,
@@ -645,14 +1169,14 @@ def score_presentation(
             )
 
     # --- Dimension 5: Visual & Data Craft (max -1.0) ---
-    for v_iss in (visual_audit.get("issues") or []):
-        if isinstance(v_iss, dict) and str(v_iss.get("issue") or "") != "omitted_content_photo":
-            sl_vi = int(v_iss.get("slide") or 0) if v_iss.get("slide") is not None else None
+    for v_iss in norm_vis_entries:
+        if v_iss["code"] != "omitted_content_photo":
+            sl_vi = v_iss["slide"]
             _add_deduction(
                 "visual_data_craft",
                 0.3,
-                str(v_iss.get("issue") or "visual_asset_defect"),
-                str(v_iss.get("detail") or "配图比例变形、低清或重复复用"),
+                v_iss["code"],
+                v_iss["detail"],
                 slide=sl_vi,
                 action=f"S{sl_vi or 0:02d}: 更换比例匹配、无重复的高清主题配图",
             )
@@ -722,6 +1246,8 @@ def score_presentation(
         "tier_label": tier_label,
         "pass_gate": bool(final_score >= min_pass_score and hard_issues == 0),
         "gate_threshold": min_pass_score,
+        "hard_issues": hard_issues,
+        "visual_issues": int(visual_audit.get("visual_issues", 0) or 0),
         "visual_rendered_checked": visual_verified,
         "size_mb": size_mb,
         "triggered_caps": triggered_caps,

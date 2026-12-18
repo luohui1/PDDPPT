@@ -145,6 +145,24 @@ def _box_tuple(raw_box: Any) -> tuple[float, float, float, float]:
     return (float(vals[0]), float(vals[1]), float(vals[2]), float(vals[3]))
 
 
+def _box_overlap_metrics(
+    box_a: tuple[float, float, float, float] | list[float],
+    box_b: tuple[float, float, float, float] | list[float],
+) -> tuple[float, float, float]:
+    """Return `(inter_area, iou, min_cover_ratio)` for two `(x, y, w, h)` boxes."""
+    ax, ay, aw, ah = float(box_a[0]), float(box_a[1]), max(0.0, float(box_a[2])), max(0.0, float(box_a[3]))
+    bx, by, bw, bh = float(box_b[0]), float(box_b[1]), max(0.0, float(box_b[2])), max(0.0, float(box_b[3]))
+    ix = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
+    iy = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+    inter = ix * iy
+    if inter <= 0.0:
+        return (0.0, 0.0, 0.0)
+    area_a = max(1.0, aw * ah)
+    area_b = max(1.0, bw * bh)
+    union_a = max(1.0, area_a + area_b - inter)
+    return (inter, inter / union_a, inter / min(area_a, area_b))
+
+
 def _has_intervening_slot_horizontal(
     cur_box: tuple[float, float, float, float],
     nxt_box: tuple[float, float, float, float],
@@ -652,7 +670,7 @@ def detect_char_clusters(
         )
     )
 
-    clusters_out: list[dict[str, Any]] = []
+    raw_clusters: list[dict[str, Any]] = []
     for c_idx, (orientation, chain) in enumerate(raw_groups):
         member_ids = [m["slot_id"] for m in chain]
         member_tokens = [m["char"] for m in chain]
@@ -679,18 +697,114 @@ def detect_char_clusters(
             is_cover=is_cover,
             is_closing=is_closing,
         )
-        clusters_out.append({
+        raw_clusters.append({
             "cluster_id": f"s{slide_idx:02d}_c{c_idx:02d}",
             "cluster_kind": cluster_kind,
             "lead_slot_id": member_ids[0],
             "member_slot_ids": member_ids,
-            "follower_slot_ids": member_ids[1:],
+            "follower_slot_ids": list(member_ids[1:]),
             "combined_text": combined_text,
             "max_pt": max_pt,
             "orientation": orientation,
             "union_box_pt": union_box,
             "recommended_max_chars": rec_max,
         })
+
+    # Enforce strict mutual exclusivity across all clusters and collapse overlapping merged_title shadow layers
+    cand_by_id = {c["slot_id"]: c for c in candidates}
+    fixed_clusters: list[dict[str, Any]] = []
+    merged_candidates: list[dict[str, Any]] = []
+    claimed_slot_ids: set[str] = set()
+
+    for cl in raw_clusters:
+        m_ids = [sid for sid in cl["member_slot_ids"] if sid not in claimed_slot_ids]
+        if len(m_ids) < 2:
+            continue
+        cl["lead_slot_id"] = m_ids[0]
+        cl["member_slot_ids"] = m_ids
+        cl["follower_slot_ids"] = list(m_ids[1:])
+        if cl["cluster_kind"] == "fixed_structural":
+            claimed_slot_ids.update(m_ids)
+            fixed_clusters.append(cl)
+        else:
+            merged_candidates.append(cl)
+
+    merged_candidates.sort(
+        key=lambda cl: (
+            -len(cl["member_slot_ids"]),
+            -float(cl["max_pt"]),
+            -(float(cl["union_box_pt"][2]) * float(cl["union_box_pt"][3])),
+            cand_by_id.get(cl["lead_slot_id"], {}).get("order_idx", 0),
+        )
+    )
+
+    kept_merged: list[dict[str, Any]] = []
+    for cl in merged_candidates:
+        m_ids = [sid for sid in cl["member_slot_ids"] if sid not in claimed_slot_ids]
+        if len(m_ids) < 2:
+            for sid in m_ids:
+                for km in kept_merged:
+                    _inter_u, iou_u, cov_u = _box_overlap_metrics(cand_by_id[sid]["box"], km["union_box_pt"])
+                    if iou_u >= 0.35 or cov_u >= 0.50:
+                        if sid != km["lead_slot_id"] and sid not in km["follower_slot_ids"]:
+                            km["follower_slot_ids"].append(sid)
+                            claimed_slot_ids.add(sid)
+                        break
+            continue
+
+        overlapping_main: Optional[dict[str, Any]] = None
+        for km in kept_merged:
+            _inter, iou, min_cov = _box_overlap_metrics(cl["union_box_pt"], km["union_box_pt"])
+            if iou >= 0.35 or min_cov >= 0.35:
+                overlapping_main = km
+                break
+
+        if overlapping_main is not None:
+            for sid in m_ids + [f for f in cl["follower_slot_ids"] if f not in claimed_slot_ids]:
+                if sid != overlapping_main["lead_slot_id"] and sid not in overlapping_main["follower_slot_ids"]:
+                    overlapping_main["follower_slot_ids"].append(sid)
+                claimed_slot_ids.add(sid)
+        else:
+            cl["lead_slot_id"] = m_ids[0]
+            cl["member_slot_ids"] = m_ids
+            cl["follower_slot_ids"] = [sid for sid in cl["follower_slot_ids"] if sid in m_ids[1:] or sid not in claimed_slot_ids]
+            claimed_slot_ids.update(m_ids)
+            claimed_slot_ids.update(cl["follower_slot_ids"])
+            kept_merged.append(cl)
+
+    # Absorb any leftover unclustered single-char shadow/outline glyphs overlapping an accepted merged_title glyph
+    if kept_merged:
+        for cand in candidates:
+            csid = cand["slot_id"]
+            if csid in claimed_slot_ids:
+                continue
+            cbx = cand["box"]
+            c_area = max(1.0, float(cbx[2]) * float(cbx[3]))
+            for km in kept_merged:
+                inter_u, _iou_u, _cov_u = _box_overlap_metrics(cbx, km["union_box_pt"])
+                if (inter_u / c_area) < 0.50:
+                    continue
+                hits_member = any(
+                    _box_overlap_metrics(cbx, cand_by_id[mid]["box"])[2] >= 0.35
+                    for mid in km["member_slot_ids"]
+                    if mid in cand_by_id
+                )
+                if hits_member:
+                    if csid != km["lead_slot_id"] and csid not in km["follower_slot_ids"]:
+                        km["follower_slot_ids"].append(csid)
+                    claimed_slot_ids.add(csid)
+                    break
+
+    clusters_out = fixed_clusters + kept_merged
+    clusters_out.sort(
+        key=lambda cl: (
+            round(float(cl["union_box_pt"][1]) / 28.0),
+            round(float(cl["union_box_pt"][0]), 1),
+            cand_by_id.get(cl["lead_slot_id"], {}).get("order_idx", 0),
+        )
+    )
+    for final_idx, cl in enumerate(clusters_out):
+        cl["cluster_id"] = f"s{slide_idx:02d}_c{final_idx:02d}"
 
     return clusters_out
 
@@ -1032,21 +1146,25 @@ def resolve_cluster_rewrite_plan(
         per_member_txt: dict[str, Optional[str]] = {}
         per_member_opts: dict[str, dict[str, Any]] = {}
         per_member_hide: dict[str, bool] = {}
-        for mid in member_ids:
-            _k_found, raw_v = _lookup_slot_raw(by_key, mid)
+        all_cluster_sids = list(dict.fromkeys(member_ids + follower_ids))
+        member_id_set = set(member_ids)
+        primary_follower_ids = [mid for mid in member_ids if mid != lead_id]
+        shadow_follower_ids = [fid for fid in follower_ids if fid not in member_id_set]
+        for sid_c in all_cluster_sids:
+            _k_found, raw_v = _lookup_slot_raw(by_key, sid_c)
             t_str, m_opts, m_hide = _extract_text_and_opts(raw_v)
-            if mid in hide_slot_ids:
+            if sid_c in hide_slot_ids:
                 m_hide = True
-            per_member_txt[mid] = t_str
-            per_member_opts[mid] = m_opts
-            per_member_hide[mid] = m_hide
+            per_member_txt[sid_c] = t_str
+            per_member_opts[sid_c] = m_opts
+            per_member_hide[sid_c] = m_hide
 
         filled_members = [
             mid for mid in member_ids
             if per_member_txt[mid] is not None and per_member_txt[mid] != "" and not per_member_hide[mid]
         ]
         filled_followers = [
-            fid for fid in follower_ids
+            fid for fid in primary_follower_ids
             if per_member_txt[fid] is not None and per_member_txt[fid] != "" and not per_member_hide[fid]
         ]
 
@@ -1151,12 +1269,14 @@ def resolve_cluster_rewrite_plan(
                         slot_overrides[mid] = {**lead_opts, "t": ch_str}
                     else:
                         slot_overrides[mid] = ch_str
+                for sfid in shadow_follower_ids:
+                    auto_remove_slot_ids.add(sfid)
                 cluster_actions.append({
                     "cluster_id": cid,
                     "action": "distribute",
                     "lead_slot_id": lead_id,
                     "text": txt,
-                    "removed_slot_ids": [],
+                    "removed_slot_ids": list(shadow_follower_ids),
                 })
                 continue
 
@@ -1165,7 +1285,7 @@ def resolve_cluster_rewrite_plan(
                 auto_remove_slot_ids.add(fid)
 
             # Build non-cluster obstacles on this slide (other non-member text boxes + caller obstacle_boxes)
-            member_set = set(member_ids)
+            member_set = set(all_cluster_sids)
             combined_obstacles = list(obs_list)
             for other_sid, other_bx in sp_boxes.items():
                 if other_sid not in member_set and other_sid not in hide_slot_ids:
@@ -1210,12 +1330,17 @@ def resolve_cluster_rewrite_plan(
             continue
 
         # Case 2 (non-error): Caller explicitly filled distinct chars across member boxes
+        removed_shadows: list[str] = []
+        for sfid in shadow_follower_ids:
+            if per_member_txt.get(sfid) in (None, "") or per_member_hide.get(sfid):
+                auto_remove_slot_ids.add(sfid)
+                removed_shadows.append(sfid)
         cluster_actions.append({
             "cluster_id": cid,
             "action": "keep_per_box",
             "lead_slot_id": lead_id,
             "text": "".join(str(per_member_txt[mid] or "") for mid in member_ids),
-            "removed_slot_ids": [],
+            "removed_slot_ids": removed_shadows,
         })
 
     return {

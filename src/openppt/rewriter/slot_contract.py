@@ -1,6 +1,7 @@
 """Extract faithful per-slide slot contracts, budgets, charts, tables, overlays, and replaceable pics."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -15,6 +16,15 @@ import numpy as np
 from PIL import Image
 
 from ..ooxml.package import A_NS, C_NS, P_NS, R_NS, REL_NS
+try:
+    from ..palettes import apply_color_transforms
+except ImportError:  # pragma: no cover - fallback for isolated test module loading
+    def apply_color_transforms(base_hex: str, children: list[ET._Element]) -> tuple[str, float]:
+        alpha = 1.0
+        for ch in children:
+            if ch.tag.split("}")[-1] == "alpha" and (ch.get("val") or "").isdigit():
+                alpha = max(0.0, min(1.0, int(ch.get("val", "100000")) / 100000.0))
+        return (base_hex.lstrip("#").upper(), alpha)
 from ..privacy.sanitizer import (
     CORNER_BRAND_RE,
     CORNER_LOGO_NAME_RE,
@@ -22,7 +32,7 @@ from ..privacy.sanitizer import (
     MASTER_WATERMARK_RE,
     PERSON_ROLE_RE,
 )
-from .char_clusters import detect_char_clusters
+from .char_clusters import detect_char_clusters, is_ordinal_enumeration_sequence
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
@@ -180,18 +190,281 @@ def sort_slot_records_visually(records: list[Any], box_getter: Any, dom_idx_gett
 _GENERIC_SYNC_PLACEHOLDERS: set[str] = {
     "输入内容", "请输入内容", "请输入", "点击输入", "点击添加", "添加文本", "添加标题",
     "添加内容", "在此输入", "请输入文本", "请输入标题", "标题文本", "正文内容",
+    "输入您的内容", "请输入您的内容", "您的内容", "请在此输入", "请在此处输入",
+    "点击输入文本", "添加您的文本", "标题内容", "文本内容", "转曲副标题",
     "title", "text", "content", "subtitle",
 }
 
+_VERTICAL_TEXT_ATTRS: set[str] = {
+    "vert",
+    "eaVert",
+    "vert270",
+    "wordArtVert",
+    "wordArtVertRtl",
+    "mongolianVert",
+}
+
+_SYNC_FORBIDDEN_ROLES: set[str] = {
+    "slide_title",
+    "cover_title",
+    "closing_title",
+    "toc_item",
+    "toc_fixed",
+    "section_num",
+    "card_title",
+    "card_body",
+    "kpi_value",
+    "single_char",
+    "cover_subtitle",
+    "cover_meta",
+    "closing_subtitle",
+}
+
+_SYNC_CHAPTER_OR_ORDINAL_RE = re.compile(
+    r"(?:"
+    r"^\s*0?\d{1,2}(?!\d)(?:[.\-—_、:：\s/]|$)"
+    r"|^\s*\d{1,2}\.\d{1,2}\b"
+    r"|\b\d{1,2}\.\d{1,2}\b"
+    r"|(?:^|[\s|/_-])0[1-9](?!\d)"
+    r"|^\s*[一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾]+[、.．:：\s\-—]"
+    r"|^\s*[([（【][一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾0-9]+[)\]）】]"
+    r"|[\u2460-\u2473\u2776-\u277f\u24f5-\u24fe\u2160-\u217f]"
+    r"|第\s*[一二三四五六七八九十百壹贰叁肆伍陆柒捌玖拾0-9]+\s*(?:篇章|部分|章节|阶段|单元|板块|专题|模块|[章节篇步讲项])"
+    r"|\b(?:PART|CHAPTER|SECTION|STEP)\b"
+    r"|\b(?:CH|SEC|NO)\.?\s*0?\d{1,2}\b"
+    r"|^\s*(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)[.、:：\s\-]"
+    r")",
+    re.IGNORECASE,
+)
+
+_AVATAR_PLACEHOLDER_ALWAYS_RE = re.compile(
+    r"(照片占位|头像占位|专家头像|导师头像|个人头像|一寸照|二寸照|免冠照|个人寸照|粘贴照片|插入照片)",
+    re.IGNORECASE,
+)
+_AVATAR_ADVISOR_RE = re.compile(r"指导老师")
+_MONOTONIC_SECTION_NUM_FMT_RE = re.compile(
+    r"^(?P<pre>[A-Za-z.\s/_-]*?)(?P<num>0?\d{1,2})(?P<suf>[.\s/_-]*)$"
+)
+_RECT_LIKE_PRST_GEOMS: set[str] = {
+    "",
+    "rect",
+    "roundRect",
+    "snip1Rect",
+    "snip2SameRect",
+    "snip2DiagRect",
+    "snipRoundRect",
+    "round1Rect",
+    "round2SameRect",
+    "round2DiagRect",
+    "frame",
+    "plaque",
+}
+
+
+def has_chapter_or_ordinal_pattern(text: str) -> bool:
+    """Return True if `text` contains any chapter/section/ordinal prefix or marker."""
+    s = str(text or "").strip()
+    if not s:
+        return False
+    return bool(_SYNC_CHAPTER_OR_ORDINAL_RE.search(s))
+
+
+def _format_monotonic_section_num(orig_text: str, seq_idx: int) -> str:
+    """Format 1-based `seq_idx` preserving the zero-padding and prefix/suffix of `orig_text`."""
+    cleaned = re.sub(r"\s+", " ", str(orig_text or "")).strip()
+    m = _MONOTONIC_SECTION_NUM_FMT_RE.fullmatch(cleaned)
+    if not m:
+        return f"{seq_idx:02d}"
+    pre = m.group("pre")
+    num_s = m.group("num")
+    suf = m.group("suf")
+    zero_padded = len(num_s) >= 2 and num_s.startswith("0")
+    width = len(num_s) if zero_padded else 1
+    formatted_num = f"{seq_idx:0{width}d}" if zero_padded else str(seq_idx)
+    return f"{pre}{formatted_num}{suf}"
+
+
+def _resolve_theme_scheme_colors(zmap: dict[str, bytes]) -> dict[str, str]:
+    """Resolve OOXML theme `<a:clrScheme>` + master `<p:clrMap>` colors to 6-char uppercase RGB hex."""
+    cmap = {"bg1": "lt1", "tx1": "dk1", "bg2": "lt2", "tx2": "dk2"}
+    for k, blob in zmap.items():
+        if k.startswith("ppt/slideMasters/slideMaster") and k.endswith(".xml"):
+            try:
+                mr = ET.fromstring(blob)
+                cm = mr.find(f"{{{P_NS}}}clrMap")
+                if cm is not None:
+                    for ak, av in cm.attrib.items():
+                        cmap[ak] = av
+                break
+            except Exception:
+                pass
+    scheme: dict[str, str] = {
+        "lt1": "FFFFFF",
+        "dk1": "000000",
+        "lt2": "E7E6E6",
+        "dk2": "44546A",
+        "accent1": "4472C4",
+        "accent2": "ED7D31",
+        "accent3": "A5A5A5",
+        "accent4": "FFC000",
+        "accent5": "5B9BD5",
+        "accent6": "70AD47",
+    }
+    for k in sorted(zmap):
+        if k.startswith("ppt/theme/theme") and k.endswith(".xml"):
+            try:
+                th = ET.fromstring(zmap[k])
+                cs = th.find(f".//{{{A_NS}}}clrScheme")
+                if cs is not None:
+                    for ch in cs:
+                        nm = ch.tag.split("}")[-1]
+                        srgb = ch.find(f"{{{A_NS}}}srgbClr")
+                        sysc = ch.find(f"{{{A_NS}}}sysClr")
+                        if srgb is not None and srgb.get("val"):
+                            scheme[nm] = (srgb.get("val") or "").upper()
+                        elif sysc is not None and sysc.get("lastClr"):
+                            scheme[nm] = (sysc.get("lastClr") or "").upper()
+                break
+            except Exception:
+                pass
+    for k, v in list(cmap.items()):
+        if v in scheme:
+            scheme[k] = scheme[v]
+    return scheme
+
+
+def _extract_solid_sp_fill_hex_and_sat(
+    sp_el: ET._Element,
+    scheme: dict[str, str],
+) -> Optional[tuple[str, float, float, float]]:
+    """If `<p:sp>` has a pure non-gradient solid fill, return `(hex6, hsv_sat, hsv_val, alpha)`."""
+    sp_pr = sp_el.find(f"{{{P_NS}}}spPr")
+    if sp_pr is None:
+        return None
+    for non_solid_tag in ("noFill", "gradFill", "blipFill", "pattFill", "grpFill"):
+        if sp_pr.find(f"{{{A_NS}}}{non_solid_tag}") is not None:
+            return None
+
+    prst_el = sp_pr.find(f"{{{A_NS}}}prstGeom")
+    cust_el = sp_pr.find(f"{{{A_NS}}}custGeom")
+    if prst_el is not None:
+        prst_name = (prst_el.get("prst") or "").strip()
+        if prst_name not in _RECT_LIKE_PRST_GEOMS:
+            return None
+    elif cust_el is not None:
+        n_moves = len(cust_el.findall(f".//{{{A_NS}}}moveTo"))
+        n_lines = len(cust_el.findall(f".//{{{A_NS}}}lnTo"))
+        n_curves = len(cust_el.findall(f".//{{{A_NS}}}cubicBezTo")) + len(cust_el.findall(f".//{{{A_NS}}}quadBezTo"))
+        if n_moves > 2 or not (3 <= n_lines <= 8) or n_curves > 4:
+            return None
+
+    clr_container = sp_pr.find(f"{{{A_NS}}}solidFill")
+    if clr_container is None:
+        fill_ref = sp_el.find(f"{{{P_NS}}}style/{{{A_NS}}}fillRef")
+        if fill_ref is None or (fill_ref.get("idx") or "0") == "0":
+            return None
+        clr_container = fill_ref
+
+    resolved: Optional[tuple[str, float]] = None
+    srgb = clr_container.find(f"{{{A_NS}}}srgbClr")
+    if srgb is not None and len(srgb.get("val") or "") == 6:
+        resolved = apply_color_transforms((srgb.get("val") or "").upper(), list(srgb))
+    else:
+        sc = clr_container.find(f"{{{A_NS}}}schemeClr")
+        if sc is not None and sc.get("val"):
+            base_hex = scheme.get(sc.get("val") or "")
+            if base_hex and len(base_hex) == 6:
+                resolved = apply_color_transforms(base_hex, list(sc))
+        else:
+            sysc = clr_container.find(f"{{{A_NS}}}sysClr")
+            if sysc is not None and len(sysc.get("lastClr") or "") == 6:
+                resolved = apply_color_transforms((sysc.get("lastClr") or "").upper(), list(sysc))
+
+    if resolved is None:
+        return None
+    hex6, alpha = resolved[0].lstrip("#").upper(), float(resolved[1])
+    if len(hex6) != 6:
+        return None
+    try:
+        r = int(hex6[0:2], 16) / 255.0
+        g = int(hex6[2:4], 16) / 255.0
+        b = int(hex6[4:6], 16) / 255.0
+    except ValueError:
+        return None
+    c_max = max(r, g, b)
+    c_min = min(r, g, b)
+    hsv_s = ((c_max - c_min) / c_max) if c_max > 1e-6 else 0.0
+    return (hex6, hsv_s, c_max, alpha)
+
+
+def _is_sync_eligible_slot(
+    slot_rec: dict[str, Any],
+    *,
+    slide_idx: int,
+    total_slides: int,
+    slide_h: float,
+    target_scene: str,
+    slide_is_toc: bool,
+    slide_is_closing: bool,
+    slide_nk_count: int,
+) -> bool:
+    """Strict safety fence for cross-slide `sync_groups` clustering."""
+    # 1. Never bind text appearing >= 2 times on the same slide
+    if slide_nk_count != 1:
+        return False
+    # 2. Never bind Cover (Slide 1), TOC (Slide 2 / toc), Section Divider, or Closing (last slide)
+    if (
+        slide_idx == 1
+        or slide_idx == 2
+        or slide_idx == total_slides
+        or slide_is_toc
+        or slide_is_closing
+        or target_scene in ("cover", "toc", "section_divider", "closing")
+    ):
+        return False
+    if slot_rec.get("is_outlined_curve_banner") or slot_rec.get("single_char") or slot_rec.get("cluster_id"):
+        return False
+    text = str(slot_rec.get("text") or "").strip()
+    nk = norm_key(text)
+    if (
+        not nk
+        or nk in _GENERIC_SYNC_PLACEHOLDERS
+        or nk in _NEVER_DONOR_BRAND_NORMS
+        or nk.isdigit()
+    ):
+        return False
+    # 3. Never bind any slot containing chapter/ordinal prefixes or patterns
+    if has_chapter_or_ordinal_pattern(text):
+        return False
+    # 4. Strict role_hint, font size (<= 15.0pt), and top/bottom edge band (y <= 34pt or y >= sh - 36pt) fence
+    role_hint = str(slot_rec.get("role_hint") or "")
+    if role_hint in _SYNC_FORBIDDEN_ROLES:
+        return False
+    max_pt = float(slot_rec.get("max_pt") or 12.0)
+    if max_pt > 15.0:
+        return False
+    box_s = slot_rec.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+    y_pt = float(box_s[1])
+    w_pt = float(box_s[2])
+    if not (y_pt <= 34.0 or y_pt >= (slide_h - 36.0)):
+        return False
+    orig_u = float(slot_rec.get("orig_u") or 0.0)
+    if w_pt < 42.0 or not (1.6 <= orig_u <= 24.0):
+        return False
+    return True
+
 
 def is_outlined_curve_banner(el: ET._Element, box: tuple[float, float, float, float]) -> bool:
-    """Detect Illustrator/PPT converted-to-curves text strips (<p:sp> with <a:custGeom> and >=35 glyph subpaths)."""
+    """Detect Illustrator/PPT converted-to-curves text strips (<p:sp> with filled <a:custGeom> glyph paths)."""
     w, h = box[2], box[3]
     if not (14.0 <= h <= 56.0 and w >= 160.0 and (w / max(1.0, h)) >= 5.5):
         return False
-    if el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}custGeom") is None:
+    sp_pr = el.find(f"{{{P_NS}}}spPr")
+    if sp_pr is None or sp_pr.find(f"{{{A_NS}}}custGeom") is None:
         return False
-    return len(el.findall(f".//{{{A_NS}}}moveTo")) >= 35
+    if sp_pr.find(f"{{{A_NS}}}noFill") is not None:
+        return False
+    return len(el.findall(f".//{{{A_NS}}}moveTo")) >= 35 and len(el.findall(f".//{{{A_NS}}}close")) >= 15
 
 
 def _resolve_rel(owner_part: str, target: str) -> str:
@@ -331,6 +604,8 @@ def _extract_txbody_info(tx_body: ET._Element) -> dict[str, Any]:
             if dr is not None and dr.get("sz", "").isdigit():
                 sizes_pt.append(round(int(dr.get("sz", "0")) / 100.0, 1))
 
+    body_pr = tx_body.find(f"{{{A_NS}}}bodyPr")
+    vert_attr = (body_pr.get("vert") or "").strip() if body_pr is not None else ""
     non_empty = [p for p in paras if p.strip()]
     joined = "\n".join(paras).strip()
     return {
@@ -342,6 +617,7 @@ def _extract_txbody_info(tx_body: ET._Element) -> dict[str, Any]:
         "bold": any(bolds),
         "fonts": sorted(set(fonts)),
         "colors": sorted(set(colors)),
+        "is_vertical": vert_attr in _VERTICAL_TEXT_ATTRS,
     }
 
 
@@ -357,6 +633,7 @@ def _infer_role_hint(
     target_scene: str = "",
     slide_is_toc: bool = False,
     slide_is_closing: bool = False,
+    is_vertical: bool = False,
 ) -> tuple[str, bool]:
     x, y, w, h = box
     stripped = re.sub(r"\s+", "", text)
@@ -403,14 +680,19 @@ def _infer_role_hint(
         if pt >= 24.0:
             return ("closing_title", False)
         return ("closing_subtitle", False)
+    if y >= slide_h - 36 and pt <= 15.0:
+        return ("footer", False)
     if y <= 105 and pt >= 17.5:
         return ("slide_title", False)
+    if y <= 34 and pt <= 15.0 and orig_u <= 24.0:
+        return ("slide_kicker", False)
     if y <= 105 and pt <= 14.0 and orig_u <= 18.0:
         return ("slide_kicker", False)
     if bool(re.fullmatch(r"[+-<>≤≥≈]?\s*\d+(?:[.,]\d+)?\s*(?:[%xX倍项篇件个年天小时分秒万亿kKmMgGtTpP/+]*)", stripped)):
         return ("kpi_value", False)
-    if orig_u <= 18.0 and (pt >= 12.5 or h <= 36.0):
-        if target_scene == "toc":
+    cross_dim = w if is_vertical else h
+    if orig_u <= 18.0 and (pt >= 12.5 or cross_dim <= 36.0):
+        if target_scene == "toc" or is_toc:
             return ("toc_item", False)
         return ("card_title", False)
     return ("card_body", False)
@@ -676,6 +958,44 @@ def extract_slot_contract(
     slide_parts, (sw, sh) = _slide_paths_and_size(zmap)
     total_slides = len(slide_parts)
     slide_area = max(1.0, sw * sh)
+    theme_scheme = _resolve_theme_scheme_colors(zmap)
+
+    # Pre-count distinct slide appearances per media signature to distinguish master background chrome from single-slide portrait rows
+    media_sig_cache: dict[str, str] = {}
+
+    def _media_sig(part_name: str) -> str:
+        if not part_name:
+            return ""
+        if part_name not in media_sig_cache:
+            blob = zmap.get(part_name)
+            media_sig_cache[part_name] = hashlib.sha1(blob).hexdigest() if blob else part_name
+        return media_sig_cache[part_name]
+
+    deck_media_slide_counts: dict[str, int] = {}
+    for _sp_scan in slide_parts:
+        _rels_scan = _rels_path(_sp_scan)
+        _rm_scan: dict[str, str] = {}
+        if _rels_scan in zmap:
+            try:
+                for _rel in ET.fromstring(zmap[_rels_scan]):
+                    if _rel.get("TargetMode") != "External":
+                        _rm_scan[_rel.get("Id") or ""] = _resolve_rel(_sp_scan, _rel.get("Target", ""))
+            except Exception:
+                pass
+        try:
+            _rt_scan = ET.fromstring(zmap[_sp_scan])
+        except Exception:
+            continue
+        _seen_sigs: set[str] = set()
+        for _bl in _rt_scan.findall(f".//{{{A_NS}}}blip"):
+            _mp = _rm_scan.get(_bl.get(f"{{{R_NS}}}embed", ""), "")
+            if _mp:
+                _sig = _media_sig(_mp)
+                if _sig:
+                    _seen_sigs.add(_sig)
+        for _sig in _seen_sigs:
+            deck_media_slide_counts[_sig] = deck_media_slide_counts.get(_sig, 0) + 1
+    master_repeat_slide_thresh = max(3, int(math.ceil(total_slides * 0.45))) if total_slides >= 4 else 3
 
     slides_out: list[dict[str, Any]] = []
     label_occurrences: dict[str, list[dict[str, Any]]] = {}
@@ -806,7 +1126,17 @@ def extract_slot_contract(
         sl_root = ET.fromstring(zmap[sp_part])
         sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is None:
-            slides_out.append({"slide": s_idx, "part": sp_part, "slots": [], "char_clusters": [], "charts": [], "tables": [], "table_overlay_hints": [], "replaceable_pics": []})
+            slides_out.append({
+                "slide": s_idx,
+                "part": sp_part,
+                "slots": [],
+                "char_clusters": [],
+                "charts": [],
+                "tables": [],
+                "table_overlay_hints": [],
+                "replaceable_pics": [],
+                "dead_solid_placeholders": [],
+            })
             continue
 
         rels_p = _rels_path(sp_part)
@@ -845,6 +1175,7 @@ def extract_slot_contract(
                         detected_donor_brands.add(f"logo:{nv_name}")
 
         raw_sp_candidates: list[tuple[int, str, tuple[float, float, float, float], dict[str, Any]]] = []
+        raw_solid_rect_candidates: list[dict[str, Any]] = []
         pic_i = 0
         chart_i = 0
         tbl_i = 0
@@ -874,7 +1205,19 @@ def extract_slot_contract(
             is_sp_blip_fill = False
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
-                info = _extract_txbody_info(tx_body) if tx_body is not None else {"text": "", "paragraphs": [], "max_pt": 12.0, "bold": False, "fonts": [], "colors": []}
+                info = (
+                    _extract_txbody_info(tx_body)
+                    if tx_body is not None
+                    else {
+                        "text": "",
+                        "paragraphs": [],
+                        "max_pt": 12.0,
+                        "bold": False,
+                        "fonts": [],
+                        "colors": [],
+                        "is_vertical": False,
+                    }
+                )
                 text = info["text"]
                 sp_blip_fill = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}blipFill")
                 if not text and sp_blip_fill is not None and sp_blip_fill.find(f".//{{{A_NS}}}blip") is not None:
@@ -882,21 +1225,52 @@ def extract_slot_contract(
                     is_sp_blip_fill = True
                 elif not text and is_outlined_curve_banner(el, box):
                     est_pt = round(min(22.0, max(13.0, box[3] * 0.56)), 1)
-                    est_chars = max(8, min(22, int(round(box[2] / max(14.0, est_pt * 1.15)))))
-                    synth_txt = "转曲副标题" + ("文本" * max(1, (est_chars - 5) // 2))
+                    est_chars = max(6, min(18, int(round(box[2] / max(14.0, est_pt * 1.15)))))
                     info = {
-                        "text": synth_txt[:est_chars],
-                        "paragraphs": [synth_txt[:est_chars]],
+                        "text": "",
+                        "paragraphs": [],
                         "max_pt": est_pt,
                         "bold": True,
                         "fonts": [],
                         "colors": ["FFFFFF"],
+                        "is_vertical": False,
+                        "is_outlined_curve_banner": True,
+                        "est_banner_u": float(est_chars),
                     }
                     raw_sp_candidates.append((dom_idx, shape_name or "outlined_curve_banner", box, info))
                     continue
                 else:
-                    if not text and not include_empty:
-                        continue
+                    if not text:
+                        ix0_s, iy0_s = max(0.0, box[0]), max(0.0, box[1])
+                        ix1_s, iy1_s = min(sw, box[0] + box[2]), min(sh, box[1] + box[3])
+                        vw_s, vh_s = max(0.0, ix1_s - ix0_s), max(0.0, iy1_s - iy0_s)
+                        v_area_s = vw_s * vh_s
+                        is_full_backdrop_sp = v_area_s >= 0.78 * slide_area
+                        is_edge_chrome_bar = (
+                            (vw_s >= 0.85 * sw and vh_s <= 0.24 * sh and (iy0_s <= 18.0 or iy1_s >= sh - 18.0))
+                            or (vh_s >= 0.82 * sh and vw_s <= 0.22 * sw and (ix0_s <= 12.0 or ix1_s >= sw - 12.0))
+                        )
+                        if (
+                            v_area_s >= 4800.0
+                            and (box[2] * box[3]) >= 4800.0
+                            and min(vw_s, vh_s) >= 36.0
+                            and not is_full_backdrop_sp
+                            and not is_edge_chrome_bar
+                        ):
+                            solid_info = _extract_solid_sp_fill_hex_and_sat(el, theme_scheme)
+                            if solid_info is not None:
+                                hex6_s, hsv_sat_s, hsv_val_s, alpha_s = solid_info
+                                if alpha_s >= 0.55 and hsv_sat_s >= 0.62 and hsv_val_s >= 0.52:
+                                    raw_solid_rect_candidates.append({
+                                        "shape_name": shape_name,
+                                        "dom_z": dom_idx,
+                                        "box_pt": list(box),
+                                        "fill_hex": f"#{hex6_s}",
+                                        "area_pt2": round(box[2] * box[3], 1),
+                                        "saturation": round(hsv_sat_s, 3),
+                                    })
+                        if not include_empty:
+                            continue
                     t_str = text.strip()
                     if (
                         len(t_str) == 1
@@ -1172,24 +1546,46 @@ def extract_slot_contract(
 
         for slot_i, (_dom_idx, shape_name, box, info) in enumerate(raw_sp_candidates):
             text = info["text"]
-            orig_u = cjk_units(text)
-            b_lo = round(max(1.0, orig_u * 0.72), 1)
-            b_hi = round(max(1.5, orig_u * 1.06), 1)
-            role_hint, single_char = _infer_role_hint(
-                text,
-                box,
-                s_idx,
-                total_slides,
-                info["max_pt"],
-                orig_u,
-                sh,
-                target_scene=sc_target,
-                slide_is_toc=slide_is_toc,
-                slide_is_closing=slide_is_closing,
-            )
-            if single_char:
-                b_lo = 1.0
-                b_hi = round(max(1.2, orig_u), 1)
+            is_curve_banner = bool(info.get("is_outlined_curve_banner"))
+            is_vertical = bool(info.get("is_vertical") or (box[2] <= 36.0 and box[3] >= 90.0))
+            if is_curve_banner:
+                orig_u = float(info.get("est_banner_u") or 10.0)
+                b_lo = round(max(2.0, orig_u * 0.65), 1)
+                b_hi = round(max(4.0, orig_u), 1)
+                role_hint, _sc_unused = _infer_role_hint(
+                    "副标题文案",
+                    box,
+                    s_idx,
+                    total_slides,
+                    info["max_pt"],
+                    orig_u,
+                    sh,
+                    target_scene=sc_target,
+                    slide_is_toc=slide_is_toc,
+                    slide_is_closing=slide_is_closing,
+                    is_vertical=is_vertical,
+                )
+                single_char = False
+            else:
+                orig_u = cjk_units(text)
+                b_lo = round(max(1.0, orig_u * 0.72), 1)
+                b_hi = round(max(1.5, orig_u * 1.06), 1)
+                role_hint, single_char = _infer_role_hint(
+                    text,
+                    box,
+                    s_idx,
+                    total_slides,
+                    info["max_pt"],
+                    orig_u,
+                    sh,
+                    target_scene=sc_target,
+                    slide_is_toc=slide_is_toc,
+                    slide_is_closing=slide_is_closing,
+                    is_vertical=is_vertical,
+                )
+                if single_char:
+                    b_lo = 1.0
+                    b_hi = round(max(1.2, orig_u), 1)
             slot_id = f"s{s_idx:02d}_t{slot_i:02d}"
             slot_rec: dict[str, Any] = {
                 "slot_id": slot_id,
@@ -1199,6 +1595,7 @@ def extract_slot_contract(
                 "box_pt": list(box),
                 "role_hint": role_hint,
                 "single_char": single_char,
+                "is_vertical": is_vertical,
                 "orig_u": orig_u,
                 "budget_u": [b_lo, b_hi],
                 "max_pt": info["max_pt"],
@@ -1208,6 +1605,10 @@ def extract_slot_contract(
                 "para_count": len(info["paragraphs"]),
                 "text": text,
             }
+            if is_curve_banner:
+                slot_rec["is_outlined_curve_banner"] = True
+            if info.get("is_stray_geom_punct"):
+                slot_rec["is_stray_geom_punct"] = True
             if len(info["paragraphs"]) > 1:
                 slot_rec["paragraphs"] = info["paragraphs"]
             slots.append(slot_rec)
@@ -1242,7 +1643,8 @@ def extract_slot_contract(
                     slide_is_closing=slide_is_closing,
                 )
             cl["role_hint"] = cl_role
-            for mid in cl["member_slot_ids"]:
+            all_cl_sids = list(dict.fromkeys(list(cl["member_slot_ids"]) + list(cl.get("follower_slot_ids") or [])))
+            for mid in all_cl_sids:
                 m_slot = slot_by_id.get(mid)
                 if m_slot is None:
                     continue
@@ -1256,13 +1658,17 @@ def extract_slot_contract(
                 elif ckind == "merged_title":
                     m_slot["role_hint"] = cl_role
 
+        slide_nk_counts: dict[str, int] = {}
+        for _sl_cnt in slots:
+            _nk_c = norm_key(_sl_cnt.get("text") or "")
+            if _nk_c:
+                slide_nk_counts[_nk_c] = slide_nk_counts.get(_nk_c, 0) + 1
+
         for slot_rec in slots:
             text = slot_rec["text"]
             role_hint = slot_rec["role_hint"]
-            single_char = slot_rec["single_char"]
             orig_u = slot_rec["orig_u"]
             b_lo, b_hi = slot_rec["budget_u"]
-            box_s = slot_rec["box_pt"]
             slot_id = slot_rec["slot_id"]
 
             if role_hint != "toc_fixed" and norm_key(text) not in _NEVER_DONOR_BRAND_NORMS:
@@ -1273,20 +1679,81 @@ def extract_slot_contract(
                             detected_donor_brands.add(hit)
 
             nk = norm_key(text)
-            if (
-                nk
-                and nk not in _GENERIC_SYNC_PLACEHOLDERS
-                and nk not in _NEVER_DONOR_BRAND_NORMS
-                and not single_char
-                and role_hint not in ("section_num", "toc_fixed")
-                and not slot_rec.get("cluster_id")
-                and box_s[2] >= 58.0
-                and 1.6 <= orig_u <= 24.0
-                and not nk.isdigit()
+            if _is_sync_eligible_slot(
+                slot_rec,
+                slide_idx=s_idx,
+                total_slides=total_slides,
+                slide_h=sh,
+                target_scene=sc_target,
+                slide_is_toc=slide_is_toc,
+                slide_is_closing=slide_is_closing,
+                slide_nk_count=slide_nk_counts.get(nk, 0),
             ):
                 label_occurrences.setdefault(nk, []).append(
                     {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
                 )
+
+        # Post-pass 0: Promote aligned >=3 small opaque portrait/headshot rows (e.g. blurred donor professor/academician avatars)
+        portrait_cands: list[dict[str, Any]] = []
+        for p in pics:
+            pw_p, ph_p = float(p["box_pt"][2]), float(p["box_pt"][3])
+            asp_p = float(p["aspect"])
+            mp_p = str(p.get("media_part") or "")
+            sig_p = _media_sig(mp_p)
+            is_deck_master_repeat = bool(sig_p and deck_media_slide_counts.get(sig_p, 0) >= master_repeat_slide_thresh)
+            if (
+                p["role"] in ("backdrop_photo", "donor_backdrop_overlay")
+                or p["_is_engine_owned"]
+                or p["_is_header_footer_strip"]
+                or p["is_tiled"]
+                or p["has_svg_blip"]
+                or p["_is_thin_pill_foil"]
+                or is_deck_master_repeat
+                or float(p["alpha_frac"]) >= 0.28
+                or min(pw_p, ph_p) < 32.0
+                or max(pw_p, ph_p) > 165.0
+                or not (0.55 <= asp_p <= 1.65)
+                or float(p["grad_vis"]) < 0.9
+            ):
+                continue
+            portrait_cands.append(p)
+
+        n_pc = len(portrait_cands)
+        pc_vis = [False] * n_pc
+        for i_pc in range(n_pc):
+            if pc_vis[i_pc]:
+                continue
+            comp_port = [portrait_cands[i_pc]]
+            pc_vis[i_pc] = True
+            q_port = [i_pc]
+            while q_port:
+                cur_pc = q_port.pop()
+                bx_pa = portrait_cands[cur_pc]["box_pt"]
+                xa_p, ya_p, wa_p, ha_p = float(bx_pa[0]), float(bx_pa[1]), float(bx_pa[2]), float(bx_pa[3])
+                cxa_p, cya_p = xa_p + wa_p * 0.5, ya_p + ha_p * 0.5
+                for j_pc in range(n_pc):
+                    if pc_vis[j_pc]:
+                        continue
+                    bx_pb = portrait_cands[j_pc]["box_pt"]
+                    xb_p, yb_p, wb_p, hb_p = float(bx_pb[0]), float(bx_pb[1]), float(bx_pb[2]), float(bx_pb[3])
+                    cxb_p, cyb_p = xb_p + wb_p * 0.5, yb_p + hb_p * 0.5
+                    if abs(wa_p - wb_p) / max(1.0, max(wa_p, wb_p)) > 0.22 or abs(ha_p - hb_p) / max(1.0, max(ha_p, hb_p)) > 0.22:
+                        continue
+                    if math.hypot(cxa_p - cxb_p, cya_p - cyb_p) < 0.45 * min(min(wa_p, ha_p), min(wb_p, hb_p)):
+                        continue
+                    if (
+                        abs(ya_p - yb_p) <= 24.0
+                        or abs(cya_p - cyb_p) <= 24.0
+                        or abs(xa_p - xb_p) <= 24.0
+                        or abs(cxa_p - cxb_p) <= 24.0
+                    ):
+                        pc_vis[j_pc] = True
+                        comp_port.append(portrait_cands[j_pc])
+                        q_port.append(j_pc)
+            if len(comp_port) >= 3:
+                for m_port in comp_port:
+                    m_port["role"] = "content_photo"
+                    m_port["sub_role"] = "donor_portrait_or_badge"
 
         # Post-pass 1: Promote aligned parallel sibling card/module photo groups (e.g. 3-card mosaic + photo row)
         card_cands: list[dict[str, Any]] = []
@@ -1516,6 +1983,55 @@ def extract_slot_contract(
         # Detect overlay/adjacent text slots over native tables (preserving >=3 vertically aligned side-column card slots)
         overlay_hints, _tbl_ghost_ids = _classify_table_overlay_slots(tables, slots)
 
+        # Filter high-saturation solid placeholder rectangles: exclude shapes hosting kept text slots, charts, tables, or content photos
+        dead_solid_placeholders: list[dict[str, Any]] = []
+        if raw_solid_rect_candidates:
+            hosted_text_boxes: list[tuple[float, float, float, float]] = []
+            for sl_chk in slots:
+                if sl_chk.get("is_stray_geom_punct") or sl_chk.get("is_outlined_curve_banner"):
+                    continue
+                t_chk = str(sl_chk.get("text") or "").strip()
+                if not t_chk or _AVATAR_PLACEHOLDER_ALWAYS_RE.search(t_chk):
+                    continue
+                bx_chk = tuple(float(v) for v in sl_chk["box_pt"])
+                if bx_chk[0] >= sw - 2.0 or bx_chk[1] >= sh - 2.0 or (bx_chk[0] + bx_chk[2]) <= 2.0 or (bx_chk[1] + bx_chk[3]) <= 2.0:
+                    continue
+                if str(sl_chk["slot_id"]) in _tbl_ghost_ids:
+                    continue
+                hosted_text_boxes.append(bx_chk)
+
+            hosted_visual_boxes: list[tuple[float, float, float, float]] = (
+                [tuple(float(v) for v in ch["box_pt"]) for ch in charts if not ch.get("is_decorative")]
+                + [tuple(float(v) for v in tb["box_pt"]) for tb in tables]
+                + [tuple(float(v) for v in pc["box_pt"]) for pc in pics if pc.get("role") == "content_photo"]
+            )
+            for cand_rect in raw_solid_rect_candidates:
+                rx, ry, rw, rh = (float(v) for v in cand_rect["box_pt"])
+                r_area = max(1.0, rw * rh)
+                hosts_text = False
+                for sx_c, sy_c, sw_c, sh_c in hosted_text_boxes:
+                    s_area_c = max(1.0, sw_c * sh_c)
+                    ix_c = max(0.0, min(rx + rw, sx_c + sw_c) - max(rx, sx_c))
+                    iy_c = max(0.0, min(ry + rh, sy_c + sh_c) - max(ry, sy_c))
+                    inter_c = ix_c * iy_c
+                    if (inter_c / s_area_c) >= 0.30 or (inter_c / r_area) >= 0.12:
+                        hosts_text = True
+                        break
+                if hosts_text:
+                    continue
+                hosts_visual = False
+                for vx_c, vy_c, vw_c, vh_c in hosted_visual_boxes:
+                    v_area_c = max(1.0, vw_c * vh_c)
+                    ix_v = max(0.0, min(rx + rw, vx_c + vw_c) - max(rx, vx_c))
+                    iy_v = max(0.0, min(ry + rh, vy_c + vh_c) - max(ry, vy_c))
+                    inter_v = ix_v * iy_v
+                    if (inter_v / v_area_c) >= 0.35 or (inter_v / r_area) >= 0.25:
+                        hosts_visual = True
+                        break
+                if hosts_visual:
+                    continue
+                dead_solid_placeholders.append(cand_rect)
+
         slides_out.append({
             "slide": s_idx,
             "part": sp_part,
@@ -1525,28 +2041,34 @@ def extract_slot_contract(
             "tables": tables,
             "table_overlay_hints": overlay_hints,
             "replaceable_pics": pics,
+            "dead_solid_placeholders": dead_solid_placeholders,
         })
 
-    # Cluster repeating labels across >=2 distinct slides into sync_groups
+    # Cluster repeating labels across >=2 distinct inner slides into sync_groups (at most 1 per slide)
     sync_groups: list[dict[str, Any]] = []
     slot_to_group: dict[str, str] = {}
     g_counter = 1
     for nk, occs in sorted(label_occurrences.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        distinct_slides = {o["slide"] for o in occs}
+        per_slide_counts: dict[int, int] = {}
+        for o in occs:
+            s_o = int(o["slide"])
+            per_slide_counts[s_o] = per_slide_counts.get(s_o, 0) + 1
+        unique_occs = [o for o in occs if per_slide_counts.get(int(o["slide"]), 0) == 1]
+        distinct_slides = {int(o["slide"]) for o in unique_occs}
         if len(distinct_slides) < 2:
             continue
         gid = f"sync_{g_counter:02d}"
         g_counter += 1
         sync_groups.append({
             "group_id": gid,
-            "sample_text": occs[0]["text"],
-            "orig_u": occs[0]["orig_u"],
-            "budget_u": occs[0]["budget_u"],
-            "count": len(occs),
+            "sample_text": unique_occs[0]["text"],
+            "orig_u": unique_occs[0]["orig_u"],
+            "budget_u": unique_occs[0]["budget_u"],
+            "count": len(unique_occs),
             "slide_span": sorted(distinct_slides),
-            "occurrences": [{"slide": o["slide"], "slot_id": o["slot_id"]} for o in occs],
+            "occurrences": [{"slide": o["slide"], "slot_id": o["slot_id"]} for o in unique_occs],
         })
-        for o in occs:
+        for o in unique_occs:
             slot_to_group[o["slot_id"]] = gid
 
     for sl in slides_out:
@@ -1646,9 +2168,19 @@ def build_spec_template(
             return "toc_item"
         return raw_role
 
-    def _display_single_line_cap(eff_role: str, w_pt: float, max_pt: float, b_hi: float) -> int:
-        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+    def _display_single_line_cap(
+        eff_role: str,
+        flow_len_pt: float,
+        max_pt: float,
+        b_hi: float,
+        *,
+        is_vertical: bool = False,
+    ) -> int:
+        pitch = 1.10 if is_vertical else 1.06
+        phys_1line = max(1, int((flow_len_pt - 6.0) / (max_pt * pitch)))
         raw_b = max(1, int(round(b_hi + 0.3)))
+        if is_vertical and phys_1line >= 4 and eff_role in ("toc_item", "card_title", "slide_title"):
+            raw_b = max(raw_b, min(phys_1line, 6))
         if eff_role == "closing_title":
             base = max(raw_b, min(phys_1line, 8)) if phys_1line >= 6 else min(raw_b, phys_1line)
             return max(1, min(base, phys_1line, 10))
@@ -1671,9 +2203,18 @@ def build_spec_template(
 
         bx = slot.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
         w_pt, h_pt = max(12.0, float(bx[2])), max(10.0, float(bx[3]))
+        is_vert = bool(slot.get("is_vertical") or (float(bx[2]) <= 36.0 and float(bx[3]) >= 90.0))
+        flow_len_pt = h_pt if is_vert else w_pt
+        cross_span_pt = w_pt if is_vert else h_pt
+        pitch = 1.10 if is_vert else 1.06
         max_pt = max(9.0, float(slot.get("max_pt") or 14.0))
         b_hi = float((slot.get("budget_u") or [1.0, 8.0])[1])
         role_pt_tag = _role_tag_with_pt(eff_role, max_pt)
+
+        if slot.get("is_outlined_curve_banner"):
+            phys_banner = max(1, int((flow_len_pt - 6.0) / (max_pt * pitch)))
+            cap_banner = max(4, min(int(round(b_hi)), phys_banner, 18))
+            return f"[{role_pt_tag} | 1行<={cap_banner}字]"
 
         if slot.get("single_char") and eff_role == "single_char":
             p0 = orig_txt[:4]
@@ -1685,7 +2226,7 @@ def build_spec_template(
             or eff_role in ("cover_title", "closing_title", "slide_title", "kpi_value")
         )
         if is_display_single_line:
-            cap = _display_single_line_cap(eff_role, w_pt, max_pt, b_hi)
+            cap = _display_single_line_cap(eff_role, flow_len_pt, max_pt, b_hi, is_vertical=is_vert)
             return f"[{role_pt_tag} | 1行<={cap}字] {orig_txt[:28]}".strip()
 
         paras = [str(p).strip() for p in (slot.get("paragraphs") or []) if str(p).strip()]
@@ -1693,8 +2234,8 @@ def build_spec_template(
             out_lines: list[str] = []
             for li, p_txt in enumerate(paras, start=1):
                 lu = max(1.5, cjk_units(p_txt))
-                phys_1 = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
-                if h_pt <= max_pt * (len(paras) + 0.9) * 1.35:
+                phys_1 = max(1, int((flow_len_pt - 6.0) / (max_pt * pitch)))
+                if cross_span_pt <= max_pt * (len(paras) + 0.9) * 1.35:
                     l_cap = max(1, min(int(round(lu * 1.06 + 0.4)), phys_1))
                     out_lines.append(f"[{role_pt_tag} | 第{li}行<={l_cap}字] {p_txt[:26]}")
                 else:
@@ -1702,9 +2243,9 @@ def build_spec_template(
                     out_lines.append(f"[{role_pt_tag} | 第{li}段<={l_cap}字] {p_txt[:28]}")
             return out_lines
 
-        phys_1line = max(1, int((w_pt - 6.0) / (max_pt * 1.06)))
+        phys_1line = max(1, int((flow_len_pt - 6.0) / (max_pt * pitch)))
         is_one_line = (
-            h_pt <= max_pt * 2.25
+            cross_span_pt <= max_pt * 2.25
             or eff_role in ("toc_item", "nav_tab", "footer")
             or (
                 eff_role in ("card_title", "slide_kicker", "cover_subtitle", "closing_subtitle")
@@ -1712,27 +2253,121 @@ def build_spec_template(
             )
         )
         if is_one_line:
-            cap = max(1, min(int(round(b_hi + 0.3)), phys_1line))
+            raw_cap = int(round(b_hi + 0.3))
+            if is_vert and phys_1line >= 4 and eff_role in ("toc_item", "card_title", "slide_kicker"):
+                raw_cap = max(raw_cap, min(phys_1line, 6))
+            cap = max(1, min(raw_cap, phys_1line))
             return f"[{role_pt_tag} | 1行<={cap}字] {orig_txt[:28]}".strip()
-        est_lines = max(2, min(6, int(round(h_pt / max(12.0, max_pt * 1.32)))))
-        cap_multi = max(4, min(int(round(b_hi + 0.6)), phys_1line * est_lines))
+        est_lines = max(2, min(6, int(round(cross_span_pt / max(12.0, max_pt * 1.32)))))
+        raw_multi = int(round(b_hi + 0.6))
+        if is_vert and phys_1line * est_lines >= 6:
+            raw_multi = max(raw_multi, min(phys_1line * est_lines, 8))
+        cap_multi = max(4, min(raw_multi, phys_1line * est_lines))
         return f"[{role_pt_tag} | {est_lines}行<={cap_multi}字] {orig_txt[:32]}".strip()
+
+    # Pre-classify per-slide scene flags and duplicate text counts so sync_groups honors post-attached slide_scenes
+    slide_ctx_by_no: dict[int, dict[str, Any]] = {}
+    for sl_pre in slides_list:
+        s_no_pre = int(sl_pre["slide"])
+        sc_meta_pre = scene_lookup.get(s_no_pre) or {}
+        sc_name_pre = str(sc_meta_pre.get("target_scene") or sl_pre.get("target_scene") or "")
+        sl_slots_pre = sl_pre.get("slots") or []
+        sl_upper_pre = {
+            re.sub(r"\s+", "", str(s_item.get("text") or "")).upper()
+            for s_item in sl_slots_pre
+            if s_item.get("text")
+        }
+        sl_joined_pre = " ".join(str(s_item.get("text") or "") for s_item in sl_slots_pre if s_item.get("text"))
+        is_toc_pre = (
+            sc_name_pre == "toc"
+            or any(s_item.get("role_hint") == "toc_fixed" for s_item in sl_slots_pre)
+            or bool(sl_upper_pre & _TOC_SLIDE_TRIGGER_TOKENS)
+            or ("目" in sl_upper_pre and "录" in sl_upper_pre)
+        )
+        is_closing_pre = (
+            sc_name_pre == "closing"
+            or (
+                not sc_name_pre
+                and not is_toc_pre
+                and (
+                    any(s_item.get("role_hint") == "closing_title" for s_item in sl_slots_pre)
+                    or (s_no_pre == total_slides and total_slides >= 3)
+                    or (s_no_pre == total_slides and bool(_CLOSING_PHRASE_RE.search(sl_joined_pre)))
+                )
+            )
+        )
+        is_cover_pre = (
+            sc_name_pre == "cover"
+            or (not sc_name_pre and not is_toc_pre and not is_closing_pre and s_no_pre == 1)
+        )
+        nk_counts_pre: dict[str, int] = {}
+        for s_item in sl_slots_pre:
+            nk_i = norm_key(s_item.get("text") or "")
+            if nk_i:
+                nk_counts_pre[nk_i] = nk_counts_pre.get(nk_i, 0) + 1
+        slide_ctx_by_no[s_no_pre] = {
+            "sc_name": sc_name_pre,
+            "is_toc": is_toc_pre,
+            "is_closing": is_closing_pre,
+            "is_cover": is_cover_pre,
+            "nk_counts": nk_counts_pre,
+        }
 
     sync_out: dict[str, str] = {}
     synced_slot_ids: set[str] = set()
+    sanitized_sync_groups: list[dict[str, Any]] = []
     for grp in contract.get("sync_groups") or []:
         gid = grp["group_id"]
         occs = grp.get("occurrences") or []
+        valid_occs: list[dict[str, Any]] = []
+        per_sl_occ_cnt: dict[int, int] = {}
+        for oc in occs:
+            s_oc = int(oc["slide"])
+            per_sl_occ_cnt[s_oc] = per_sl_occ_cnt.get(s_oc, 0) + 1
+        for oc in occs:
+            s_oc = int(oc["slide"])
+            sid_oc = str(oc["slot_id"])
+            if per_sl_occ_cnt.get(s_oc, 0) != 1:
+                continue
+            sl_meta = slot_lookup.get((s_oc, sid_oc))
+            s_ctx = slide_ctx_by_no.get(s_oc)
+            if sl_meta is not None and s_ctx is not None:
+                nk_oc = norm_key(sl_meta.get("text") or "")
+                if not _is_sync_eligible_slot(
+                    sl_meta,
+                    slide_idx=s_oc,
+                    total_slides=max(1, total_slides),
+                    slide_h=float(sh_pt),
+                    target_scene=str(s_ctx["sc_name"]),
+                    slide_is_toc=bool(s_ctx["is_toc"]),
+                    slide_is_closing=bool(s_ctx["is_closing"]),
+                    slide_nk_count=int(s_ctx["nk_counts"].get(nk_oc, 0)),
+                ):
+                    continue
+            valid_occs.append(oc)
+
+        distinct_valid_slides = {int(oc["slide"]) for oc in valid_occs}
+        if len(distinct_valid_slides) < 2:
+            continue
+
+        updated_grp = dict(grp)
+        updated_grp["count"] = len(valid_occs)
+        updated_grp["slide_span"] = sorted(distinct_valid_slides)
+        updated_grp["occurrences"] = [{"slide": int(oc["slide"]), "slot_id": str(oc["slot_id"])} for oc in valid_occs]
+        sanitized_sync_groups.append(updated_grp)
+
         caps: list[int] = []
         sync_role = "nav_tab"
         sync_pt = 14.0
-        for idx_oc, oc in enumerate(occs):
+        for idx_oc, oc in enumerate(valid_occs):
             synced_slot_ids.add(str(oc["slot_id"]))
             sl_meta = slot_lookup.get((int(oc["slide"]), str(oc["slot_id"])))
             if sl_meta:
                 bx = sl_meta.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
+                is_v_oc = bool(sl_meta.get("is_vertical") or (float(bx[2]) <= 36.0 and float(bx[3]) >= 90.0))
+                flow_oc = float(bx[3]) if is_v_oc else float(bx[2])
                 mp = max(9.0, float(sl_meta.get("max_pt") or 14.0))
-                caps.append(max(1, int((float(bx[2]) - 4.0) / (mp * 1.04))))
+                caps.append(max(1, int((flow_oc - 4.0) / (mp * 1.04))))
                 if idx_oc == 0:
                     sync_role = str(sl_meta.get("role_hint") or "nav_tab")
                     sync_pt = mp
@@ -1740,6 +2375,9 @@ def build_spec_template(
         eff_cap = min([b_hi_g] + caps) if caps else b_hi_g
         sample = str(grp.get("sample_text") or "").replace("\n", " ").strip()[:24]
         sync_out[gid] = f"[{_role_tag_with_pt(sync_role, sync_pt)} | 1行<={max(2, eff_cap)}字] {sample}".strip()
+
+    if "sync_groups" in contract:
+        contract["sync_groups"] = sanitized_sync_groups
 
     vp_lookup = {
         (int(vp["slide"]), int(vp["pic_idx"])): vp
@@ -1750,40 +2388,19 @@ def build_spec_template(
     required_visuals: list[dict[str, Any]] = []
 
     slides_tpl: dict[str, Any] = {}
+    section_divider_ordinal = 0
     for sl in slides_list:
         s_no = int(sl["slide"])
         sc_meta = scene_lookup.get(s_no) or {}
-        sc_name_cur = str(sc_meta.get("target_scene") or "")
+        s_ctx_cur = slide_ctx_by_no[s_no]
+        sc_name_cur = str(s_ctx_cur["sc_name"])
         sl_slots = sl.get("slots") or []
-
-        sl_stripped_upper = {
-            re.sub(r"\s+", "", str(s_item.get("text") or "")).upper()
-            for s_item in sl_slots
-            if s_item.get("text")
-        }
-        sl_joined_txt = " ".join(str(s_item.get("text") or "") for s_item in sl_slots if s_item.get("text"))
-        is_toc_sl = (
-            sc_name_cur == "toc"
-            or any(s_item.get("role_hint") == "toc_fixed" for s_item in sl_slots)
-            or bool(sl_stripped_upper & _TOC_SLIDE_TRIGGER_TOKENS)
-            or ("目" in sl_stripped_upper and "录" in sl_stripped_upper)
-        )
-        is_closing_sl = (
-            sc_name_cur == "closing"
-            or (
-                not sc_name_cur
-                and not is_toc_sl
-                and (
-                    any(s_item.get("role_hint") == "closing_title" for s_item in sl_slots)
-                    or (s_no == total_slides and total_slides >= 3)
-                    or (s_no == total_slides and bool(_CLOSING_PHRASE_RE.search(sl_joined_txt)))
-                )
-            )
-        )
-        is_cover_sl = (
-            sc_name_cur == "cover"
-            or (not sc_name_cur and not is_toc_sl and not is_closing_sl and s_no == 1)
-        )
+        is_toc_sl = bool(s_ctx_cur["is_toc"])
+        is_closing_sl = bool(s_ctx_cur["is_closing"])
+        is_cover_sl = bool(s_ctx_cur["is_cover"])
+        is_section_divider_sl = (sc_name_cur == "section_divider")
+        if is_section_divider_sl:
+            section_divider_ordinal += 1
         eff_scene = "toc" if is_toc_sl else ("closing" if is_closing_sl else ("cover" if is_cover_sl else sc_name_cur))
 
         # Obtain or detect split-char clusters for this slide with scene awareness
@@ -1818,9 +2435,72 @@ def build_spec_template(
             if not ch.get("is_decorative")
         ]
 
+        # Pre-collect real text boxes on this slide so overlapping synthetic curve banners are cleanly hidden
+        real_on_canvas_text_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+        for _sl_r in sl_slots:
+            if _sl_r.get("is_outlined_curve_banner") or _sl_r.get("is_stray_geom_punct"):
+                continue
+            _t_r = str(_sl_r.get("text") or "").strip()
+            if not _t_r:
+                continue
+            _bx_r = tuple(float(v) for v in (_sl_r.get("box_pt") or [0.0, 0.0, 0.0, 0.0]))
+            if _bx_r[0] >= sw_pt - 2.0 or _bx_r[1] >= sh_pt - 2.0 or (_bx_r[0] + _bx_r[2]) <= 2.0 or (_bx_r[1] + _bx_r[3]) <= 2.0:
+                continue
+            real_on_canvas_text_boxes.append((str(_sl_r["slot_id"]), _bx_r))
+
+        # Determine which section_num slots on a section_divider slide should be monotonically renumbered
+        divider_renumber_sids: set[str] = set()
+        if is_section_divider_sl:
+            div_sec_cands: list[tuple[str, str, int, float]] = []
+            for _sl_d in sl_slots:
+                _sid_d = str(_sl_d["slot_id"])
+                if _sid_d in merged_follower_ids or _sid_d in tbl_ghost_slot_ids:
+                    continue
+                _bx_d = tuple(float(v) for v in (_sl_d.get("box_pt") or [0.0, 0.0, 0.0, 0.0]))
+                if _bx_d[0] >= sw_pt - 2.0 or _bx_d[1] >= sh_pt - 2.0 or (_bx_d[0] + _bx_d[2]) <= 2.0 or (_bx_d[1] + _bx_d[3]) <= 2.0:
+                    continue
+                _eff_d = _resolve_effective_role(
+                    _sl_d,
+                    target_scene=sc_name_cur,
+                    is_toc_slide=is_toc_sl,
+                    is_closing_slide=is_closing_sl,
+                    is_cover_slide=is_cover_sl,
+                )
+                _orig_d = re.sub(r"\s+", " ", str(_sl_d.get("text") or "")).strip()
+                if _eff_d == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(_orig_d):
+                    _m_num = _MONOTONIC_SECTION_NUM_FMT_RE.fullmatch(_orig_d)
+                    if _m_num:
+                        div_sec_cands.append((
+                            _sid_d,
+                            _orig_d,
+                            int(_m_num.group("num")),
+                            float(_sl_d.get("max_pt") or 14.0),
+                        ))
+            if len(div_sec_cands) == 1:
+                divider_renumber_sids.add(div_sec_cands[0][0])
+            elif len(div_sec_cands) >= 2:
+                distinct_vals = {item[2] for item in div_sec_cands}
+                if len(distinct_vals) == 1:
+                    divider_renumber_sids.update(item[0] for item in div_sec_cands)
+                else:
+                    toks_d = [item[1] for item in div_sec_cands]
+                    is_card_enum = (
+                        len(div_sec_cands) >= 3
+                        and div_sec_cands[0][2] == 1
+                        and is_ordinal_enumeration_sequence(toks_d)
+                    )
+                    max_pt_d = max(item[3] for item in div_sec_cands)
+                    min_pt_d = min(item[3] for item in div_sec_cands)
+                    if not is_card_enum or (min_pt_d > 0.0 and max_pt_d >= min_pt_d * 1.45):
+                        hero_val = max(div_sec_cands, key=lambda item: item[3])[2]
+                        for _sid_h, _orig_h, _val_h, _pt_h in div_sec_cands:
+                            if _val_h == hero_val and _pt_h >= max_pt_d - 2.0:
+                                divider_renumber_sids.add(_sid_h)
+
         auto_hide_slots: list[str] = []
         slots_map: dict[str, Any] = {}
         kept_boxes: list[tuple[float, float, float, float]] = []
+        kept_body_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
 
         for slot in sl_slots:
             sid = str(slot["slot_id"])
@@ -1829,6 +2509,33 @@ def build_spec_template(
             if bx[0] >= sw_pt - 2.0 or bx[1] >= sh_pt - 2.0 or (bx[0] + bx[2]) <= 2.0 or (bx[1] + bx[3]) <= 2.0:
                 auto_hide_slots.append(sid)
                 continue
+            # Auto-hide donor avatar/photo placeholder text boxes (Case 12 S04)
+            raw_slot_txt = str(slot.get("text") or "").strip()
+            is_avatar_placeholder = bool(_AVATAR_PLACEHOLDER_ALWAYS_RE.search(raw_slot_txt)) or (
+                bool(_AVATAR_ADVISOR_RE.search(raw_slot_txt))
+                and (
+                    (not is_cover_sl and not is_closing_sl)
+                    or (bx[2] <= 185.0 and bx[3] <= 230.0 and ":" not in raw_slot_txt and "：" not in raw_slot_txt)
+                )
+            )
+            if is_avatar_placeholder:
+                auto_hide_slots.append(sid)
+                continue
+            # Auto-hide synthetic outlined curve banners on closing slides or when overlapping real text slots (Case 10 S04 & S12)
+            if slot.get("is_outlined_curve_banner"):
+                b_area = max(1.0, bx[2] * bx[3])
+                overlaps_real_txt = any(
+                    (
+                        max(0.0, min(bx[0] + bx[2], rbx[0] + rbx[2]) - max(bx[0], rbx[0]))
+                        * max(0.0, min(bx[1] + bx[3], rbx[1] + rbx[3]) - max(bx[1], rbx[1]))
+                    )
+                    / max(1.0, min(b_area, rbx[2] * rbx[3]))
+                    >= 0.28
+                    for _rsid, rbx in real_on_canvas_text_boxes
+                )
+                if is_closing_sl or overlaps_real_txt:
+                    auto_hide_slots.append(sid)
+                    continue
             # Auto-hide floating ghost cells sitting strictly inside a native <a:tbl> non-empty cell or main <c:chart> plot area
             in_tbl_or_chart = sid in tbl_ghost_slot_ids
             scx, scy = bx[0] + bx[2] * 0.5, bx[1] + bx[3] * 0.5
@@ -1893,10 +2600,32 @@ def build_spec_template(
                 and (bx[2] * bx[3]) >= 25000.0
             ):
                 continue
-            if eff_role == "toc_fixed" or (
-                eff_role == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(orig_clean)
+
+            slot_is_vert = bool(slot.get("is_vertical") or (bx[2] <= 36.0 and bx[3] >= 90.0))
+            slot_cross_pt = bx[2] if slot_is_vert else bx[3]
+            slot_max_pt = max(9.0, float(slot.get("max_pt") or 12.0))
+            if not slot.get("is_outlined_curve_banner") and (
+                eff_role == "card_body"
+                or (
+                    eff_role not in ("cover_title", "closing_title", "slide_title", "toc_fixed", "section_num", "nav_tab", "footer")
+                    and float(slot.get("orig_u") or 0.0) >= 14.0
+                    and (
+                        int(slot.get("para_count") or 1) >= 2
+                        or "\n" in str(slot.get("text") or "")
+                        or slot_cross_pt >= slot_max_pt * 2.0
+                    )
+                )
             ):
+                kept_body_boxes.append((sid, bx))
+
+            if eff_role == "toc_fixed":
                 slots_map[sid] = orig_clean
+                continue
+            if eff_role == "section_num" and _CLEAN_LITERAL_SECTION_NUM_RE.fullmatch(orig_clean):
+                if sid in divider_renumber_sids:
+                    slots_map[sid] = _format_monotonic_section_num(orig_clean, section_divider_ordinal)
+                else:
+                    slots_map[sid] = orig_clean
                 continue
 
             if sid in synced_slot_ids:
@@ -1908,6 +2637,8 @@ def build_spec_template(
         pics_tpl: dict[str, Any] = {}
         pic_guide: dict[str, Any] = {}
         brand_badge_indices: list[int] = []
+        donor_portrait_indices: list[int] = []
+        sci_body_collision_indices: list[int] = []
         is_cover_or_closing = (s_no == 1) or (s_no == total_slides and s_no >= 4)
         for p in sl.get("replaceable_pics") or []:
             if p.get("has_svg_blip"):
@@ -1920,26 +2651,44 @@ def build_spec_template(
                 continue
             if p_role_item != "content_photo":
                 continue
-            area_p = float(p.get("area_pt2") or 0.0)
             asp_p = float(p.get("aspect") or 1.0)
             is_brand_badge = p.get("sub_role") == "brand_or_badge"
-            is_small_sticker_or_banner = bool(p.get("is_cutout_sticker")) or is_brand_badge
+            is_donor_portrait = p.get("sub_role") == "donor_portrait_or_badge"
+            is_small_sticker_or_banner = bool(p.get("is_cutout_sticker")) or is_brand_badge or is_donor_portrait
             backing_ids = [int(b_i) for b_i in (p.get("backing_pic_indices") or [])]
             occ_slots = [str(s_id) for s_id in (p.get("occludes_slots") or []) if str(s_id) not in auto_hide_slots]
+
+            pbx = p.get("fg_box_pt") or p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
+            is_sci_body_collision = False
+            if mode == "scientific" and kept_body_boxes and not is_small_sticker_or_banner:
+                px_b, py_b, pw_b, ph_b = float(pbx[0]), float(pbx[1]), max(1.0, float(pbx[2])), max(1.0, float(pbx[3]))
+                p_area_b = pw_b * ph_b
+                for _bsid, (bsx, bsy, bsw, bsh) in kept_body_boxes:
+                    b_area_b = max(1.0, bsw * bsh)
+                    ix_b = max(0.0, min(px_b + pw_b, bsx + bsw) - max(px_b, bsx))
+                    iy_b = max(0.0, min(py_b + ph_b, bsy + bsh) - max(py_b, bsy))
+                    inter_b = ix_b * iy_b
+                    if (inter_b / p_area_b) >= 0.22 or (inter_b / b_area_b) >= 0.22:
+                        is_sci_body_collision = True
+                        break
+
             z_order_note = ""
             if occ_slots:
                 occ_desc = f"{', '.join(occ_slots[:3])} 等" if len(occ_slots) > 1 else occ_slots[0]
                 z_order_note = f"该图片原位于文字层上方(遮挡 {occ_desc})：若替换为不透明实景图将自动下沉至文字下方，或可直接加入 hide_pics"
 
-            if is_small_sticker_or_banner:
+            if is_small_sticker_or_banner or is_sci_body_collision:
                 default_hide_pics.append(p_idx)
                 for b_id in backing_ids:
                     default_hide_pics.append(b_id)
                 if is_brand_badge:
                     brand_badge_indices.append(p_idx)
+                if is_donor_portrait:
+                    donor_portrait_indices.append(p_idx)
+                if is_sci_body_collision:
+                    sci_body_collision_indices.append(p_idx)
             else:
                 vp_meta = vp_lookup.get((s_no, p_idx)) or {}
-                pbx = p.get("fg_box_pt") or p.get("box_pt") or [0.0, 0.0, 200.0, 140.0]
                 is_cutout_layer = (
                     mode != "scientific"
                     and (
@@ -1988,6 +2737,16 @@ def build_spec_template(
             pic_guide["brand_or_badge_pics"] = {
                 "pic_indices": sorted(set(brand_badge_indices)),
                 "note": "原模板合作方/品牌徽标组已默认加入 hide_pics 以防无关品牌残留；如需展示新品牌图标可在 pics 中替换并移出 hide_pics",
+            }
+        if donor_portrait_indices:
+            pic_guide["donor_portrait_or_badge_pics"] = {
+                "pic_indices": sorted(set(donor_portrait_indices)),
+                "note": "原模板人像/专家头像排已默认加入 hide_pics 以防无关人物头像残留",
+            }
+        if sci_body_collision_indices:
+            pic_guide["scientific_body_collision_pics"] = {
+                "pic_indices": sorted(set(sci_body_collision_indices)),
+                "note": "学术模式下与多行正文重叠面积>=22%的图片框已默认加入 hide_pics，防止白底论文图遮挡正文",
             }
         if default_hide_pics:
             default_hide_pics = sorted(set(default_hide_pics))

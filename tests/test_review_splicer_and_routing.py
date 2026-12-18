@@ -665,7 +665,7 @@ def test_visual_compositor_downsamples_oversized_opaque_and_preserves_alpha() ->
     ).astype(np.uint8)
     huge_opaque_rgba = Image.fromarray(rgb)
 
-    # 300x200 pt card slot -> max(1280, int(300*2.4)=720) = 1280px long edge, opaque RGBA -> JPEG
+    # 300x200 pt card slot -> min(1440, max(640, int(300*2.2)=660)) = 660px long edge, opaque RGBA -> JPEG
     blob_card, ext_card = composite_replacement_image(
         huge_opaque_rgba,
         (60.0, 120.0, 300.0, 200.0),
@@ -675,10 +675,10 @@ def test_visual_compositor_downsamples_oversized_opaque_and_preserves_alpha() ->
     )
     assert ext_card == "jpg"
     im_card = Image.open(io.BytesIO(blob_card))
-    assert max(im_card.size) == 1280
+    assert max(im_card.size) == 660
     assert len(blob_card) < 350_000
 
-    # Full-slide 960x540 pt slot -> int(960*2.4)=2304 clamped to 1920px max long edge
+    # Full-slide 960x540 pt slot -> int(960*2.2)=2112 clamped to 1440px max long edge
     blob_hero, ext_hero = composite_replacement_image(
         huge_opaque_rgba,
         (0.0, 0.0, 960.0, 540.0),
@@ -688,7 +688,7 @@ def test_visual_compositor_downsamples_oversized_opaque_and_preserves_alpha() ->
     )
     assert ext_hero == "jpg"
     im_hero = Image.open(io.BytesIO(blob_hero))
-    assert max(im_hero.size) == 1920
+    assert max(im_hero.size) == 1440
 
     # True transparent RGBA cutout (alpha == 0 outer border) stays PNG and caps <= 1280px for 320x240 pt slot
     trans_arr = rgb.copy()

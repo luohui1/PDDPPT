@@ -26,7 +26,13 @@ from .engines.composer import build_deck
 from .ir import CHART_TYPES_ALL, OpenPPTBrief
 from .mcp_server import serve_stdio
 from .ooxml.package import Package
-from .palettes import PALETTES, get_palette
+from .palettes import (
+    PALETTES,
+    apply_eva_system_to_theme_xml,
+    extract_pptx_dominant_brand_hex,
+    generate_eva_pptx_system,
+    get_palette,
+)
 from .privacy import audit_pptx_privacy, sanitize_pptx_file, sanitize_vault_directory
 from .rewriter import audit_faithful_pptx, build_spec_template, extract_slot_contract, rewrite_deck_in_place
 from .rewriter.semantic_autobinder import resolve_recolor_from_band
@@ -112,8 +118,8 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             pass
 
     custom_tpl = getattr(args, "template", None)
-    max_donors = getattr(args, "max_donors", 1)
-    max_donors_int = 1 if max_donors is None else max(0, int(max_donors))
+    max_donors = getattr(args, "max_donors", 0)
+    max_donors_int = 0 if max_donors is None else max(0, int(max_donors))
     explicit_slides = (
         [int(x.strip()) for x in args.slides.split(",") if x.strip().isdigit()]
         if getattr(args, "slides", None)
@@ -317,13 +323,28 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
         else:
             anchor_slides_cnt += 1
 
+    card_comp_slides = [
+        int(it["slide"])
+        for it in per_slide_structure
+        if it.get("scene") == "comparison_table" and int(it.get("tables") or 0) == 0
+    ]
+    for it in per_slide_structure:
+        if int(it["slide"]) in card_comp_slides:
+            it["note"] = "卡片对比版式（无原生<a:tbl>）"
+    card_comp_hint = (
+        f" 注意：第 {', '.join(f'S{s:02d}' for s in card_comp_slides)} 页 comparison_table 为双栏/并列卡片对比版式（无原生 <a:tbl>），请直接按卡片槽位填写对比内容。"
+        if card_comp_slides
+        else ""
+    )
     scaffold_review = {
         "anchor_slides": anchor_slides_cnt,
         "donor_slides": donor_slides,
+        "card_comparison_slides": card_comp_slides,
         "per_slide_structure": per_slide_structure,
         "review_hint": (
             "填写 rewrite_spec.json 前请先核对 per_slide_structure 的卡片/槽位数、图表/表格与配图位是否匹配每页内容节点数，"
-            "必要时先运行 openppt render 检查 assembled.pptx 整套风格一致性（若单页版式不适配可先 swap-slide，或用 --max-donors 0 锁定单一母版）。"
+            "必要时先运行 openppt render 检查 assembled.pptx 整套风格一致性（默认 --max-donors 0 锁定单一母版，若单页版式不适配可 swap-slide）。"
+            + card_comp_hint
         ),
     }
 
@@ -675,6 +696,58 @@ def _cmd_inspect_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_palette(args: argparse.Namespace) -> int:
+    import zipfile
+    from lxml import etree as ET
+
+    if args.from_pptx:
+        seed_hex = extract_pptx_dominant_brand_hex(
+            args.from_pptx,
+            fallback="2563EB" if args.mode == "flagship_3d" else "0F3D7A",
+        )
+    else:
+        seed_hex = str(args.brand or ("2563EB" if args.mode == "flagship_3d" else "0F3D7A")).strip()
+    eva_sys = generate_eva_pptx_system(
+        seed_hex,
+        mode=args.mode,
+        polarity=args.polarity,
+        accent_hex=args.accent,
+    )
+    payload = eva_sys.to_dict()
+    if args.from_pptx:
+        payload["extracted_from_pptx"] = str(Path(args.from_pptx))
+    if args.apply_theme:
+        in_p = Path(args.apply_theme)
+        out_p = Path(args.output) if args.output else in_p
+        with zipfile.ZipFile(in_p, "r") as zin:
+            zmap = {n: zin.read(n) for n in zin.namelist() if not n.endswith("/")}
+        synced_slots = 0
+        synced_themes = 0
+        for t_part in sorted(k for k in zmap if k.startswith("ppt/theme/theme") and k.endswith(".xml")):
+            t_root = ET.fromstring(zmap[t_part])
+            cnt = apply_eva_system_to_theme_xml(t_root, eva_sys)
+            if cnt > 0:
+                synced_slots += cnt
+                synced_themes += 1
+                zmap[t_part] = ET.tostring(t_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(out_p, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for k, v in zmap.items():
+                zout.writestr(k, v)
+        payload["applied_theme"] = {
+            "input_pptx": str(in_p),
+            "output_pptx": str(out_p),
+            "themes_updated": synced_themes,
+            "clr_scheme_slots_updated": synced_slots,
+        }
+    elif args.output:
+        out_json = Path(args.output)
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_catalog(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir) if args.cache_dir else None
     if args.mode == "flagship_3d":
@@ -723,8 +796,8 @@ def main(argv: list[str] | None = None) -> int:
     p_assemble.add_argument(
         "--max-donors",
         type=int,
-        default=1,
-        help="Max external donor decks to borrow when anchor lacks a required chart/table scene; set 0 to lock strictly to 1 single anchor template",
+        default=0,
+        help="Max external donor decks to borrow (default 0 locks strictly to 1 single anchor master template)",
     )
     p_assemble.add_argument("--cache-dir", default=None, help="Optional template vault cache directory")
     p_assemble.add_argument("-o", "--output", required=True, help="Output assembled .pptx path")
@@ -851,6 +924,16 @@ def main(argv: list[str] | None = None) -> int:
     p_insp.add_argument("-o", "--output-dir", default=None, help="Optional directory to write template_profile.json and intro.md")
     p_insp.add_argument("--render", action="store_true", help="Also render slide_001..png and overview_grid.png previews")
     p_insp.set_defaults(func=_cmd_inspect_template)
+
+    p_pal = sub.add_parser("palette", help="Generate Eva Design (colors.eva.design) 100..900 OKLCH PPTX color scales, 60-30-10 roles, and native theme clrScheme")
+    p_pal.add_argument("--brand", default=None, help="Brand primary hex seed (e.g. '#3366FF')")
+    p_pal.add_argument("--accent", default=None, help="Optional secondary/info accent hex")
+    p_pal.add_argument("--from-pptx", default=None, help="Optional .pptx file from which to extract the dominant brand hex")
+    p_pal.add_argument("--mode", default="flagship_3d", choices=["flagship_3d", "scientific"])
+    p_pal.add_argument("--polarity", default="auto", choices=["auto", "dark", "light"])
+    p_pal.add_argument("--apply-theme", default=None, help="Optional .pptx path whose ppt/theme/theme*.xml <a:clrScheme> should be updated")
+    p_pal.add_argument("-o", "--output", default=None, help="Optional output .pptx (with --apply-theme) or .json path")
+    p_pal.set_defaults(func=_cmd_palette)
 
     p_mcp = sub.add_parser("mcp", help="Run OpenPPT stdio MCP server")
     p_mcp.set_defaults(func=lambda _: serve_stdio())

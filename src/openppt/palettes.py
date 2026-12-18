@@ -4,8 +4,10 @@ from __future__ import annotations
 import colorsys
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import re
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
+import zipfile
 
 from lxml import etree as ET
 
@@ -727,7 +729,12 @@ _PALETTE_ALIASES: dict[str, str] = {
 
 def get_palette(name: str | None = None, mode: StyleMode = "scientific") -> Palette:
     if name:
-        key = name.strip().lower().replace("-", "_").replace(" ", "_")
+        raw_clean = name.strip()
+        m_eva = re.fullmatch(r"eva(?:_(dark|light))?[:_#]+([0-9A-Fa-f]{6})", raw_clean, re.IGNORECASE)
+        if m_eva:
+            pol: Literal["auto", "dark", "light"] = (m_eva.group(1).lower() if m_eva.group(1) else "auto")  # type: ignore[assignment]
+            return generate_eva_pptx_system(m_eva.group(2), mode=mode, polarity=pol).palette
+        key = raw_clean.lower().replace("-", "_").replace(" ", "_")
         if key != "auto":
             key = _PALETTE_ALIASES.get(key, key)
             if key in PALETTES:
@@ -754,50 +761,380 @@ def resolve_palette(name: str | None = None, mode: StyleMode = "scientific") -> 
     return get_palette(name, mode=mode)
 
 
-def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", accent_hex: str | None = None) -> Palette:
-    pri = clamp_hex(primary_hex, "0F3D7A")
-    _, c_p, h_p = hex_to_oklch(pri)
-    acc = clamp_hex(accent_hex, oklch_to_hex(0.66 if mode == "flagship_3d" else 0.56, max(0.14, c_p), (h_p + 28) % 360.0))
-    if mode == "flagship_3d":
-        stage = oklch_to_hex(0.16, min(0.055, c_p * 0.45), h_p)
-        stage_alt = oklch_to_hex(0.22, min(0.075, c_p * 0.55), h_p)
-        card = oklch_to_hex(0.24, min(0.070, c_p * 0.50), h_p)
-        border = oklch_to_hex(0.45, min(0.11, c_p * 0.70), h_p)
-        chart_seeds = (acc, pri, oklch_to_hex(0.75, 0.14, (h_p + 145) % 360.0), "F59E0B", "FB7185", "CBD5E1")
-        return Palette(
-            name=f"custom_3d_{pri.lower()}",
-            mode="flagship_3d",
-            primary=pri,
-            accent=acc,
-            highlight=oklch_to_hex(0.78, 0.15, (h_p + 140) % 360.0),
-            dark=oklch_to_hex(0.12, 0.04, h_p),
-            light="F8FAFC",
-            stage_bg=stage,
-            stage_bg_alt=stage_alt,
-            card_bg=card,
-            card_border=border,
-            text_main="F1F5F9",
-            text_muted="94A3B8",
-            chart_series=ensure_distinct_chart_series(chart_seeds, card, count=6),
+EVA_SHADE_STEPS: tuple[int, ...] = (100, 200, 300, 400, 500, 600, 700, 800, 900)
+
+
+def _shortest_hue_delta(target_deg: float, origin_deg: float) -> float:
+    return ((target_deg - origin_deg + 540.0) % 360.0) - 180.0
+
+
+def generate_eva_scale(seed_hex: str) -> dict[int, str]:
+    """Generate an Eva Design System (colors.eva.design) 100..900 perceptual OKLCH shade ramp.
+
+    Preserves ``seed_hex`` verbatim at ``500``, enforces strictly monotonic lightness from ``100``
+    (soft highlight surface) down to ``900`` (deep shadow ink/stage), tapers chroma smoothly at
+    both extremes to prevent neon-pastel fatigue or muddy darks, and applies subtle Bezold-Brucke
+    highlight/shadow hue rotation.
+    """
+    base = clamp_hex(seed_hex, "3366FF")
+    l5, c5, h5 = hex_to_oklch(base)
+    is_achromatic = c5 < 0.018
+    c_ref = c5 if is_achromatic else max(0.085, min(0.24, c5))
+
+    # Strictly monotonic lightness anchors above and below l5
+    l1 = max(0.955, min(0.982, l5 + (1.0 - l5) * 0.88))
+    l4 = max(l5 + 0.055, min(0.84, l5 + (l1 - l5) * 0.26))
+    l2 = l4 + (l1 - l4) * 0.70
+    l3 = l4 + (l1 - l4) * 0.36
+
+    l9 = min(0.23, max(0.14, l5 * 0.36))
+    l6 = min(l5 - 0.050, max(l9 + 0.16, l5 - (l5 - l9) * 0.25))
+    l7 = l9 + (l6 - l9) * 0.66
+    l8 = l9 + (l6 - l9) * 0.33
+
+    lightness_map = {
+        100: l1,
+        200: l2,
+        300: l3,
+        400: l4,
+        500: l5,
+        600: l6,
+        700: l7,
+        800: l8,
+        900: l9,
+    }
+    chroma_mul = {
+        100: 0.15,
+        200: 0.32,
+        300: 0.56,
+        400: 0.82,
+        500: 1.00,
+        600: 0.92,
+        700: 0.78,
+        800: 0.60,
+        900: 0.42,
+    }
+    # Subtle warm highlight pull (toward 85 deg) and cool shadow pull (toward 265 deg)
+    warm_dir = 1.0 if _shortest_hue_delta(85.0, h5) >= 0.0 else -1.0
+    cool_dir = 1.0 if _shortest_hue_delta(265.0, h5) >= 0.0 else -1.0
+    hue_shift = {
+        100: 5.0 * warm_dir,
+        200: 3.5 * warm_dir,
+        300: 2.0 * warm_dir,
+        400: 1.0 * warm_dir,
+        500: 0.0,
+        600: 1.8 * cool_dir,
+        700: 3.6 * cool_dir,
+        800: 5.8 * cool_dir,
+        900: 8.0 * cool_dir,
+    }
+
+    ramp: dict[int, str] = {}
+    for step in EVA_SHADE_STEPS:
+        if step == 500:
+            ramp[500] = base
+            continue
+        c_step = (c5 * chroma_mul[step]) if is_achromatic else (c_ref * chroma_mul[step])
+        h_step = h5 if is_achromatic else ((h5 + hue_shift[step]) % 360.0)
+        ramp[step] = oklch_to_hex(lightness_map[step], c_step, h_step)
+    return ramp
+
+
+@dataclass(frozen=True)
+class EvaPptxColorSystem:
+    """Eva Design System (100..900 primary + semantic scales) mapped to PPTX 60-30-10 presentation roles."""
+
+    brand_hex: str
+    mode: StyleMode
+    is_dark_stage: bool
+    primary: dict[int, str]
+    success: dict[int, str]
+    info: dict[int, str]
+    warning: dict[int, str]
+    danger: dict[int, str]
+    neutral: dict[int, str]
+    role_tokens: dict[str, str]
+    ooxml_clr_scheme: dict[str, str]
+    palette: Palette
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "brand_hex": f"#{self.brand_hex}",
+            "mode": self.mode,
+            "polarity": "dark" if self.is_dark_stage else "light",
+            "scales": {
+                "primary": {str(k): f"#{v}" for k, v in self.primary.items()},
+                "success": {str(k): f"#{v}" for k, v in self.success.items()},
+                "info": {str(k): f"#{v}" for k, v in self.info.items()},
+                "warning": {str(k): f"#{v}" for k, v in self.warning.items()},
+                "danger": {str(k): f"#{v}" for k, v in self.danger.items()},
+                "neutral": {str(k): f"#{v}" for k, v in self.neutral.items()},
+            },
+            "pptx_60_30_10_roles": {k: f"#{v}" for k, v in self.role_tokens.items()},
+            "ooxml_theme_clrScheme": {k: f"#{v}" for k, v in self.ooxml_clr_scheme.items()},
+            "chart_series": [f"#{c}" for c in self.palette.chart_series],
+        }
+
+
+def generate_eva_pptx_system(
+    primary_hex: str,
+    *,
+    mode: StyleMode = "scientific",
+    polarity: Literal["auto", "dark", "light"] = "auto",
+    accent_hex: str | None = None,
+) -> EvaPptxColorSystem:
+    """Build a complete Eva Design System color architecture tailored for PowerPoint (.pptx) decks.
+
+    Applies PPTX 60-30-10 visual hierarchy:
+    - 60% Stage & Canvas: tinted low-chroma neutral (prevents full-slide single-hue dye or muddy black-green)
+    - 30% Structural Containers, Headers & Borders: primary-700/800 or tinted surface cards
+    - 10% Focal KPIs & Multi-Series Charts: perceptually separated primary/info/warning/success/danger steps
+    """
+    pri_seed = clamp_hex(primary_hex, "0F3D7A" if mode == "scientific" else "2563EB")
+    _lp, cp, hp = hex_to_oklch(pri_seed)
+    dark_stage = (mode == "flagship_3d") if polarity == "auto" else (polarity == "dark")
+
+    primary_scale = generate_eva_scale(pri_seed)
+
+    # Harmonize semantic 500 seeds toward brand chroma energy + 10% hue affinity
+    c_sem_base = 0.62 * max(0.105, min(0.195, cp if cp >= 0.025 else 0.135)) + 0.38 * 0.150
+
+    def _semantic_seed(base_hue: float, target_l: float, chroma_mul: float = 1.0) -> str:
+        eff_h = base_hue
+        if abs(_shortest_hue_delta(base_hue, hp)) < 24.0 and abs(base_hue - 245.0) < 5.0:
+            # Keep Info distinct when Primary is already royal/cobalt blue
+            eff_h = 208.0
+        pulled_h = (eff_h + 0.10 * _shortest_hue_delta(hp, eff_h)) % 360.0
+        return oklch_to_hex(target_l, c_sem_base * chroma_mul, pulled_h)
+
+    info_500 = clamp_hex(accent_hex) if accent_hex else _semantic_seed(245.0, 0.57, 1.00)
+    success_500 = _semantic_seed(152.0, 0.59, 0.96)
+    warning_500 = _semantic_seed(74.0, 0.74, 1.02)
+    danger_500 = _semantic_seed(24.0, 0.58, 1.02)
+
+    info_scale = generate_eva_scale(info_500)
+    success_scale = generate_eva_scale(success_500)
+    warning_scale = generate_eva_scale(warning_500)
+    danger_scale = generate_eva_scale(danger_500)
+
+    # Brand-tinted neutral ramp (prevents cold dead gray or muddy dark green)
+    neutral_c = min(0.022, max(0.006, cp * 0.14)) if cp >= 0.02 else 0.004
+    neutral_h = hp if cp >= 0.02 else 250.0
+    neutral_l_steps = {
+        100: 0.985,
+        200: 0.958,
+        300: 0.905,
+        400: 0.810,
+        500: 0.660,
+        600: 0.510,
+        700: 0.360,
+        800: 0.245,
+        900: 0.155,
+    }
+    neutral_scale = {
+        st: oklch_to_hex(lv, neutral_c * (0.45 if st <= 200 else (1.15 if st >= 800 else 0.85)), neutral_h)
+        for st, lv in neutral_l_steps.items()
+    }
+
+    if dark_stage:
+        stage_bg = oklch_to_hex(0.155, min(0.038, max(0.012, cp * 0.26)), neutral_h)
+        stage_bg_alt = oklch_to_hex(0.205, min(0.052, max(0.016, cp * 0.34)), neutral_h)
+        card_bg = oklch_to_hex(0.230, min(0.056, max(0.018, cp * 0.36)), neutral_h)
+        card_border = primary_scale[600]
+        pri_role = primary_scale[500] if hex_to_oklch(primary_scale[500])[0] >= 0.42 else primary_scale[400]
+        acc_role = info_scale[400] if accent_hex is None else clamp_hex(accent_hex)
+        hi_role = warning_scale[400]
+        text_main = neutral_scale[100]
+        text_muted = neutral_scale[300]
+        dark_ink = oklch_to_hex(0.115, min(0.030, neutral_c), neutral_h)
+        light_ink = "F8FAFC"
+        chart_seeds = (
+            acc_role,
+            warning_scale[400],
+            success_scale[400],
+            danger_scale[400],
+            primary_scale[300],
+            neutral_scale[300],
         )
-    stage = oklch_to_hex(0.985, 0.008, h_p)
-    stage_alt = oklch_to_hex(0.955, 0.018, h_p)
-    sci_seeds = (pri, acc, "D97706", "0D9488", "7C3AED", "DC2626")
+        clr_scheme = {
+            "dk1": dark_ink,
+            "lt1": light_ink,
+            "dk2": stage_bg_alt,
+            "lt2": neutral_scale[200],
+            "accent1": pri_role,
+            "accent2": acc_role,
+            "accent3": success_scale[400],
+            "accent4": warning_scale[400],
+            "accent5": danger_scale[400],
+            "accent6": primary_scale[300],
+            "hlink": info_scale[300],
+            "folHlink": primary_scale[400],
+        }
+    else:
+        stage_bg = neutral_scale[100]
+        stage_bg_alt = primary_scale[100]
+        card_bg = "FFFFFF"
+        card_border = primary_scale[200] if cp < 0.08 else neutral_scale[300]
+        # Ensure primary heading ink on white slides always clears WCAG 4.5:1
+        pri_role = primary_scale[500] if wcag_contrast(primary_scale[500], "FFFFFF") >= 4.5 else (
+            primary_scale[600] if wcag_contrast(primary_scale[600], "FFFFFF") >= 4.5 else primary_scale[700]
+        )
+        acc_role = (
+            clamp_hex(accent_hex)
+            if accent_hex
+            else (info_scale[500] if wcag_contrast(info_scale[500], "FFFFFF") >= 3.2 else info_scale[600])
+        )
+        hi_role = warning_scale[600]
+        text_main = neutral_scale[900]
+        text_muted = neutral_scale[700]
+        dark_ink = neutral_scale[900]
+        light_ink = "FFFFFF"
+        chart_seeds = (
+            pri_role,
+            info_scale[500],
+            warning_scale[600],
+            success_scale[600],
+            danger_scale[500],
+            primary_scale[400],
+        )
+        clr_scheme = {
+            "dk1": dark_ink,
+            "lt1": "FFFFFF",
+            "dk2": primary_scale[800],
+            "lt2": primary_scale[100],
+            "accent1": pri_role,
+            "accent2": acc_role,
+            "accent3": success_scale[600],
+            "accent4": warning_scale[600],
+            "accent5": danger_scale[500],
+            "accent6": primary_scale[400],
+            "hlink": info_scale[600],
+            "folHlink": primary_scale[700],
+        }
+
+    chart_tuple = ensure_distinct_chart_series(chart_seeds, card_bg, count=6)
+    pal = Palette(
+        name=f"eva_{'dark' if dark_stage else 'light'}_{pri_seed.lower()}",
+        mode=mode,
+        primary=pri_role,
+        accent=acc_role,
+        highlight=hi_role,
+        dark=dark_ink,
+        light=light_ink,
+        stage_bg=stage_bg,
+        stage_bg_alt=stage_bg_alt,
+        card_bg=card_bg,
+        card_border=card_border,
+        text_main=text_main,
+        text_muted=text_muted,
+        chart_series=chart_tuple,
+    )
+    roles = {
+        "canvas_60_bg": stage_bg,
+        "canvas_60_alt": stage_bg_alt,
+        "container_30_card": card_bg,
+        "container_30_border": card_border,
+        "container_30_header": primary_scale[700] if not dark_stage else primary_scale[800],
+        "accent_10_primary": pri_role,
+        "accent_10_secondary": acc_role,
+        "accent_10_highlight": hi_role,
+        "semantic_success": success_scale[400 if dark_stage else 600],
+        "semantic_info": info_scale[400 if dark_stage else 500],
+        "semantic_warning": warning_scale[400 if dark_stage else 600],
+        "semantic_danger": danger_scale[400 if dark_stage else 500],
+        "text_primary": text_main,
+        "text_secondary": text_muted,
+    }
+    return EvaPptxColorSystem(
+        brand_hex=pri_seed,
+        mode=mode,
+        is_dark_stage=dark_stage,
+        primary=primary_scale,
+        success=success_scale,
+        info=info_scale,
+        warning=warning_scale,
+        danger=danger_scale,
+        neutral=neutral_scale,
+        role_tokens=roles,
+        ooxml_clr_scheme=clr_scheme,
+        palette=pal,
+    )
+
+
+def apply_eva_system_to_theme_xml(theme_root: ET._Element, eva_sys: EvaPptxColorSystem) -> int:
+    """Write Eva PPTX ``ooxml_clr_scheme`` slots into ``ppt/theme/themeN.xml`` ``<a:clrScheme>``."""
+    clr_scheme = theme_root.find(".//a:themeElements/a:clrScheme", NS)
+    if clr_scheme is None:
+        return 0
+    updated = 0
+    a_ns = NS["a"]
+    for slot_name, hex_val in eva_sys.ooxml_clr_scheme.items():
+        slot_el = clr_scheme.find(f"a:{slot_name}", NS)
+        if slot_el is None:
+            continue
+        for ch in list(slot_el):
+            slot_el.remove(ch)
+        ET.SubElement(slot_el, f"{{{a_ns}}}srgbClr", val=clamp_hex(hex_val))
+        updated += 1
+    return updated
+
+
+def extract_pptx_dominant_brand_hex(pptx_path: str | Path, fallback: str = "0F3D7A") -> str:
+    """Extract the dominant chromatic brand hex from a PPTX package's active theme & slide vector fills."""
+    p = Path(pptx_path)
+    if not p.is_file():
+        return clamp_hex(fallback)
+    weights: dict[str, float] = {}
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            names = set(zf.namelist())
+            for t_part in sorted(n for n in names if n.startswith("ppt/theme/theme") and n.endswith(".xml"))[:2]:
+                t_root = ET.fromstring(zf.read(t_part))
+                for slot, bonus in (("accent1", 6.0), ("dk2", 4.5), ("accent2", 3.0)):
+                    srgb = t_root.find(f".//a:clrScheme/a:{slot}/a:srgbClr", NS)
+                    if srgb is not None and srgb.get("val"):
+                        hx = clamp_hex(srgb.get("val", ""))
+                        lv, cv, _hv = hex_to_oklch(hx)
+                        if cv >= 0.045 and 0.16 <= lv <= 0.86:
+                            weights[hx] = weights.get(hx, 0.0) + bonus
+            slide_parts = sorted(n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml"))[:8]
+            for s_part in slide_parts:
+                s_root = ET.fromstring(zf.read(s_part))
+                for srgb in s_root.findall(".//a:solidFill/a:srgbClr", NS):
+                    raw = srgb.get("val", "")
+                    if not re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                        continue
+                    hx = raw.upper()
+                    lv, cv, _hv = hex_to_oklch(hx)
+                    if cv >= 0.055 and 0.18 <= lv <= 0.85:
+                        weights[hx] = weights.get(hx, 0.0) + (1.0 + cv * 4.0)
+    except Exception:
+        return clamp_hex(fallback)
+    if not weights:
+        return clamp_hex(fallback)
+    return max(weights.items(), key=lambda kv: kv[1])[0]
+
+
+def derive_custom_palette(primary_hex: str, mode: StyleMode = "scientific", accent_hex: str | None = None) -> Palette:
+    """Derive a full presentation ``Palette`` from any brand hex via the Eva-for-PPTX harmonic scale engine."""
+    eva = generate_eva_pptx_system(primary_hex, mode=mode, polarity="auto", accent_hex=accent_hex)
+    tag = "3d" if mode == "flagship_3d" else "sci"
+    p = eva.palette
     return Palette(
-        name=f"custom_sci_{pri.lower()}",
-        mode="scientific",
-        primary=pri,
-        accent=acc,
-        highlight="D97706",
-        dark="0F172A",
-        light="FFFFFF",
-        stage_bg=stage,
-        stage_bg_alt=stage_alt,
-        card_bg="FFFFFF",
-        card_border="CBD5E1",
-        text_main="0F172A",
-        text_muted="475569",
-        chart_series=ensure_distinct_chart_series(sci_seeds, "FFFFFF", count=6),
+        name=f"custom_{tag}_{eva.brand_hex.lower()}",
+        mode=p.mode,
+        primary=p.primary,
+        accent=p.accent,
+        highlight=p.highlight,
+        dark=p.dark,
+        light=p.light,
+        stage_bg=p.stage_bg,
+        stage_bg_alt=p.stage_bg_alt,
+        card_bg=p.card_bg,
+        card_border=p.card_border,
+        text_main=p.text_main,
+        text_muted=p.text_muted,
+        chart_series=p.chart_series,
     )
 
 

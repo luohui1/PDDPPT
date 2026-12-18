@@ -37,7 +37,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             "id": req_id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": {"name": "openppt", "version": "0.4.0"},
+                "serverInfo": {"name": "openppt", "version": "0.5.0"},
                 "capabilities": {"tools": {}},
             },
         }

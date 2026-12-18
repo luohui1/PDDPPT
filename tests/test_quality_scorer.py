@@ -82,9 +82,10 @@ def test_quality_scorer_real_benchmark_discrimination():
     import json
     c_nsfc = json.loads(nsfc_contract.read_text(encoding="utf-8")) if nsfc_contract.is_file() else None
     s_good = score_presentation(nsfc_pptx, contract=c_nsfc, render_dir=nsfc_renders, mode="scientific")
-    assert s_good["score"] >= 9.0
+    assert s_good["score"] >= 9.4
     assert s_good["tier"] == "direct_ship"
     assert s_good["pass_gate"] is True
+    assert s_good["triggered_caps"] == []
 
     s_bad = score_presentation(deepsea_pptx, render_dir=deepsea_renders, mode="flagship_3d")
     assert s_bad["score"] <= 6.5

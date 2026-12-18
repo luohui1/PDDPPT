@@ -7,11 +7,11 @@ description: One-pass high-fidelity 3D flagship, real-paper academic, or custom-
 
 > **使用范围说明**：本工具关联的公开云端母版与展示字体仅限个人学习与非营利学术科研使用，请勿用于商业用途（详见 [`LICENSE`](./LICENSE)）。
 
-NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when real designer templates or a user's `.pptx` template are available. Follow this closed-loop workflow to preserve 100% of native designer colors, 3D lighting, calligraphy, and editable OOXML objects with **zero bombed pages, zero blank voids, and mandatory final visual verification**.
+NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when real designer templates or a user's `.pptx` template are available. Follow this closed-loop workflow to preserve 100% of native designer colors, 3D lighting, calligraphy, and editable OOXML objects with **complete layout integrity, zero blank voids, and mandatory final visual verification**.
 
 ## Core Iron Rules
 
-1. **Page-Count Inquiry & Slide-by-Slide Outline Planning First (`严禁默认偷懒只做 7-8 页 — 先问页数并规划逐页大纲`)**:
+1. **Page-Count Inquiry & Slide-by-Slide Outline Planning First (`先确认页数并规划逐页大纲，避免一律压缩成 7-8 页`)**:
    - **Why**: Real presentations rarely fit in 7-8 crammed slides; stuffing an entire paper or roadshow into 7 slides causes overcrowded cards and skipped sections. `openppt assemble` natively supports **10, 15, 20, 25+ non-repeating slides** (repeating scene tags like `tech_architecture,process_workflow,tech_architecture` automatically selects distinct slides, and `section_divider` cleanly separates chapters).
    - **When the user has NOT specified a slide count in interactive chat**:
      - **Ask in ONE concise pre-assembly message** (if `--mode scientific`, combine the university/school-emblem question into this same message so you only ask once!):
@@ -29,18 +29,19 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
    - When the user asks for an academic/scientific presentation (组会文献汇报、论文精读、开题/中期/毕业答辩、国自然/基金申报) in interactive chat and **has not specified** their university/institute or whether they want a school emblem:
      - **Combine with Rule #1's outline confirmation**: *"另外请问本次汇报所属的高校/科研机构是哪里？是否需要在封面/页角放置校徽？（需要的话我会自动检索高清透明校徽；不需要则生成无校徽纯净版）"*
      - **If they want a school emblem**: Run `openppt fetch-emblem "<学校或机构名>" -o <workdir>/emblem.png` and pass `--emblem <workdir>/emblem.png` to `openppt rewrite`.
-     - **If they prefer no emblem (or in non-interactive automated runs)**: Omit `--emblem` so all donor university crests are automatically scrubbed.
+     - **If they prefer no emblem (or in non-interactive automated runs)**: Omit `--emblem` for a clean emblem-free layout.
    - For published papers, ALWAYS run `openppt paper-figs <arxiv_id_or_pdf> -o <workdir>/paper_figs` first to extract real 300-DPI paper figures (`fig_01.png..`), captions, and benchmark metrics (`paper_digest.json`).
 
-3. **Three Template Modes & Single-Style Cohesion (`优先整套统一母版风格，组装后先初检版式与风格再填文案`)**:
+3. **Three Template Modes, Default Single-Master Lock (`--max-donors 0`), & Optional Eva Brand Color Tuner**:
    - **Mode A & B (Built-in 170 Flagship 3D + 201 Scientific Vaults)**:
      - Always run `openppt catalog --topic "..." --mode flagship_3d|scientific --top-k 8` first (`<0.3s`). Pick an Anchor master with rich page coverage (`18-26` slides) so the whole presentation stays in **ONE unified designer visual language**.
-     - Keep `--style auto` and prefer `--max-donors 0` (100% pure single-master cohesion) or default `--max-donors 1` (borrows at most 1 same-polarity, same-color-family page ONLY when the Anchor master lacks a required `<a:tbl>` or `<c:chart>`). **NEVER interleave multiple clashing template styles across slides!**
+     - `openppt assemble` now defaults to **`--max-donors 0`** (100% pure single-master cohesion: even if you request 2-3 `section_divider` slides, it clones the Anchor master's true chapter divider cleanly with sequential `01 -> 02 -> 03` numbering rather than mixing foreign templates). Pass `--max-donors 1` ONLY when you intentionally want to borrow 1 same-polarity chart/table slide not present in the Anchor master.
+     - **Eva-for-PPTX Color Harmony (`colors.eva.design` 100..900 OKLCH Tuner)**: Keep `--style auto` by default (preserves native designer artwork untouched while auto-seeding chart/contrast harmonies from the template's dominant brand color). When the user requests a specific brand hex (e.g. `#3366FF`), run `openppt palette --brand "#3366FF" --mode flagship_3d|scientific` or set `"style": "eva:#3366FF"` in `rewrite_spec.json` to generate `100..900` perceptual scales, `60-30-10` PPTX surface/container/accent roles, 6 OKLab-separated chart series, and native PowerPoint `<a:clrScheme>` theme slots.
    - **Mode C (User Provides Their Own `.pptx` Template)**:
      - **NEVER modify the user's original `.pptx` file!**
      - First deconstruct & render previews of the user's template:
        `openppt inspect-template "<user.pptx>" -o <workdir>/tpl_profile --render`
-     - Read `<workdir>/tpl_profile/intro.md` and inspect `<workdir>/tpl_profile/renders/overview_grid.png` (vendor promo / Docer copyright / icon-dump pages are automatically marked `跳过`).
+     - Read `<workdir>/tpl_profile/intro.md` and inspect `<workdir>/tpl_profile/renders/overview_grid.png` (appendix / copyright / icon-library pages are automatically marked `跳过`).
      - Assemble non-destructively by explicit slide numbers (repeating a favorite layout slide like `4,4` is supported!) or by scenes:
        `openppt assemble --template "<user.pptx>" --topic "..." --slides 1,2,4,7,11 -o <workdir>/assembled.pptx --contract <workdir>/contract.json --spec-template <workdir>/spec_template.json`
    - **MANDATORY Post-Assemble Pre-Flight Check (`选版组装后必做一次合适度与风格统一初检`)**:
@@ -66,21 +67,21 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
      - `"layer_role": "paper_figure"` -> extracted `paper_figs/fig_*.png` (`"fit": "contain"`).
      - `"layer_role": "floating_cutout"` -> centered 3D product/subject on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`, **never pitch-black smoke**); `u2net` neural cutout automatically isolates the subject onto the 3D stage. **Keep `"blend": "cutout"` and `"fit": "contain"` whenever pre-filled in `spec_template.json` — never change a cutout slot to `"fit": "cover"`** (which would paste a rectangular box over 3D pedestals or cards).
      - `"layer_role": "framed_card"` -> luminous AI illustration or `openppt fetch-images --query "..." --dark-stage -o <workdir>/assets`.
-   - **Sibling Card Groups & Partner Badges**: When a slide has aligned sibling image slots (`sibling_group_id`), replace or hide ALL siblings consistently (never replace only the middle card and leave donor screenshots on the sides). For donor partner/client logo badges (`brand_or_badge`), add them to `hide_pics` unless replacing with real user partner logos.
+   - **Sibling Card Groups & Partner Badges**: When a slide has aligned sibling image slots (`sibling_group_id`), replace or hide ALL siblings consistently (never replace only the middle card and leave unreplaced placeholder images on the sides). For placeholder logo badges (`brand_or_badge`), add them to `hide_pics` unless replacing with real user partner logos.
    - **Z-Order Over-Text Warning**: If a picture carries a `z_order_note` warning that it originally sat above text slots, either hide it (`hide_pics`), supply a clean cutout, or verify after rewrite that the engine's auto-demotion kept foreground text 100% legible.
    - Match `"chart_type"` and `"overlay_style"` to data semantics (`cylinder_3d` + `"cagr_bridge"`, `cylinder_target_3d`, `butterfly_25d`, `funnel_25d`, `waterfall_2d`, `gauge_half_25d`, `combo_column_line`, `radar_2d`, `doughnut_kpi`) and **never duplicate identical chart series data across two charts**.
 
 7. **Mandatory Final Visual Acceptance, 10.0-Point Quality Gate (`>= 8.0`) & Single-Slide Hot-Swap (`低于 8.0 分严禁交付，必须按扣分项返修`)**:
    - **`"hard_issues": 0` alone is NOT final acceptance!** Always pass `--render-dir <workdir>/renders` to `openppt rewrite` (run PowerPoint COM serially on Windows, never concurrent) and check BOTH `delivery_status.state` and **`quality_score`** (`10.0` 分制五维评分器 + 三条一票封顶红线):
      - **五大扣分维度（基准 10.0 分）**：
-       1. **模板纯净度（上限 `-3.5`）**：原项目文本残留 `-1.5/处`；母版/跨页位图角标 Logo 残留 `-1.5`；必填内容图/尾页口号未替换 `-1.0/页`。
-       2. **极性与对比度（上限 `-2.0`）**：暗场混入纯白底炸页（或亮场炸黑底）`-1.5/页`；暗底黑字/灰底灰字低对比不可读 `-0.4/页`。
+       1. **内容替换完整度（上限 `-3.5`）**：默认占位文本未替换 `-1.5/处`；非用户指定的跨页徽标未处理 `-1.5`；必填配图/尾页标题未替换 `-1.0/页`。
+       2. **极性与对比度（上限 `-2.0`）**：暗场混入纯白底页面（或亮场混入黑底）`-1.5/页`；局部背景低对比不可读 `-0.4/页`。
        3. **排版与防撞（上限 `-2.0`）**：图片遮挡正文/图表轴重叠 `-0.5/处`；对比表高亮产品列被清空 `-1.5`；艺术字合字乱序 `-0.5/处`；孤字换行/溢出 `-0.2/处`。
-       4. **场景与结构匹配（上限 `-1.5`）**：场景严重错位（对比表变导航页、尾页变数据表、流程页变多图 KPI）`-0.6/页`；删图后遗留刺眼空白底框或大面积留白 `-0.4/页`；页眉丢失/章节跳号 `-0.3/处`。
-       5. **视觉与数据质感（上限 `-1.0`）**：配图变形/低清/重复复用 `-0.3/处`；图表系列重复或未更新 `-0.5/处`；非科研多大图体积 `>30 MB` `-0.2`。
-     - **三条一票封顶红线**：
-       - **封顶 `6.5` 分**：整页/整块穿帮、暗场纯白底炸页、对比表我方整列空白、图片盖死正文或暗场刺眼空白框；
-       - **封顶 `7.5` 分**：存在跨页原模板位图角标/校徽残留；
+       4. **场景与结构匹配（上限 `-1.5`）**：场景错位（对比表缺表格、尾页误用数据表、流程页节点数不匹配）`-0.6/页`；删图后遗留空白底框或大面积留白 `-0.4/页`；页眉不一致/章节跳号 `-0.3/处`。
+       5. **视觉与数据质感（上限 `-1.0`）**：配图变形/低清/重复复用 `-0.3/处`；图表系列重复或未更新 `-0.5/处`；非高精图集单文件体积 `>30 MB` `-0.2`。
+     - **三条封顶红线**：
+       - **封顶 `6.5` 分**：整块默认占位图文未替换、暗场纯白底突兀页、对比表核心列空白、图片遮挡正文或遗留大片高饱和空白色块；
+       - **封顶 `7.5` 分**：存在非用户指定的跨页旧徽标；
        - **封顶 `8.5` 分**：`hard_issues > 0`。
      - **强制交付门禁（`score >= 8.0` 才允许交付）**：
        - **`9.0-10.0`（直出级）** / **`8.0-8.9`（准交付级）**：视觉复核确认无误后可交付；
@@ -90,7 +91,7 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
      1. **Wrong slide structure** (e.g., a cover/divider/table-less page pulled for a comparison or data page);
      2. **Blank half-slide voids, left/right column vertical asymmetry, or off-center banner headlines**;
      3. **Text crowding, clipping, low contrast, or unnatural chopped headings**;
-     4. **Leftover donor imagery or redundant charts**.
+     4. **Unreplaced placeholder imagery or redundant charts**.
    - **Hot-Swap Any Flawed Slide in 1 Second (`openppt swap-slide`)**:
      If Slide `K` has a bad layout, blank void, or crowding, do NOT rebuild the whole deck — swap ONLY Slide `K`:
      ```bash
@@ -118,23 +119,24 @@ Choose and tailor `--scenes` to match the user's confirmed page count and narrat
 ## Standard Closed-Loop Workflow
 
 ```bash
-# 00. Mandatory CLI Version Self-Check: ensure installed openppt Python package >= 0.4.0 (v13 vault + 10pt quality_scorer)!
-# (Updating SKILL.md alone does NOT update Python site-packages; if 'openppt score' is missing, upgrade the package first:)
-openppt score --help >/dev/null 2>&1 || pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
+# 00. Mandatory CLI Version Self-Check: ensure installed openppt Python package >= 0.5.0 (single-master lock + v13 vault + Eva palette tuner + 10pt quality_scorer)!
+# (Updating SKILL.md alone does NOT update Python site-packages; if 'openppt palette' is missing, upgrade the package first:)
+openppt palette --help >/dev/null 2>&1 || pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
 
 # 0. Confirm target page count & slide-by-slide outline with user (+ school/emblem if academic); extract paper figs if needed
 openppt fetch-emblem "清华大学" -o work/emblem.png
 openppt paper-figs 2501.12948 -o work/paper_figs
+# (Optional) Preview or apply an Eva Design 100..900 perceptual PPTX palette from a brand hex or existing deck:
+# openppt palette --brand "#3366FF" --mode flagship_3d
 
 # 1A. Browse diverse cloud templates (OR 1B: openppt inspect-template user.pptx -o work/tpl --render)
 openppt catalog --topic "低空物流智能调度系统" --mode flagship_3d --top-k 8
 
-# 2. Assemble chosen template (--max-donors 1 keeps anchor-first single-style cohesion; set --max-donors 0 for 100% pure single template)
+# 2. Assemble chosen template (--max-donors 0 is the default for 100% pure single-template visual unity!)
 openppt assemble \
   --topic "低空物流智能调度系统" \
   --mode flagship_3d \
   --style auto \
-  --max-donors 1 \
   --anchor-query "<chosen_deck_from_catalog>" \
   --scenes cover,toc,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,market_charts,business_model,closing \
   -o work/assembled.pptx \

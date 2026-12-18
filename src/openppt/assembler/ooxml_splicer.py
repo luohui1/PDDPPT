@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import posixpath
+import re
 import tempfile
 from typing import Any, Optional, Set, Tuple
 import zipfile
@@ -27,6 +28,20 @@ REL_TYPE_TAGS = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
 AUDIO_VIDEO_EXTS = (".mp3", ".wav", ".m4a", ".wma", ".aac", ".ogg", ".mp4", ".avi", ".wmv", ".mov")
 BACKDROP_GRAFT_NAME = "openppt_backdrop_graft"
+_PER_SLIDE_EXCLUSIVE_PREFIXES = (
+    "ppt/charts/",
+    "ppt/embeddings/",
+    "ppt/diagrams/",
+    "ppt/activeX/",
+    "ppt/oleObjects/",
+)
+_CN_UPPER_DIGITS = {1: "壹", 2: "贰", 3: "叁", 4: "肆", 5: "伍", 6: "陆", 7: "柒", 8: "捌", 9: "玖", 10: "拾"}
+_CN_LOWER_DIGITS = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+_DIVIDER_PREFIX_ORD_RE = re.compile(
+    r"^(\s*(?:PART|CHAPTER|CH|SECTION|SEC|NO\.?)\s*)(0?\d{1,2})(\s*)$",
+    re.IGNORECASE,
+)
+_DIVIDER_CN_CHAPTER_RE = re.compile(r"^(\s*第)([一二三四五六七八九十百]+)([章节部分篇]\s*)$")
 
 _PRESET_COLOR_RGB: dict[str, Tuple[int, int, int]] = {
     "black": (0, 0, 0),
@@ -888,12 +903,18 @@ def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
         for el in list(sl_root.findall(f".//{{{P_NS}}}{tag_ln}")):
             if el.getparent() is not None:
                 el.getparent().remove(el)
-    for ext_lst in list(sl_root.findall(f".//{{{A_NS}}}extLst")):
-        for ext_el in list(ext_lst):
-            if "FF2B5EF4-FFF2-40B4-BE49-F238E27FC236" in (ext_el.get("uri") or ""):
-                ext_lst.remove(ext_el)
-        if len(ext_lst) == 0 and ext_lst.getparent() is not None:
-            ext_lst.getparent().remove(ext_lst)
+    creation_guid_uris = (
+        "FF2B5EF4-FFF2-40B4-BE49-F238E27FC236",
+        "BB962C8B-B14F-4D97-AF65-F5344CB8AC3E",
+    )
+    for ns_uri in (A_NS, P_NS):
+        for ext_lst in list(sl_root.findall(f".//{{{ns_uri}}}extLst")):
+            for ext_el in list(ext_lst):
+                u_val = ext_el.get("uri") or ""
+                if any(g in u_val for g in creation_guid_uris):
+                    ext_lst.remove(ext_el)
+            if len(ext_lst) == 0 and ext_lst.getparent() is not None:
+                ext_lst.getparent().remove(ext_lst)
 
     seen_cnv_ids: Set[int] = set()
     all_cnv = sl_root.findall(f".//{{{P_NS}}}cNvPr")
@@ -906,6 +927,57 @@ def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
             max_cnv_id += 1
             nv.set("id", str(max_cnv_id))
             seen_cnv_ids.add(max_cnv_id)
+
+
+def _normalize_section_divider_ordinal(
+    sl_root: ET._Element,
+    ordinal: int,
+    slide_sz: Tuple[int, int],
+) -> bool:
+    """Stamp monotonic chapter ordinal (`01`/`02`/`03` or `1`/`2`/`3`) onto cloned `section_divider` badge shapes."""
+    if ordinal < 1:
+        return False
+    _sw, sh = slide_sz
+    changed = False
+    for sp in sl_root.findall(f".//{{{P_NS}}}sp"):
+        # Skip slide-number placeholders and tiny bottom-edge footer page numbers
+        nv_pr = sp.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}nvPr")
+        ph = nv_pr.find(f"{{{P_NS}}}ph") if nv_pr is not None else None
+        if ph is not None and (ph.get("type") or "") in ("sldNum", "ftr", "dt"):
+            continue
+        xf = sp.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+        off = xf.find(f"{{{A_NS}}}off") if xf is not None else None
+        if off is not None and sh > 0 and int(off.get("y", "0") or 0) >= int(sh * 0.88):
+            continue
+
+        t_nodes = sp.findall(f".//{{{A_NS}}}t")
+        if not t_nodes:
+            continue
+        raw_txt = "".join(t.text or "" for t in t_nodes)
+        stripped = raw_txt.strip()
+        if not stripped:
+            continue
+
+        new_txt: Optional[str] = None
+        if re.fullmatch(r"0[1-9]|1[0-9]", stripped):
+            new_txt = f"{ordinal:02d}"
+        elif re.fullmatch(r"[1-9]", stripped):
+            new_txt = str(ordinal)
+        elif (m_pref := _DIVIDER_PREFIX_ORD_RE.fullmatch(raw_txt)) is not None:
+            num_tok = m_pref.group(2)
+            fmt_num = f"{ordinal:02d}" if (len(num_tok) >= 2 and num_tok.startswith("0")) else str(ordinal)
+            new_txt = f"{m_pref.group(1)}{fmt_num}{m_pref.group(3)}"
+        elif stripped in set(_CN_UPPER_DIGITS.values()) and ordinal in _CN_UPPER_DIGITS:
+            new_txt = _CN_UPPER_DIGITS[ordinal]
+        elif (m_cn := _DIVIDER_CN_CHAPTER_RE.fullmatch(raw_txt)) is not None and ordinal in _CN_LOWER_DIGITS:
+            new_txt = f"{m_cn.group(1)}{_CN_LOWER_DIGITS[ordinal]}{m_cn.group(3)}"
+
+        if new_txt is not None and new_txt != raw_txt:
+            t_nodes[0].text = new_txt
+            for extra_t in t_nodes[1:]:
+                extra_t.text = ""
+            changed = True
+    return changed
 
 
 def _scale_shape_element_if_needed(ch: ET._Element, donor_sz: Tuple[int, int], anchor_sz: Tuple[int, int]) -> None:
@@ -961,15 +1033,15 @@ def _clone_part_recursive(
     passthrough_non_chart: bool = False,
 ) -> str:
     """Recursively copy a part and its OOXML `.rels` subtree into `dest_map`."""
-    key = (src_id, src_part)
+    is_per_slide_exclusive = src_part.startswith(_PER_SLIDE_EXCLUSIVE_PREFIXES)
+    key = (f"{src_id}#{tag_prefix}", src_part) if is_per_slide_exclusive else (src_id, src_part)
     if key in copied_parts:
         return copied_parts[key]
     if src_part not in src_map:
         return src_part
-    if passthrough_non_chart and not src_part.startswith("ppt/slides/"):
-        if not (src_part.startswith("ppt/charts/") or src_part.startswith("ppt/embeddings/")):
-            copied_parts[key] = src_part
-            return src_part
+    if passthrough_non_chart and not src_part.startswith("ppt/slides/") and not is_per_slide_exclusive:
+        copied_parts[key] = src_part
+        return src_part
 
     dirname = posixpath.dirname(src_part)
     basename = posixpath.basename(src_part)
@@ -1187,6 +1259,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
 
         new_slide_paths: list[str] = []
         bg_transplanted = 0
+        section_divider_ord = 0
 
         for out_i, item in enumerate(seq, start=1):
             raw_src = str(Path(item["src"]).resolve())
@@ -1201,7 +1274,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
 
             orig_slide_part = d_slides[pno - 1]
             is_anchor = src_abs == anchor_abs
-            tag_pref = "anc" if is_anchor else f"dnr{out_i}"
+            tag_pref = f"anc{out_i}" if is_anchor else f"dnr{out_i}"
 
             sl_root = ET.fromstring(d_map[orig_slide_part])
             orig_rels_p = _rels_path_for(orig_slide_part)
@@ -1421,6 +1494,10 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                             grafted_dark = True
                         if grafted_dark:
                             bg_transplanted += 1
+
+            if str(item.get("target_scene") or "") == "section_divider":
+                section_divider_ord += 1
+                _normalize_section_divider_ordinal(sl_root, section_divider_ord, anchor_sz)
 
             _sanitize_slide_xml_tree(sl_root)
             dest_map[dest_slide_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")

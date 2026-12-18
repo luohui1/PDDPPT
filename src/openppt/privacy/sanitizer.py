@@ -37,9 +37,15 @@ IDCARD_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-
 PERSON_ROLE_RE = re.compile(
     r"((?:项目负责人|负责人|指导老师|指导教师|汇报人|答辩人|申请人|团队成员)[：:\s]*)([\u4e00-\u9fa5]{2,4})"
 )
-INSTITUTION_RE = re.compile(r"([\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院|医院|研究所|重点实验室))")
+INSTITUTION_RE = re.compile(
+    r"((?:中国科学院|中国工程院|中科院)|[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院|医院|研究所|研究院|重点实验室))"
+)
 CORNER_BRAND_RE = re.compile(
-    r"([\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|your\s*logo|您的单位标志|单位标志|请输入\s*logo|添加\s*logo|^\s*logo\s*$|半刻不晚|寻创设计|智慧树|熊猫办公|千库网|稻壳儿|优品PPT)",
+    r"((?:中国科学院|中国工程院|中科院)|[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|chinese\s*academy\s*of\s*sciences|your\s*logo|您的单位标志|单位标志|请输入\s*logo|添加\s*logo|^\s*logo\s*$|半刻不晚|寻创设计|像素答辩|慧灵办公|智慧树|熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT)",
+    re.IGNORECASE,
+)
+CONTEST_OR_UNIV_EMBLEM_RE = re.compile(
+    r"(互联网\s*[\+＋]|中国国际[“\"']?互联网|创新创业大赛|大学生创新大赛|创业计划竞赛|挑战杯|创青春|[a-z]{3,20}(?:\s+[a-z]{2,20}){0,3}\s+university\b|\buniversity\s+of\s+[a-z]{3,20})",
     re.IGNORECASE,
 )
 CORNER_PLACEHOLDER_LOGO_RE = re.compile(
@@ -47,7 +53,7 @@ CORNER_PLACEHOLDER_LOGO_RE = re.compile(
     re.IGNORECASE,
 )
 _GRP_LOGO_ALLOW_TEXT_RE = re.compile(
-    r"(logo|您的单位|单位标志|校徽|在此放入|大学(?!生|城|科)|学院|公司|科技|集团|研究院|研究所|医院|实验室)",
+    r"(logo|您的单位|单位标志|校徽|在此放入|中国科学院|中科院|大学(?!生|城|科)|学院|公司|科技|集团|研究院|研究所|医院|实验室|像素答辩|互联网\s*[\+＋]|创新创业大赛|大学生创新大赛|创业计划竞赛|挑战杯|创青春|university)",
     re.IGNORECASE,
 )
 _SECTION_BADGE_ONLY_RE = re.compile(
@@ -59,7 +65,12 @@ _ENGINE_OWNED_TOKENS: tuple[str, ...] = (
     "user_emblem_",
     "useremblem",
     "openppt_",
-    "hud_flare",
+    "hud_",
+    "sci_hdr_",
+    "sci_cov_",
+    "sci_corner_",
+    "bento_",
+    "nav_pill_",
     "pedestal_",
     "chflr_",
     "chhdr_",
@@ -89,12 +100,12 @@ _EXEMPT_EMAIL_SUFFIXES: tuple[str, ...] = (
 )
 DATE_STAMP_RE = re.compile(r"^\s*20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s*$")
 MASTER_WATERMARK_RE = re.compile(
-    r"(熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|51ppt|tudou|iban|sheji99|半刻不晚|寻创设计|慧灵办公)",
+    r"(熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|51ppt|tudou|iban|sheji99|半刻不晚|寻创设计|慧灵办公|像素答辩)",
     re.IGNORECASE,
 )
-CORNER_LOGO_NAME_RE = re.compile(r"(logo|校徽|学校|badge|watermark|水印)", re.IGNORECASE)
+CORNER_LOGO_NAME_RE = re.compile(r"(logo|校徽|学校|badge|emblem|crest|seal|watermark|水印)", re.IGNORECASE)
 CNVPR_VENDOR_RE = re.compile(
-    r"(?:公众号|康帅|稻壳|包图|千图|觅知|淘宝|天猫|小红书|闲鱼|演界|六图|昵图|摄图|半刻不晚|亮亮图文)",
+    r"(?:公众号|康帅|稻壳|包图|千图|觅知|淘宝|天猫|小红书|闲鱼|演界|六图|昵图|摄图|半刻不晚|亮亮图文|像素答辩)",
     re.IGNORECASE,
 )
 _TOP_RIGHT_LOGO_ATTR_RE = re.compile(r"(?:\blogo\b|校徽)", re.IGNORECASE)
@@ -872,24 +883,31 @@ def _inspect_media_logo_metrics(
     return res
 
 
+def _has_explicit_emblem_text(txt: str) -> bool:
+    if not txt:
+        return False
+    return bool(
+        CORNER_PLACEHOLDER_LOGO_RE.search(txt)
+        or CORNER_BRAND_RE.search(txt)
+        or INSTITUTION_RE.search(txt)
+        or CONTEST_OR_UNIV_EMBLEM_RE.search(txt)
+        or MASTER_WATERMARK_RE.search(txt)
+    )
+
+
 def _is_protected_heading_group(el: ET._Element, txt: str, x: float, sw_pt: float) -> bool:
     """Protect `<p:grpSp>` containing real slide headings or numbered section badges from accidental removal."""
+    del x, sw_pt
     stxt = re.sub(r"\s+", "", txt or "")
     if not stxt:
         return False
-    is_left_cover_contest = (
-        x < sw_pt * 0.50
-        and ("创新大赛" in txt or "创业计划竞赛" in txt or "挑战杯" in txt)
-    )
-    if is_left_cover_contest and not CORNER_PLACEHOLDER_LOGO_RE.search(txt):
-        return True
-    if CORNER_PLACEHOLDER_LOGO_RE.search(txt) or CORNER_BRAND_RE.search(txt):
+    if _has_explicit_emblem_text(txt):
         return False
     if _SECTION_BADGE_ONLY_RE.fullmatch(txt.strip()):
         return True
     if _max_element_font_pt(el) >= 20.0:
         return True
-    if len(stxt) >= 3 and not _GRP_LOGO_ALLOW_TEXT_RE.search(txt):
+    if len(stxt) >= 3 and not (_GRP_LOGO_ALLOW_TEXT_RE.search(txt) or CONTEST_OR_UNIV_EMBLEM_RE.search(txt)):
         return True
     return False
 
@@ -918,13 +936,7 @@ def _collect_non_logo_text_boxes(
             txt = "".join(t.text or "" for t in ch.findall(f".//{{{A_NS}}}t")).strip()
             if not txt:
                 continue
-            is_contest = bx[0] < sw_pt * 0.50 and ("创新大赛" in txt or "创业计划竞赛" in txt or "挑战杯" in txt)
-            if not is_contest and (
-                CORNER_PLACEHOLDER_LOGO_RE.search(txt)
-                or CORNER_BRAND_RE.search(txt)
-                or INSTITUTION_RE.search(txt)
-                or _GRP_LOGO_ALLOW_TEXT_RE.search(txt)
-            ):
+            if _has_explicit_emblem_text(txt) or _GRP_LOGO_ALLOW_TEXT_RE.search(txt):
                 continue
             out.append((ch, dom_order.get(ch, 0), bx))
     return out
@@ -987,8 +999,109 @@ def _cleanup_empty_parent_groups(parent: ET._Element | None) -> None:
         cur = gp
 
 
+def _is_faded_circular_seal_watermark(
+    el: ET._Element,
+    box: tuple[float, float, float, float],
+    sw_pt: float,
+    sh_pt: float,
+    zmap: dict[str, bytes],
+    media_parts: list[str],
+    has_logo_attr: bool = False,
+) -> bool:
+    """Detect large semi-transparent or washed-out circular university seal watermarks (e.g. Tsinghua seal on S01/closing)."""
+    _x, _y, w, h = box
+    if w < 90.0 or h < 90.0 or w > min(650.0, sh_pt * 1.20) or h > min(650.0, sh_pt * 1.20):
+        return False
+    if (w * h) >= 0.68 * max(1.0, sw_pt * sh_pt):
+        return False
+    asp = w / max(1.0, h)
+    if not (0.72 <= asp <= 1.38):
+        return False
+
+    has_blip_fade = False
+    for blip in el.findall(f".//{{{A_NS}}}blip"):
+        amf = blip.find(f"{{{A_NS}}}alphaModFix")
+        if amf is not None and (amf.get("amt") or "").isdigit() and int(amf.get("amt", "100000")) <= 68000:
+            has_blip_fade = True
+        lum_el = blip.find(f"{{{A_NS}}}lum")
+        if lum_el is not None:
+            brt_s = (lum_el.get("brt") or "0").lstrip("+")
+            if brt_s.lstrip("-").isdigit() and int(brt_s) >= 28000:
+                has_blip_fade = True
+        if blip.find(f"{{{A_NS}}}duotone") is not None or blip.find(f"{{{A_NS}}}biLevel") is not None:
+            has_blip_fade = True
+
+    for mp in media_parts:
+        blob = zmap.get(mp)
+        if not blob:
+            continue
+        if mp.lower().endswith((".svg", ".emf", ".wmf")) and (has_blip_fade or has_logo_attr):
+            return True
+        try:
+            with Image.open(io.BytesIO(blob)) as im:
+                rgba = im.convert("RGBA").resize((128, 128), Image.Resampling.BILINEAR)
+                arr = np.asarray(rgba, dtype=np.float32)
+        except Exception:
+            continue
+
+        a_ch = arr[..., 3]
+        a01 = a_ch[..., None] / 255.0
+        comp_rgb = arr[..., :3] * a01 + 255.0 * (1.0 - a01)
+        comp_luma = 0.2126 * comp_rgb[..., 0] + 0.7152 * comp_rgb[..., 1] + 0.0722 * comp_rgb[..., 2]
+
+        # Check 4 outer square corners (12x12 out of 128x128) vs circular annular ring (r in [0.52..0.96])
+        c_sz = 12
+        corners_luma = np.concatenate([
+            comp_luma[:c_sz, :c_sz].ravel(),
+            comp_luma[:c_sz, -c_sz:].ravel(),
+            comp_luma[-c_sz:, :c_sz].ravel(),
+            comp_luma[-c_sz:, -c_sz:].ravel(),
+        ])
+        corners_alpha = np.concatenate([
+            a_ch[:c_sz, :c_sz].ravel(),
+            a_ch[:c_sz, -c_sz:].ravel(),
+            a_ch[-c_sz:, :c_sz].ravel(),
+            a_ch[-c_sz:, -c_sz:].ravel(),
+        ])
+        yy, xx = np.ogrid[:128, :128]
+        rr = np.sqrt(((xx - 63.5) / 63.5) ** 2 + ((yy - 63.5) / 63.5) ** 2)
+        ring_mask = (rr >= 0.52) & (rr <= 0.96)
+
+        if has_blip_fade:
+            corner_empty = float((corners_alpha >= 40.0).mean()) < 0.08 or float((corners_luma < 244.0).mean()) < 0.08
+            ring_active = float((a_ch[ring_mask] >= 30.0).mean()) >= 0.04 or float((comp_luma[ring_mask] < 246.0).mean()) >= 0.04
+            if corner_empty and ring_active:
+                return True
+
+        # Pre-baked pale watermark over white canvas (e.g. faded purple/red/gray Tsinghua seal PNG/JPEG)
+        mean_luma = float(comp_luma.mean())
+        p05_luma = float(np.percentile(comp_luma, 5))
+        ink_frac = float((comp_luma < 249.0).mean())
+        corner_ink = float((corners_luma < 245.0).mean())
+        ring_ink = float((comp_luma[ring_mask] < 249.0).mean())
+        if (
+            mean_luma >= 205.0
+            and p05_luma >= 132.0
+            and 0.025 <= ink_frac <= 0.78
+            and corner_ink < 0.06
+            and ring_ink >= 0.04
+        ):
+            return True
+
+        # Semi-transparent RGBA circular seal watermark (Works on both dark and light stages)
+        nz_alpha = a_ch[a_ch >= 8.0]
+        if (
+            len(nz_alpha) >= int(128 * 128 * 0.04)
+            and float(nz_alpha.mean()) <= 165.0
+            and float((corners_alpha >= 24.0).mean()) < 0.06
+            and float((a_ch[ring_mask] >= 16.0).mean()) >= 0.04
+        ):
+            return True
+    return False
+
+
 def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
-    sw_pt, _sh_pt = _slide_size_pt(zmap)
+    sw_pt, sh_pt = _slide_size_pt(zmap)
     removed = 0
     rels_pruned = 0
 
@@ -1008,7 +1121,31 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
     all_canvas_parts = master_layout_parts + ordered_slides
     media_metrics_cache: dict[str, tuple[str, bool, float, float, bool]] = {}
 
-    # Pass A: Count repeated corner raster digests and repeated vector corner outline stamps across slides/masters
+    def _in_top_logo_band(x: float, y: float, w: float, h: float) -> bool:
+        del x
+        return -16.0 <= y <= 96.0 and 12.0 <= w <= 280.0 and 12.0 <= h <= 76.0
+
+    def _in_bottom_logo_band(x: float, y: float, w: float, h: float) -> bool:
+        in_bot_strip = (
+            (sh_pt - 86.0) <= y <= (sh_pt + 16.0)
+            and 14.0 <= w <= 280.0
+            and 14.0 <= h <= 76.0
+            and (
+                x <= 250.0
+                or x >= sw_pt - 280.0
+                or (sw_pt * 0.32 <= (x + w * 0.5) <= sw_pt * 0.68)
+            )
+        )
+        in_sidebar_crest = (
+            x <= 155.0
+            and y >= (sh_pt - 168.0)
+            and 22.0 <= w <= 118.0
+            and 22.0 <= h <= 118.0
+            and 0.75 <= (w / max(1.0, h)) <= 1.32
+        )
+        return in_bot_strip or in_sidebar_crest
+
+    # Pass A: Count repeated top/bottom band raster digests and repeated vector stamps across slides/masters
     corner_digest_slide_counts: dict[str, int] = {}
     corner_digest_on_master: set[str] = set()
     corner_grp_counts: dict[tuple[int, int, int], int] = {}
@@ -1039,7 +1176,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
             px, py, pw, ph = bx
             txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
 
-            if ln == "grpSp" and (pw > 245.0 or ph > 72.0):
+            if ln == "grpSp" and (pw > 280.0 or ph > 76.0):
                 if not _is_protected_heading_group(el, txt, px, sw_pt):
                     ctx, cty, csx, csy = _child_group_transform(el, bx, sx, sy)
                     _scan_part_tree(
@@ -1057,26 +1194,23 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 continue
 
             el_dom_idx = dom_order.get(el, 0)
-            in_raster_corner = (
-                -12.0 <= py <= 62.0
-                and 14.0 <= pw <= 210.0
-                and 14.0 <= ph <= 68.0
-                and (px <= 190.0 or px >= sw_pt - 220.0)
-            )
+            in_top = _in_top_logo_band(px, py, pw, ph)
+            in_bot = _in_bottom_logo_band(px, py, pw, ph)
+            is_tiny_bot_icon = in_bot and not in_top and pw < 28.0 and ph < 28.0
             if (
-                in_raster_corner
+                (in_top or (in_bot and not is_tiny_bot_icon))
                 and media_parts
                 and not has_tiled
-                and (pw / max(1.0, ph)) <= 4.5
+                and (pw / max(1.0, ph)) <= 6.5
                 and not (ln == "grpSp" and _is_protected_heading_group(el, txt, px, sw_pt))
-                and not (ln == "sp" and txt and not (CORNER_PLACEHOLDER_LOGO_RE.search(txt) or CORNER_BRAND_RE.search(txt)))
+                and not (ln == "sp" and txt and not _has_explicit_emblem_text(txt))
                 and not _is_underlay_behind_heading_text(el, el_dom_idx, bx, txt, non_logo_boxes)
             ):
                 for mp in media_parts:
                     digest, decoded_ok, alpha_frac, grad_vis, _is_vec = _inspect_media_logo_metrics(
                         zmap, mp, media_metrics_cache
                     )
-                    if decoded_ok and alpha_frac >= 0.92 and grad_vis < 1.2:
+                    if decoded_ok and grad_vis < 1.2:
                         continue
                     if is_master_or_layout:
                         corner_digest_on_master.add(digest)
@@ -1084,20 +1218,17 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                         seen_digests.add(digest)
                         corner_digest_slide_counts[digest] = corner_digest_slide_counts.get(digest, 0) + 1
 
-            # Vector textless corner groups (including outlined-curve "LOGO 您的单位标志" stamps)
-            in_vec_corner = (
+            # Vector textless top/bottom logo groups (including outlined-curve stamps)
+            in_vec_band = (
                 ln == "grpSp"
                 and not txt
                 and not media_parts
-                and -12.0 <= py <= 70.0
-                and 12.0 <= pw <= 240.0
-                and 12.0 <= ph <= 72.0
-                and (px <= 220.0 or px >= sw_pt - 245.0)
+                and (in_top or (in_bot and not is_tiny_bot_icon))
                 and not _is_underlay_behind_heading_text(el, el_dom_idx, bx, txt, non_logo_boxes)
             )
-            if in_vec_corner:
+            if in_vec_band:
                 n_sub = len(el.findall(f".//{{{P_NS}}}sp"))
-                if px >= sw_pt - 245.0 and n_sub >= 3:
+                if (px >= sw_pt - 260.0 or (sw_pt * 0.30 <= (px + pw * 0.5) <= sw_pt * 0.70)) and n_sub >= 3:
                     g_sig = (int(round(pw)), int(round(ph)), n_sub)
                     if g_sig not in seen_grps:
                         seen_grps.add(g_sig)
@@ -1144,7 +1275,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
     repeated_corner_grps = {g for g, cnt in corner_grp_counts.items() if cnt >= 2}
     repeated_outline_sigs = {s for s, cnt in corner_outline_sig_counts.items() if cnt >= 2}
 
-    # Pass B: Remove matched corner placeholder text/groups, raster emblems, and repeated vector stamps
+    # Pass B: Remove matched top/bottom placeholder text/groups, raster emblems, repeated vector stamps, and seal watermarks
     def _strip_in_container(
         part_name: str,
         parent_el: ET._Element,
@@ -1172,7 +1303,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
             txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
 
             # Recurse into wide/tall container groups without deleting slide headings inside them
-            if ln == "grpSp" and (w > 245.0 or h > 72.0):
+            if ln == "grpSp" and (w > 280.0 or h > 76.0):
                 if not _is_protected_heading_group(el, txt, x, sw_pt):
                     ctx, cty, csx, csy = _child_group_transform(el, bx, sx, sy)
                     sub_rm = _strip_in_container(
@@ -1190,10 +1321,9 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                 continue
 
             el_dom_idx = dom_order.get(el, 0)
-            is_protected_grp = ln == "grpSp" and _is_protected_heading_group(el, txt, x, sw_pt)
-            is_left_cover_contest = (
-                x < sw_pt * 0.50
-                and ("创新大赛" in txt or "创业计划竞赛" in txt or "挑战杯" in txt)
+            is_protected_grp = (
+                (ln == "grpSp" and _is_protected_heading_group(el, txt, x, sw_pt))
+                or (bool(txt) and bool(_SECTION_BADGE_ONLY_RE.fullmatch(txt.strip())))
             )
             cnvpr_texts = [
                 f"{nv.get('name', '')} {nv.get('descr', '')} {nv.get('title', '')}".strip()
@@ -1201,89 +1331,82 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
             ]
             has_logo_name = any(CORNER_LOGO_NAME_RE.search(s) for s in cnvpr_texts)
             has_pic_badge_attr = any(
-                CNVPR_VENDOR_RE.search(s) or CORNER_BRAND_RE.search(s) or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
+                CNVPR_VENDOR_RE.search(s)
+                or CORNER_BRAND_RE.search(s)
+                or CONTEST_OR_UNIV_EMBLEM_RE.search(s)
+                or _TOP_RIGHT_LOGO_ATTR_RE.search(s)
                 for s in cnvpr_texts
             )
+            has_emblem_txt = _has_explicit_emblem_text(txt)
+            in_top = _in_top_logo_band(x, y, w, h)
+            in_bot = _in_bottom_logo_band(x, y, w, h)
+            in_band = in_top or in_bot
+            is_tiny_bot_icon = in_bot and not in_top and w < 28.0 and h < 28.0
 
             drop_el = False
 
-            # (a) Text / Group Placeholder & Brand Logos across slides, slideLayouts, and slideMasters
-            in_text_corner = (
-                ln in ("sp", "grpSp")
-                and -12.0 <= y <= 68.0
-                and h <= 72.0
-                and w <= 245.0
-                and (x <= 220.0 or x >= sw_pt - 255.0)
-            )
-            in_top_right_logo = (
-                not has_ph
-                and x >= sw_pt - 220.0
-                and -12.0 <= y <= 62.0
-                and w <= 210.0
-                and h <= 68.0
-            )
-            if in_text_corner and txt and not is_protected_grp:
-                if CORNER_PLACEHOLDER_LOGO_RE.search(txt):
+            # (a) Text / Group Placeholder, University, Contest & Brand Logos across full-width top band & bottom band
+            has_strict_logo_attr = any(_TOP_RIGHT_LOGO_ATTR_RE.search(s) for s in cnvpr_texts) or has_pic_badge_attr
+            if in_band and ln in ("sp", "grpSp") and not is_protected_grp:
+                if txt and CORNER_PLACEHOLDER_LOGO_RE.search(txt):
                     drop_el = True
-                elif not has_ph and not is_left_cover_contest and CORNER_BRAND_RE.search(txt):
+                elif not has_ph and has_emblem_txt:
                     drop_el = True
-            if not drop_el and in_top_right_logo and not is_protected_grp:
-                if (has_logo_name and (not txt or len(re.sub(r"\s+", "", txt)) < 3 or _GRP_LOGO_ALLOW_TEXT_RE.search(txt))) or (
-                    txt and not is_left_cover_contest and (CORNER_BRAND_RE.search(txt) or INSTITUTION_RE.search(txt))
+                elif (
+                    not has_ph
+                    and (has_strict_logo_attr or (has_logo_name and x >= sw_pt - 240.0))
+                    and (not txt or len(re.sub(r"\s+", "", txt)) < 3 or _GRP_LOGO_ALLOW_TEXT_RE.search(txt) or CONTEST_OR_UNIV_EMBLEM_RE.search(txt))
                 ):
                     drop_el = True
 
-            # (b) Repeated / Master / Cover-Closing Raster Corner Emblems
-            in_raster_corner = (
-                not has_ph
-                and -12.0 <= y <= 62.0
-                and 14.0 <= w <= 210.0
-                and 14.0 <= h <= 68.0
-                and (x <= 190.0 or x >= sw_pt - 220.0)
-            )
+            # (b) Repeated / Master / Single-Occurrence Cover-Closing Raster & Vector Media Emblems across top & bottom bands
             if (
                 not drop_el
-                and in_raster_corner
+                and not has_ph
+                and in_band
                 and media_parts
                 and not has_tiled
-                and (w / max(1.0, h)) <= 4.5
+                and (w / max(1.0, h)) <= 6.5
                 and not is_protected_grp
-                and not (ln == "sp" and txt and not (CORNER_PLACEHOLDER_LOGO_RE.search(txt) or CORNER_BRAND_RE.search(txt)))
+                and not (ln == "sp" and txt and not has_emblem_txt)
                 and not _is_underlay_behind_heading_text(el, el_dom_idx, bx, txt, non_logo_boxes)
             ):
                 for mp in media_parts:
                     digest, decoded_ok, alpha_frac, grad_vis, is_vec = _inspect_media_logo_metrics(
                         zmap, mp, media_metrics_cache
                     )
-                    if decoded_ok and alpha_frac >= 0.92 and grad_vis < 1.2:
+                    if decoded_ok and grad_vis < 1.2 and not (has_logo_name or has_pic_badge_attr or has_emblem_txt):
                         continue
-                    if is_master_or_layout or digest in repeated_corner_digests:
+                    if (is_master_or_layout and not is_tiny_bot_icon) or digest in repeated_corner_digests:
                         drop_el = True
                         break
-                    if is_cover_or_closing and w <= 180.0 and h <= 64.0 and (
-                        (decoded_ok and grad_vis >= 2.2) or is_vec or has_logo_name or has_pic_badge_attr
+                    if has_pic_badge_attr or has_logo_name or has_emblem_txt:
+                        drop_el = True
+                        break
+                    if is_cover_or_closing and in_top and w >= 14.0 and h >= 14.0 and (
+                        (decoded_ok and grad_vis >= 1.2) or is_vec
                     ):
                         drop_el = True
                         break
-                    if x >= sw_pt - 220.0 and (has_pic_badge_attr or has_logo_name):
+                    if is_cover_or_closing and in_bot and not is_tiny_bot_icon and w >= 28.0 and h >= 22.0 and (
+                        (decoded_ok and grad_vis >= 2.4 and (alpha_frac >= 0.08 or 0.72 <= (w / max(1.0, h)) <= 1.35))
+                        or is_vec
+                    ):
                         drop_el = True
                         break
 
-            # (c) Repeated Vector / Outlined-Curve Corner Stamps (e.g. converted-to-curves "LOGO 您的单位标志")
+            # (c) Vector / Outlined-Curve Emblem Groups in top/bottom bands (repeated OR single-occurrence cover/closing outlined crests)
             if (
                 not drop_el
                 and not has_ph
                 and ln == "grpSp"
                 and not txt
                 and not media_parts
-                and -12.0 <= y <= 70.0
-                and 12.0 <= w <= 240.0
-                and 12.0 <= h <= 72.0
-                and (x <= 220.0 or x >= sw_pt - 245.0)
+                and (in_top or (in_bot and not is_tiny_bot_icon))
                 and not _is_underlay_behind_heading_text(el, el_dom_idx, bx, txt, non_logo_boxes)
             ):
                 n_sub_c = len(el.findall(f".//{{{P_NS}}}sp"))
-                if n_sub_c >= 3 and repeated_corner_grps and x >= sw_pt - 245.0 and (
+                if n_sub_c >= 3 and repeated_corner_grps and (
                     (int(round(w)), int(round(h)), n_sub_c) in repeated_corner_grps
                     or any(abs(w - gw) <= 18.0 and abs(h - gh) <= 18.0 and n_sub_c == gn for gw, gh, gn in repeated_corner_grps)
                 ):
@@ -1292,6 +1415,31 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
                     el_sigs = _extract_vector_corner_outline_sigs(el)
                     if any(s in repeated_outline_sigs for s in el_sigs):
                         drop_el = True
+                elif (is_cover_or_closing or is_master_or_layout) and in_top:
+                    n_cust = len(el.findall(f".//{{{A_NS}}}custGeom"))
+                    n_mv_tot = sum(len(p.findall(f"{{{A_NS}}}moveTo")) for p in el.findall(f".//{{{A_NS}}}custGeom/{{{A_NS}}}pathLst/{{{A_NS}}}path"))
+                    if n_cust >= 3 or n_mv_tot >= 12:
+                        drop_el = True
+
+            # (d) Large Faded / Semi-Transparent Circular University Seal Watermarks on Cover / Closing / Master / Layout
+            if (
+                not drop_el
+                and not has_ph
+                and (is_cover_or_closing or is_master_or_layout)
+                and media_parts
+                and not has_tiled
+                and not is_protected_grp
+            ):
+                if _is_faded_circular_seal_watermark(
+                    el,
+                    bx,
+                    sw_pt,
+                    sh_pt,
+                    zmap,
+                    media_parts,
+                    has_logo_attr=(has_logo_name or has_pic_badge_attr),
+                ):
+                    drop_el = True
 
             if drop_el:
                 deleted_rids |= _collect_element_rids(el)
@@ -1795,7 +1943,7 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
         seen_hits: set[tuple[str, str]] = set()
         candidates: list[str] = []
         corner_candidates: list[str] = []
-        sw_pt, _ = _slide_size_pt(zmap)
+        sw_pt, sh_pt = _slide_size_pt(zmap)
         sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
         if sp_tree is not None:
             for el in sp_tree:
@@ -1805,13 +1953,11 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
                 box = _local_xfrm_box_pt(el)
                 if box is not None:
                     gx, gy, gw, gh = box
-                    if gy <= 68.0 and gh <= 72.0 and gw <= 245.0 and (gx >= sw_pt - 255.0 or gx <= 220.0):
+                    in_top_aud = gy <= 96.0 and gh <= 76.0 and gw <= 280.0
+                    in_bot_aud = gy >= (sh_pt - 86.0) and gh <= 76.0 and gw <= 280.0 and (gx <= 250.0 or gx >= sw_pt - 280.0)
+                    if in_top_aud or in_bot_aud:
                         g_txt = "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
-                        is_left_cover_contest = (
-                            gx < sw_pt * 0.50
-                            and ("创新大赛" in g_txt or "创业计划竞赛" in g_txt or "挑战杯" in g_txt)
-                        )
-                        if g_txt and (not is_left_cover_contest or CORNER_PLACEHOLDER_LOGO_RE.search(g_txt)):
+                        if g_txt:
                             corner_candidates.append(g_txt)
         for sp in root.findall(f".//{{{P_NS}}}sp"):
             sp_txt = "".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")).strip()
@@ -1824,11 +1970,19 @@ def audit_pptx_privacy(pptx_path: str | Path) -> dict[str, Any]:
 
         if part_name.startswith(("ppt/slideMasters/", "ppt/slideLayouts/")):
             scan_pairs = [(txt, master_pii_patterns) for txt in candidates] + [
-                (txt, (("corner_brand", CORNER_PLACEHOLDER_LOGO_RE),)) for txt in corner_candidates
+                (txt, (("corner_brand", CORNER_PLACEHOLDER_LOGO_RE), ("corner_brand", CONTEST_OR_UNIV_EMBLEM_RE)))
+                for txt in corner_candidates
             ]
         else:
             scan_pairs = [(txt, slide_global_patterns) for txt in candidates] + [
-                (txt, (("corner_brand", CORNER_BRAND_RE), ("corner_brand", CORNER_PLACEHOLDER_LOGO_RE)))
+                (
+                    txt,
+                    (
+                        ("corner_brand", CORNER_BRAND_RE),
+                        ("corner_brand", CORNER_PLACEHOLDER_LOGO_RE),
+                        ("corner_brand", CONTEST_OR_UNIV_EMBLEM_RE),
+                    ),
+                )
                 for txt in corner_candidates
             ]
 
