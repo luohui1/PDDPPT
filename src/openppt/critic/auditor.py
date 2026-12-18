@@ -1780,10 +1780,17 @@ def inspect_package_visual_risks(
                     if bx_t[1] >= sh_pt - 48.0:
                         continue
                     st = t_t.strip()
-                    m_num = re.match(r"^(?:0?([1-9])(?:\b|\s|[.|、:：-])|Ch(?:apter)?\s*0?([1-9])\b)", st, re.IGNORECASE)
+                    _cn_map = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+                    m_num = re.match(
+                        r"^(?:0?([1-9])(?:\b|\s|[.|、:：-])|(?:Ch(?:apter)?|Part)\s*0?([1-9])\b|第([一二三四五六七八九1-9])[章部节篇]|([一二三四五六七八九])[、.\s])",
+                        st,
+                        re.IGNORECASE,
+                    )
                     if m_num:
-                        ch_v = int(m_num.group(1) or m_num.group(2))
-                        toc_chapters.add(ch_v)
+                        raw_ch = m_num.group(1) or m_num.group(2) or m_num.group(3) or m_num.group(4)
+                        ch_v = _cn_map.get(raw_ch, int(raw_ch) if raw_ch.isdigit() else 0)
+                        if ch_v > 0:
+                            toc_chapters.add(ch_v)
                 continue
 
             if sc_hint == "section_divider":
@@ -1845,6 +1852,95 @@ def inspect_package_visual_risks(
                     "detail": f"第 {s_div} 页过渡页编号 {d_ch} 出现在第 {next_cont[0]} 页章节 {nxt_lbl} 之前",
                 })
                 break
+
+    # Evaluate Page-Logic & Section-Divider completeness (missing dividers, TOC-divider mismatch, empty dividers, scene order)
+    explicit_divider_slides = sorted(
+        {s_k for s_k, sc_v in scene_map.items() if sc_v == "section_divider" and 1 <= s_k <= total_slides}
+        | {s_d for s_d, _ in divider_records}
+    )
+    toc_slide_no = next((s_k for s_k, sc_v in sorted(scene_map.items()) if sc_v == "toc"), 2 if toc_chapters else None)
+
+    if explicit_divider_slides:
+        # 1) Empty / back-to-back / trailing section_divider with zero content slides after it
+        for idx_ed, s_ed in enumerate(explicit_divider_slides):
+            nxt_ed = explicit_divider_slides[idx_ed + 1] if (idx_ed + 1) < len(explicit_divider_slides) else None
+            if (nxt_ed is not None and nxt_ed == s_ed + 1) or (total_slides >= 4 and s_ed >= total_slides - 1):
+                risks.append({
+                    "slide": s_ed,
+                    "type": "empty_section_divider",
+                    "detail": f"第 {s_ed} 页章节过渡页后紧邻另一过渡页或封底，该章缺少正文支撑页",
+                })
+
+        # 2) TOC chapter count vs section_divider count mismatch (e.g. TOC lists 4-5 chapters, only 2 dividers exist)
+        if len(toc_chapters) >= 2 and len(explicit_divider_slides) != len(toc_chapters):
+            risks.append({
+                "slide": int(toc_slide_no or explicit_divider_slides[0]),
+                "type": "toc_divider_count_mismatch",
+                "toc_count": len(toc_chapters),
+                "divider_count": len(explicit_divider_slides),
+                "detail": (
+                    f"目录页规划了 {len(toc_chapters)} 个章节 ({sorted(toc_chapters)})，"
+                    f"但全片实际仅有 {len(explicit_divider_slides)} 张章节过渡页 (页码 {explicit_divider_slides})，存在丢失过渡页或章节结构不匹配"
+                ),
+            })
+
+        # 3) Content X.Y sub-numbered chapter jump missing its preceding section_divider (e.g. 2.2 -> 3.1 with no Chapter 3 divider)
+        sub_by_major: dict[int, list[tuple[int, tuple[int, int], str]]] = {}
+        for s_c, t_c, sub_c, lbl_c in sec_records:
+            if sub_c:
+                sub_by_major.setdefault(t_c[0], []).append((s_c, t_c, lbl_c))
+        if len(sub_by_major) >= 2:
+            div_by_num = {d_n: s_d for s_d, d_n in divider_records}
+            sorted_majors = sorted(sub_by_major)
+            for idx_mj, maj_n in enumerate(sorted_majors):
+                first_s_mj, _first_t_mj, first_lbl = sub_by_major[maj_n][0]
+                prev_end_s = sub_by_major[sorted_majors[idx_mj - 1]][-1][0] if idx_mj > 0 else 1
+                has_div_in_gap = any(prev_end_s < s_d < first_s_mj for s_d in explicit_divider_slides)
+                has_matching_div = maj_n in div_by_num and div_by_num[maj_n] < first_s_mj
+                if not has_div_in_gap and not has_matching_div:
+                    risks.append({
+                        "slide": first_s_mj,
+                        "type": "missing_section_divider",
+                        "chapter": maj_n,
+                        "detail": (
+                            f"第 {first_s_mj} 页已进入第 {maj_n} 章 ({first_lbl})，"
+                            f"但在第 {prev_end_s} 页与第 {first_s_mj} 页之间丢失了第 {maj_n} 章的章节过渡页 (section_divider)"
+                        ),
+                    })
+
+    # 4) Narrative scene sequence inversion (e.g. market_charts sandwiched between process_workflow and experimental_results without chapter boundary)
+    if scene_map and total_slides >= 5:
+        _tech_core_scenes = {"tech_architecture", "process_workflow", "method_pipeline", "core_advantages"}
+        _proof_scenes = {"experimental_results", "experiment_validation", "ablation_study"}
+        _comm_scenes = {"market_charts", "business_model", "finance_equity", "financial_plan"}
+        ordered_sc = [(s_i, scene_map.get(s_i, "")) for s_i in range(1, total_slides + 1)]
+        for s_i, sc_i in ordered_sc:
+            if sc_i == "cover" and s_i != 1:
+                risks.append({
+                    "slide": s_i,
+                    "type": "narrative_order_inversion",
+                    "detail": f"第 {s_i} 页在非首页位置出现封面场景 (cover)，页面顺序错乱",
+                })
+            elif sc_i == "closing" and s_i != total_slides:
+                risks.append({
+                    "slide": s_i,
+                    "type": "narrative_order_inversion",
+                    "detail": f"第 {s_i} 页在非末页位置提前出现封底致谢页 (closing)，页面顺序错乱",
+                })
+            elif sc_i in _comm_scenes and 2 < s_i < total_slides:
+                prev_div = max((s_d for s_d in explicit_divider_slides if s_d < s_i), default=1)
+                next_div = min((s_d for s_d in explicit_divider_slides if s_d > s_i), default=total_slides)
+                before_in_ch = {sc_x for sx, sc_x in ordered_sc if prev_div < sx < s_i}
+                after_in_ch = {sc_x for sx, sc_x in ordered_sc if s_i < sx < next_div}
+                if (before_in_ch & _tech_core_scenes) and (after_in_ch & _proof_scenes):
+                    risks.append({
+                        "slide": s_i,
+                        "type": "narrative_order_inversion",
+                        "detail": (
+                            f"第 {s_i} 页市场/商业场景 ({sc_i}) 穿插在同章的技术方法与实验验证之间，"
+                            "打断了「技术原理 -> 实验验证 -> 市场商业」或「市场痛点 -> 技术原理 -> 实验验证」的叙事逻辑"
+                        ),
+                    })
 
     # Evaluate section_number_disorder across collected inner content slides
     if len(sec_records) >= 2:

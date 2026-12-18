@@ -56,7 +56,10 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
      - `"[页眉主标题 24pt | 1行<=16字] ..."` / `"[模块小标题 16pt | 1行<=10字] ..."` / `"[正文内容 12pt | 3行<=42字] ..."`
    - **Auto-Merged Split-Char Titles**: When a template splits its calligraphy cover/closing title into 3-6 single-char boxes, `spec_template.json` automatically collapses them into **ONE merged lead slot**. Write your full natural title (e.g. 4 chars `"智航低空"` OR 8-10 chars `"低空物流智能调度"`) directly into that single lead slot — the engine distributes `K` chars 1-per-box OR merges & expands the union bounding box automatically! **NEVER fill repeated single characters (`"空"`, `"空"`, `"空"`, `"空"`).**
    - **Pre-Filled Fixed TOC & Numbering Tokens**: Literal values without `[...]` brackets in `spec_template.json` (such as `"目"`, `"录"`, `"CONTENTS"`, `"01"`, `"02"`, `"一"`, `"二"`) are fixed navigation tokens — **leave them as-is** so `"目录"` never turns into `"空空"`.
-   - **Full-Contrast `toc` vs Chapter `section_divider` & Monotonic Numbering**: Never use a partial-highlight transition slide (where only `01` is bright and `02..05` are faint washed-out gray) as a standalone `toc` slide — swap it to a full-contrast `toc` or omit `toc`. Keep chapter/section numbers (`01 -> 02 -> 03` or `1.1 -> 2.1 -> 3.1`) strictly monotonic across slides without backwards jumps or accidental duplicate headers.
+   - **Chapter-Divider & Narrative Logic 1:1 Alignment (`严禁丢失章节过渡页或页面逻辑倒挂`)**:
+     - **TOC Count == Divider Count == Content Chapters**: Whenever your deck uses `section_divider` slides (`>= 1`), **EVERY chapter `1..K` listed on the `toc` slide MUST have its own `section_divider` slide (`D == K`)**, and every `X.Y` content chapter (`1.1..1.m`, `2.1..2.m`, ..., `K.1..K.m`) MUST follow Chapter `X`'s `section_divider`! Never list 4 or 5 chapters on `toc` while only placing 2 `section_divider`s (and if the `toc` template has 5 `Part` slots while you planned 3 chapters, hide the unused `Part 4..5` slots or plan 4-5 matching dividers). Conversely, for compact 8-10 slide decks without chapter dividers (`D == 0`), keep `0` `section_divider`s cleanly across all chapters.
+     - **Coherent Narrative Order**: Follow a natural logical progression — either `痛点与市场背景 -> 技术架构与流程 -> 实验验证与竞品对比 -> 商业落地与规划` OR `行业痛点 -> 技术架构与流程 -> 实验验证与竞品对比 -> 市场空间与商业模式`. **NEVER** sandwich a `market_charts` / `business_model` slide in the middle between `process_workflow` (technical method) and `experimental_results` (validation)!
+   - **Full-Contrast `toc` vs Chapter `section_divider` & Monotonic Numbering**: Never use a partial-highlight transition slide (where only `01` is bright and `02..05` are faint washed-out gray) as a standalone `toc` slide — swap it to a full-contrast `toc` or omit `toc`. Keep chapter/section numbers (`01 -> 02 -> 03` or `1.1 -> 2.1 -> 3.1`) strictly monotonic across slides, with every `toc` chapter title matching its corresponding `section_divider` title 1-to-1.
    - **Display vs Body Separation & Natural 4-Char Headings (`严禁生硬截断三字残词`)**: Never stuff long body sentences into `>=28pt` display or `封底致谢主标语` slots; for `3-4字` heading slots, write natural complete 4-character phrases (`"硬核对标"`, `"核心壁垒"`, `"全域部署"`), **never** chop words into awkward 3-char fragments like `"硬核比"`; strip the `[...]` prefix when writing your final copy.
 
 5. **Zero Middle Dots**:
@@ -109,8 +112,8 @@ NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when
 
 Choose and tailor `--scenes` to match the user's confirmed page count and narrative chapters (repeating a content scene tag automatically pulls distinct non-repeating slides):
 
-- **标准路演 14 页范式（`flagship_3d`）**:
-  `cover,toc,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,market_charts,business_model,closing`
+- **标准路演 14 页范式（`flagship_3d`，3 大章节配齐 3 张 `section_divider`）**:
+  `cover,toc,section_divider,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,business_model,closing`
 - **完整国赛路演 20 页范式（`flagship_3d`）**:
   `cover,toc,section_divider,market_overview,pain_points,market_charts,section_divider,tech_architecture,process_workflow,core_advantages,experimental_results,comparison_table,section_divider,case_impact,business_model,finance_equity,section_divider,patents_awards,team_org,closing`
 - **学术论文精读 / 基金答辩 15 页范式（`scientific`）**:
@@ -138,7 +141,7 @@ openppt assemble \
   --mode flagship_3d \
   --style auto \
   --anchor-query "<chosen_deck_from_catalog>" \
-  --scenes cover,toc,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,market_charts,business_model,closing \
+  --scenes cover,toc,section_divider,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,business_model,closing \
   -o work/assembled.pptx \
   --contract work/contract.json \
   --spec-template work/spec_template.json

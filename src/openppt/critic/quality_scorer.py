@@ -850,7 +850,7 @@ def score_presentation(
                 f"内页{nav_lbl}忽有忽无 (带导航页={nav_chk.get('with_nav')}, 缺失页={nav_chk.get('without_nav')})",
                 action=f"重新运行 openppt assemble --max-donors 0 统一全套单一母版，确保内页{nav_lbl}一致",
             )
-        elif not is_custom_tpl and unique_deck_count <= 1:
+        elif not is_custom_tpl and unique_deck_count == 0:
             dnr_indices = {
                 m_dnr.group(1)
                 for part_k in pkg.parts
@@ -1157,7 +1157,8 @@ def score_presentation(
         _trigger_cap(6.5, f"暗场页面遗留刺眼空白框 (页码 {sorted(stark_orphan_frame_slides)})")
 
     for lw in lw_list:
-        if lw.get("type") == "section_number_disorder" and lw.get("slide") is not None:
+        ltype_logic = lw.get("type")
+        if ltype_logic == "section_number_disorder" and lw.get("slide") is not None:
             sl_sn = int(lw["slide"])
             _add_deduction(
                 "scene_structure",
@@ -1166,6 +1167,30 @@ def score_presentation(
                 str(lw.get("detail") or f"第 {sl_sn} 页章节编号跳号或与目录不一致"),
                 slide=sl_sn,
                 action=f"S{sl_sn:02d}: 校对跨页章节序号与目录页保持严格递增一致",
+            )
+        elif ltype_logic in ("missing_section_divider", "toc_divider_count_mismatch", "empty_section_divider"):
+            sl_lg = int(lw["slide"]) if lw.get("slide") is not None else None
+            _add_deduction(
+                "scene_structure",
+                0.8,
+                str(ltype_logic),
+                str(lw.get("detail") or "章节过渡页缺失或与目录章节数不匹配"),
+                slide=sl_lg,
+                action=(
+                    f"S{sl_lg or 0:02d}: 确保「目录章节数 = section_divider 过渡页数 = 正文主章号」严格 1:1 对齐（补齐缺失章节过渡页，或隐藏目录多余章节槽位）"
+                ),
+            )
+        elif ltype_logic == "narrative_order_inversion":
+            sl_no = int(lw["slide"]) if lw.get("slide") is not None else None
+            _add_deduction(
+                "scene_structure",
+                0.5,
+                "narrative_order_inversion",
+                str(lw.get("detail") or "页面叙事逻辑顺序错位"),
+                slide=sl_no,
+                action=(
+                    f"S{sl_no or 0:02d}: 调整页面顺序，避免在技术架构与实验验证中间穿插市场/商业页（市场背景放前章，商业落地放实验验证之后）"
+                ),
             )
 
     # --- Dimension 5: Visual & Data Craft (max -1.0) ---

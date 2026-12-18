@@ -568,3 +568,71 @@ def test_real_benchmarks_and_20case_cached_templates_verification(tmp_path: Path
             mode="scientific",
         )
         assert any(c["cap"] == 7.5 for c in sc_od3["triggered_caps"]), sc_od3["triggered_caps"]
+
+
+def test_page_logic_missing_divider_toc_mismatch_and_narrative_inversion(tmp_path: Path) -> None:
+    """Verify TOC-vs-divider count mismatch, X.Y missing section_divider, and narrative order inversion."""
+    prs, blank = _new_deck()
+    # S01: cover
+    s1 = prs.slides.add_slide(blank)
+    _add_tb(s1, "项目汇报标题", 1.5, 2.5, 8.0, 1.2, pt=32.0)
+    # S02: TOC with 4 chapters (Part 1 .. Part 4)
+    s2 = prs.slides.add_slide(blank)
+    _add_tb(s2, "目录", 1.0, 0.5, 3.0, 0.7, pt=26.0)
+    for idx_ch, name_ch in enumerate(["Part 1 痛点剖析", "Part 2 核心方法", "Part 3 实验验证", "Part 4 研究计划"], start=1):
+        _add_tb(s2, name_ch, 1.5, 1.2 + idx_ch * 0.9, 6.0, 0.6, pt=18.0)
+    # S03: Chapter 1 divider
+    s3 = prs.slides.add_slide(blank)
+    _add_tb(s3, "01", 1.5, 2.4, 1.5, 1.0, pt=44.0)
+    _add_tb(s3, "痛点剖析", 3.2, 2.5, 5.0, 0.9, pt=28.0)
+    # S04: 1.1 Tech/method
+    s4 = prs.slides.add_slide(blank)
+    _add_tb(s4, "1.1 核心技术架构", 0.7, 0.4, 5.0, 0.6, pt=22.0)
+    _add_tb(s4, "端到端多模态感知与闭环规划模型设计细节。", 0.8, 1.6, 8.0, 2.0, pt=15.0)
+    # S05: market_charts sandwiched between tech_architecture (S04) and experimental_results (S06)
+    s5 = prs.slides.add_slide(blank)
+    _add_tb(s5, "1.2 市场规模预测", 0.7, 0.4, 5.0, 0.6, pt=22.0)
+    _add_tb(s5, "2026-2030 年复合增长率达 34.5%。", 0.8, 1.6, 8.0, 2.0, pt=15.0)
+    # S06: 1.3 Experimental validation
+    s6 = prs.slides.add_slide(blank)
+    _add_tb(s6, "1.3 实验基准验证", 0.7, 0.4, 5.0, 0.6, pt=22.0)
+    _add_tb(s6, "主实验在三组公开基准上均显著超越基线。", 0.8, 1.6, 8.0, 2.0, pt=15.0)
+    # S07: Chapter 2 divider
+    s7 = prs.slides.add_slide(blank)
+    _add_tb(s7, "02", 1.5, 2.4, 1.5, 1.0, pt=44.0)
+    _add_tb(s7, "方案对标", 3.2, 2.5, 5.0, 0.9, pt=28.0)
+    # S08: 2.1 Comparison
+    s8 = prs.slides.add_slide(blank)
+    _add_tb(s8, "2.1 多维体系对标", 0.7, 0.4, 5.0, 0.6, pt=22.0)
+    _add_tb(s8, "对比四类主流技术路线。", 0.8, 1.6, 8.0, 2.0, pt=15.0)
+    # S09: Jumps directly to 3.1 WITHOUT Chapter 3 section_divider!
+    s9 = prs.slides.add_slide(blank)
+    _add_tb(s9, "3.1 研究进度计划", 0.7, 0.4, 5.0, 0.6, pt=22.0)
+    _add_tb(s9, "2026-2029 四年分阶段推进路线。", 0.8, 1.6, 8.0, 2.0, pt=15.0)
+    # S10: Closing
+    s10 = prs.slides.add_slide(blank)
+    _add_tb(s10, "感谢聆听", 2.5, 2.8, 6.0, 1.0, pt=36.0)
+
+    out_p = tmp_path / "logic_defects.pptx"
+    prs.save(str(out_p))
+    contract = {
+        "slide_count": 10,
+        "unique_deck_count": 1,
+        "slide_scenes": [
+            {"slide": 1, "target_scene": "cover", "deck_name": "TestMaster"},
+            {"slide": 2, "target_scene": "toc", "deck_name": "TestMaster"},
+            {"slide": 3, "target_scene": "section_divider", "deck_name": "TestMaster"},
+            {"slide": 4, "target_scene": "tech_architecture", "deck_name": "TestMaster"},
+            {"slide": 5, "target_scene": "market_charts", "deck_name": "TestMaster"},
+            {"slide": 6, "target_scene": "experimental_results", "deck_name": "TestMaster"},
+            {"slide": 7, "target_scene": "section_divider", "deck_name": "TestMaster"},
+            {"slide": 8, "target_scene": "comparison_table", "deck_name": "TestMaster"},
+            {"slide": 9, "target_scene": "timeline_roadmap", "deck_name": "TestMaster"},
+            {"slide": 10, "target_scene": "closing", "deck_name": "TestMaster"},
+        ],
+    }
+    sc = score_presentation(out_p, contract=contract, mode="scientific")
+    struct_codes = {it["code"] for it in sc["dimensions"]["scene_structure"]["items"]}
+    assert "toc_divider_count_mismatch" in struct_codes, struct_codes
+    assert "missing_section_divider" in struct_codes, struct_codes
+    assert "narrative_order_inversion" in struct_codes, struct_codes

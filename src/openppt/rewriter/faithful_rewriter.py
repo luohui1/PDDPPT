@@ -3606,21 +3606,17 @@ def _heal_slide_local_text_contrast(
                 if c_fill[1] >= 0.16:
                     overlays_front_to_back.append(c_fill)
 
-        # 3. Fallback chain: compact layout/master top-bar/sidebar chrome -> slide <p:bg> -> slideLayout shapes/bg -> slideMaster shapes/bg -> #FFFFFF
+        # 3. ECMA-376 true front-to-back fallback chain:
+        # ALL slideLayout <p:spTree> shapes -> ALL slideMaster <p:spTree> shapes -> single effective <p:bg> (slide else layout else master else #FFFFFF).
+        # Note: In PowerPoint, slideLayout and slideMaster shapes ALWAYS paint in front of <p:bg>, even when a shape covers 100% of the slide!
         if base_hex is None:
             def _scan_aux_layers(
                 layers: list[tuple[str, ET._Element, tuple[float, float, float, float]]],
                 rmap_aux: dict[str, str],
-                *,
-                max_area_frac: float = 10.0,
-                min_area_frac: float = 0.0,
             ) -> Optional[str]:
                 for _ak, a_el, a_box in reversed(layers):
                     a_area = a_box[2] * a_box[3]
                     if a_area <= 0.5:
-                        continue
-                    a_frac_s = a_area / slide_area
-                    if not (min_area_frac <= a_frac_s < max_area_frac):
                         continue
                     if (_box_inter_area(a_box, t_box) / t_area) < 0.40:
                         continue
@@ -3633,38 +3629,25 @@ def _heal_slide_local_text_contrast(
                         overlays_front_to_back.append(a_fill)
                 return None
 
-            # Compact header/sidebar bars (< 50% slide area) on slideLayout / slideMaster always paint in front of <p:bg>
-            base_hex = _scan_aux_layers(layout_layers, resolver.layout_rmap, max_area_frac=0.50)
+            base_hex = _scan_aux_layers(layout_layers, resolver.layout_rmap)
             if base_hex is None:
-                base_hex = _scan_aux_layers(master_layers, resolver.master_rmap, max_area_frac=0.50)
+                base_hex = _scan_aux_layers(master_layers, resolver.master_rmap)
 
             if base_hex is None:
-                sl_bg = resolver.resolve_part_bg(sl_root, resolver.slide_rmap, slide_box, t_box)
-                if sl_bg is not None:
-                    if sl_bg[1] >= 0.80:
-                        base_hex = sl_bg[0]
-                    elif sl_bg[1] >= 0.16:
-                        overlays_front_to_back.append(sl_bg)
+                # Only ONE <p:bg> element is active in OOXML inheritance: slide <p:bg>, else layout <p:bg>, else master <p:bg>
+                eff_part_bg: Optional[tuple[str, float]] = None
+                if sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg") is not None:
+                    eff_part_bg = resolver.resolve_part_bg(sl_root, resolver.slide_rmap, slide_box, t_box)
+                elif resolver.layout_root is not None and resolver.layout_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg") is not None:
+                    eff_part_bg = resolver.resolve_part_bg(resolver.layout_root, resolver.layout_rmap, slide_box, t_box)
+                elif resolver.master_root is not None:
+                    eff_part_bg = resolver.resolve_part_bg(resolver.master_root, resolver.master_rmap, slide_box, t_box)
 
-            if base_hex is None:
-                base_hex = _scan_aux_layers(layout_layers, resolver.layout_rmap, min_area_frac=0.50)
-            if base_hex is None:
-                ly_bg = resolver.resolve_part_bg(resolver.layout_root, resolver.layout_rmap, slide_box, t_box)
-                if ly_bg is not None:
-                    if ly_bg[1] >= 0.80:
-                        base_hex = ly_bg[0]
-                    elif ly_bg[1] >= 0.16:
-                        overlays_front_to_back.append(ly_bg)
-
-            if base_hex is None:
-                base_hex = _scan_aux_layers(master_layers, resolver.master_rmap, min_area_frac=0.50)
-            if base_hex is None:
-                ms_bg = resolver.resolve_part_bg(resolver.master_root, resolver.master_rmap, slide_box, t_box)
-                if ms_bg is not None:
-                    if ms_bg[1] >= 0.80:
-                        base_hex = ms_bg[0]
-                    elif ms_bg[1] >= 0.16:
-                        overlays_front_to_back.append(ms_bg)
+                if eff_part_bg is not None:
+                    if eff_part_bg[1] >= 0.80:
+                        base_hex = eff_part_bg[0]
+                    elif eff_part_bg[1] >= 0.16:
+                        overlays_front_to_back.append(eff_part_bg)
 
             if base_hex is None:
                 base_hex = "FFFFFF"
@@ -3697,7 +3680,18 @@ def _heal_slide_local_text_contrast(
                 if local_bg_lum >= 0.72 and txt_lum >= 0.60:
                     repair_hex = dark_heading_hex if eff_pt >= 18.0 else dark_body_hex
                 elif local_bg_lum <= 0.24 and txt_lum <= 0.26:
-                    repair_hex = bright_light_hex
+                    # Preserve metallic/glowing <a:gradFill> wordart on dark stages when its bright stop is already legible
+                    rpr_chk = ch_p.find(f"{{{A_NS}}}rPr")
+                    gf_chk = rpr_chk.find(f"{{{A_NS}}}gradFill") if rpr_chk is not None else None
+                    keep_metallic_grad = False
+                    if gf_chk is not None:
+                        for gs_c in gf_chk.findall(f".//{{{A_NS}}}gs"):
+                            c_gs = resolver.resolve_color_container(gs_c)
+                            if c_gs is not None and (_hex_luminance(c_gs[0]) or 0.0) >= 0.30 and c_gs[1] >= 0.50:
+                                keep_metallic_grad = True
+                                break
+                    if not keep_metallic_grad:
+                        repair_hex = bright_light_hex
 
                 if repair_hex is not None:
                     rpr_el = ch_p.find(f"{{{A_NS}}}rPr")
