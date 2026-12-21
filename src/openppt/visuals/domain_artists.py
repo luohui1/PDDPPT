@@ -29,6 +29,31 @@ def _lerp_c(c1: tuple[int, ...], c2: tuple[int, ...], t: float) -> tuple[int, ..
     return tuple(round(a + (b - a) * t) for a, b in zip(c1, c2))
 
 
+# Windows -> Linux (Noto Sans CJK) -> macOS (PingFang); PIL's default font is the last resort.
+_SYSTEM_FONT_FALLBACKS = (
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\arial.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+_SYSTEM_FONT_FALLBACKS_BOLD = (
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\arialbd.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+
+
 def _load_pil_font(px: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = (
         ["HarmonyOS Sans SC Bold", "Source Han Sans CN Bold", "Microsoft YaHei"]
@@ -42,12 +67,9 @@ def _load_pil_font(px: int, bold: bool = True) -> ImageFont.FreeTypeFont | Image
                 return ImageFont.truetype(str(p), px)
             except OSError:
                 continue
-    for win_p in (
-        r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
-    ):
+    for sys_p in _SYSTEM_FONT_FALLBACKS_BOLD if bold else _SYSTEM_FONT_FALLBACKS:
         try:
-            return ImageFont.truetype(win_p, px)
+            return ImageFont.truetype(sys_p, px)
         except OSError:
             continue
     return ImageFont.load_default()

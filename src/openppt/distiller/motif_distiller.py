@@ -21,14 +21,17 @@ from ..ooxml.motif_reflow import (
 )
 from ..ooxml.package import EMU, NS, P, Package, digest, local
 from ..palettes import hex_to_oklch
+from ..privacy.sanitizer import scrub_cnvpr_tree
+from ..privacy.vendor_lexicon import VENDOR_ANYWHERE_RE
 from ..vault import HFScientificVault, LocalFolderVault, MSCoolVault
 from .corpus_analyzer import analyze_pptx_anatomy, summarize_domain_priors
 
 _SHAPE_TAGS = {P + k for k in ("sp", "pic", "grpSp", "cxnSp", "graphicFrame")}
 _LIBRARY_DIR = Path(__file__).resolve().parents[1] / "library"
 
+# Placeholder prompts plus every template-vendor mark (vendor list: privacy.vendor_lexicon only).
 _DONOR_WATERMARK_RE = re.compile(
-    r"(半刻不晚|慧灵办公|YOUR\s*LOGO|点击添加|单击此处|添加小标题|文字是您思想的提炼|Lorem\s+ipsum|中国像素)",
+    r"(YOUR\s*LOGO|点击添加|单击此处|添加小标题|文字是您思想的提炼|Lorem\s+ipsum|中国像素|" + VENDOR_ANYWHERE_RE.pattern + ")",
     re.IGNORECASE,
 )
 
@@ -150,6 +153,7 @@ def _scrub_and_tokenize_motif(
     joined = " ".join(_texts(grp))
     if _DONOR_WATERMARK_RE.search(joined) and len(joined) < 25:
         return None, {}
+    scrub_cnvpr_tree(grp)  # vendor shape names / alt text must not reach the motif library
 
     slots = classify_card_slots(grp)
     if slots["title"] is None and slots["body"] is None:

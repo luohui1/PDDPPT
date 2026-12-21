@@ -43,6 +43,38 @@ _ORDINAL_LATIN_FAMILIES: tuple[tuple[str, ...], ...] = (
 )
 
 
+def _consecutive_numerals(toks: list[str]) -> bool:
+    """True for a step-1 run of one numeral family (1 2 3 / 一 二 三 / 壹 贰). ``is_ordinal_enumeration_sequence``
+    also accepts the alternating parity of a two-column TOC (壹 叁, 1 3); those badges stay separate per entry."""
+    if len(toks) < 2:
+        return False
+    if all(t.isdigit() for t in toks):
+        vals = [int(t) for t in toks]
+    else:
+        fam = next((f for f in _ORDINAL_NUMERAL_FAMILIES if all(t in f for t in toks)), None)
+        if fam is None:
+            return False
+        vals = [fam.index(t) for t in toks]
+    return all(b - a == 1 for a, b in zip(vals, vals[1:]))
+
+
+def _separate_numeral_badges(chain: list[dict[str, Any]], orientation: str) -> bool:
+    """True when every char is a numeral (1/一/壹/①/Ⅰ...) out of sequence (壹/叁: every other ring of a two-column TOC)
+    and the boxes stand apart: one number per TOC entry or ring, never a title split into single characters."""
+    toks = [_ORDINAL_WRAP_RE.sub("", str(m.get("char") or "")) for m in chain]
+    if not toks or not all(t and (t.isdigit() or any(t in fam for fam in _ORDINAL_NUMERAL_FAMILIES)) for t in toks):
+        return False
+    ordered = sorted(chain, key=lambda m: m["box"][0] if orientation == "horizontal" else m["box"][1])
+    if _consecutive_numerals([_ORDINAL_WRAP_RE.sub("", str(m.get("char") or "")) for m in ordered]):
+        return False  # a consecutive 一二三 column becomes a fixed_structural cluster that keeps every badge
+    ax, ext = (0, 2) if orientation == "horizontal" else (1, 3)
+    gaps = [
+        b["box"][ax] - (a["box"][ax] + a["box"][ext]) for a, b in zip(ordered, ordered[1:])
+    ]
+    size = min(m["box"][ext] for m in chain)
+    return bool(gaps) and min(gaps) >= 0.35 * size
+
+
 def is_ordinal_enumeration_sequence(tokens: list[str]) -> bool:
     """Return True if `tokens` (`len >= 2`) form a consecutive ordinal/enumeration sequence."""
     if len(tokens) < 2:
@@ -595,7 +627,7 @@ def detect_char_clusters(
             g_max_pt = max(g_max_pt, best_nxt["pt"])
             g_min_pt = min(g_min_pt, best_nxt["pt"])
 
-        if len(chain) >= 2:
+        if len(chain) >= 2 and not _separate_numeral_badges(chain, "horizontal"):
             chain.sort(key=lambda m: (_cand_cx(m), m["order_idx"]))
             for item in chain:
                 used_ids.add(item["slot_id"])
@@ -665,7 +697,7 @@ def detect_char_clusters(
             g_min_pt = min(g_min_pt, best_nxt["pt"])
 
         chain_is_ord = is_ordinal_enumeration_sequence([m["char"] for m in chain])
-        if (2 <= len(chain) <= 4) or (len(chain) >= 2 and chain_is_ord):
+        if ((2 <= len(chain) <= 4) or (len(chain) >= 2 and chain_is_ord)) and not _separate_numeral_badges(chain, "vertical"):
             chain.sort(key=lambda m: (_cand_cy(m), m["order_idx"]))
             for item in chain:
                 used_ids.add(item["slot_id"])

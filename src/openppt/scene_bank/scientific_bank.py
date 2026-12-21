@@ -21,8 +21,11 @@ from .cool_bank import (
     _INSTRUCTION_OR_HELP_SLIDE_RE,
     _compute_live_oklch_tacky_penalty,
     _count_slide_items,
+    _hint_at,
     _is_clean_closing_slide,
     _is_instruction_or_help_slide,
+    _is_real_divider_page,
+    align_scene_hints,
     has_persistent_navbar_deck,
     score_card_comparison_fallback,
 )
@@ -38,12 +41,27 @@ from .diversity import (
 )
 from .scene_validator import (
     analyze_slide_tables_meta,
+    apply_chapter_geometry,
+    assembly_policy_summary,
+    blocked_anchor_error,
+    chart_count,
+    comparison_table_count,
+    count_fit_delta,
+    effective_slide_scene,
     enrich_deck_slides_from_ooxml,
+    health_fields,
+    is_divider_continuation,
     is_resume_or_portrait_slide_meta,
     is_true_closing_meta,
     is_true_section_divider_meta,
     is_true_toc_meta,
+    is_unhealthy,
+    mark_divider_continuations,
+    missing_structure_penalty,
     normalize_scene_sequence,
+    photo_fit_delta,
+    prefer_structure_complete,
+    reuse_anchor_layout_candidates,
     slide_meta_satisfies_scene,
 )
 
@@ -225,6 +243,16 @@ def _classify_color_family(name: str, theme_accent: str | None) -> str:
     return "nsfc_navy"
 
 
+# v2 (race): table sizes (gantt / reference / layout tables are no comparison tables), divider-vs-TOC by chapter
+# numbers. v3 (v0.6.1): table column counts, connector / blip-fill picture counts, max font size. v4: both, so an
+# index stores ``table_cols`` + ``cxn_sp`` + ``max_pt`` and ``table_dims`` on every page.
+_SCI_BANK_VERSION = "scientific_slide_bank_v4"
+_TOC_HEADING_RE = re.compile(r"(?:汇报)?(?:目录|提纲)(?:CONTENTS?)?|CONTENTS?|CATALOG(?:UE)?|OUTLINE|目\s*录", re.I)
+_CHAPTER_NUMBER_TOKEN_RE = re.compile(
+    r"(?:PART|CHAPTER|SECTION)?\s*0?\d{1,2}|第?[一二三四五六七八九十]{1,3}(?:章|部分|节)?|[壹贰叁肆伍陆柒捌玖拾]", re.I
+)
+
+
 def _classify_scientific_slide(
     pno: int,
     total_slides: int,
@@ -233,10 +261,26 @@ def _classify_scientific_slide(
     n_tables: int,
     n_pics: int,
     n_vecs: int,
+    table_dims: Sequence[tuple[int, int]] | None = None,
     *,
     table_cols: list[int] | None = None,
 ) -> tuple[str, list[str], float]:
+    """Scene label, tags and craft score of one scanned scientific page.
+
+    Table facts come as `table_dims` ((rows, cols) per table, positional) and / or `table_cols` (cols per table,
+    keyword); either may be omitted. Divider / TOC branches follow v0.6.1 (no table, no chart, few pictures),
+    plus a standalone chapter number marking a sparse page as a divider even under a "目录 CONTENTS" corner label.
+    """
     joined = " ".join(texts)
+    dims = [(int(r), int(c)) for r, c in (table_dims or [])]
+    if table_cols is None and table_dims is not None:
+        table_cols = [c for _r, c in dims]
+    # Comparison tables: >= 3 rows, 2-8 columns. Gantt schedules (10+ week columns) are timelines; one-column
+    # reference lists and 1x1 layout frames are no data tables at all.
+    n_cmp = sum(1 for r, c in dims if r >= 3 and 2 <= c <= 8) if dims else n_tables
+    is_gantt = any(c >= 10 for _r, c in dims) or any(k in joined for k in ("甘特", "周次", "进度安排"))
+    n_numbers = sum(1 for t in texts if _CHAPTER_NUMBER_TOKEN_RE.fullmatch(t.strip()))
+    toc_heading = any(_TOC_HEADING_RE.fullmatch(re.sub(r"\s+", "", t)) for t in texts)
     low = joined.lower()
     hdr = texts[0] if texts else ""
     u_sum = sum(len(t) for t in texts)
@@ -258,33 +302,49 @@ def _classify_scientific_slide(
         scene = "cover"
     elif (
         (pno >= max(3, total_slides - 1) or pno == total_slides)
-        and n_tables == 0
+        and n_cmp == 0  # a small layout table for name / date lines is fine on a thanks page
         and n_charts == 0
         and len(texts) <= 10
         and any(k in low for k in ("感谢", "thank", "批评", "指正", "聆听", "汇报完毕", "q&a"))
     ):
         scene = "closing"
     elif (
+        # v0.6.1 divider guards: no table, no chart, at most one picture, no showcase / budget page, not p1-p2.
         n_tables == 0
         and n_charts == 0
-        and 1 <= len(texts) <= 5
         and n_pics <= 1
-        and u_sum <= 60
         and not is_showcase_or_budget
-        and re.search(r"(^|[\s/])0?[1-6]([\s/]|$)", joined)
         and pno > 2
+        and (
+            (1 <= len(texts) <= 5 and u_sum <= 60 and re.search(r"(^|[\s/])0?[1-6]([\s/]|$)", joined))
+            # One standalone chapter number on a sparse page is a divider, even with a "目录 CONTENTS" corner label.
+            or (n_numbers == 1 and len(texts) <= 7 and u_sum <= 90)
+        )
     ):
         scene = "section_divider"
     elif (
         n_tables == 0
         and n_charts == 0
         and not re.match(r"^\s*\d+\.\d+", hdr)
-        and (is_toc_hdr or (pno <= 7 and (any(k in joined for k in ("汇报目录", "汇报提纲")) or "contents" in low)))
+        and (
+            is_toc_hdr
+            or (toc_heading and len(texts) >= 3)  # a "目录" heading box that is not the page's first text box
+            or (pno <= 7 and (any(k in joined for k in ("汇报目录", "汇报提纲")) or "contents" in low))
+        )
     ):
         scene = "toc"
-    elif any(k in joined for k in ("进度", "年度计划", "实施计划", "时间安排", "日程", "里程碑")) or (table_cols and any(c > 10 for c in table_cols)):
+    elif (
+        any(k in joined for k in ("进度", "年度计划", "实施计划", "时间安排", "日程", "里程碑"))
+        or (is_gantt and n_tables >= 1)
+        or bool(table_cols and any(c > 10 for c in table_cols))
+    ):
         scene = "timeline_roadmap"
-    elif (n_tables >= 1 and has_valid_tbl) or (len(texts) >= 8 and n_tables == 0 and any(k in joined for k in ("考核指标", "指标对比", "对比分析"))):
+    elif "参考文献" in joined and n_cmp == 0:
+        scene = "general_layout"  # a reference list (often a 1-column table) is no comparison table
+    elif (
+        (n_tables >= 1 and has_valid_tbl and n_cmp >= 1)
+        or (len(texts) >= 8 and n_tables == 0 and any(k in joined for k in ("考核指标", "指标对比", "对比分析")))
+    ):
         scene = "comparison_table"
     elif n_charts >= 1:
         scene = "market_charts"
@@ -304,7 +364,7 @@ def _classify_scientific_slide(
     if n_charts >= 1:
         tags.append("has_chart")
         tags.append("market_charts")
-    if n_tables >= 1 and has_valid_tbl and scene != "timeline_roadmap":
+    if n_tables >= 1 and has_valid_tbl and n_cmp >= 1 and scene != "timeline_roadmap":
         tags.append("has_table")
         tags.append("comparison_table")
     if n_pics >= 2:
@@ -373,21 +433,31 @@ def build_or_load_scientific_bank(
 
     tpl_root = root / "templates"
     pptx_files = sorted(tpl_root.rglob("*.pptx")) if tpl_root.is_dir() else []
-    if idx_path.is_file() and not force_rebuild:
-        cached = json.loads(idx_path.read_text(encoding="utf-8"))
-        if cached.get("version") == "scientific_slide_bank_v3" and cached.get("total_files", 0) == len(pptx_files):
-            merged_by_rel: dict[str, dict[str, Any]] = {d["rel"]: d for d in seed_decks if d.get("rel")}
-            for dk in cached.get("decks", []):
-                if dk.get("rel"):
-                    merged_by_rel[dk["rel"]] = {k: v for k, v in dk.items() if k != "path"}
-            return _with_runtime_paths(
-                {
-                    "version": "scientific_slide_bank_v3",
-                    "total_files": len(pptx_files),
-                    "decks": list(merged_by_rel.values()),
-                },
-                root,
-            )
+    # The index is shared with other openppt versions on this machine: a newer bank version is read as it is (same
+    # deck / page fields), never rescanned and overwritten with an older one. When the shared index is newer but
+    # stale (templates were added), this version's own scan goes to a side file instead. Older indexes (v1-v3 lack
+    # either ``table_dims`` or ``table_cols``) are rescanned and rewritten in place.
+    side_path = idx_path.with_name(f"scientific_slide_bank.{_SCI_BANK_VERSION}.json")
+    if not force_rebuild:
+        for path in (idx_path, side_path):
+            cached = _read_bank_index(path)
+            if (
+                cached is not None
+                and cached.get("total_files", 0) == len(pptx_files)
+                and _bank_version_no(cached.get("version")) >= _bank_version_no(_SCI_BANK_VERSION)
+            ):
+                merged_by_rel: dict[str, dict[str, Any]] = {d["rel"]: d for d in seed_decks if d.get("rel")}
+                for dk in cached.get("decks", []):
+                    if dk.get("rel"):
+                        merged_by_rel[dk["rel"]] = {k: v for k, v in dk.items() if k != "path"}
+                return _with_runtime_paths(
+                    {
+                        "version": cached.get("version", "scientific_slide_bank_v1"),
+                        "total_files": len(pptx_files),
+                        "decks": list(merged_by_rel.values()),
+                    },
+                    root,
+                )
 
     if not pptx_files and not force_rebuild:
         return _with_runtime_paths(seed_bank, root)
@@ -437,7 +507,10 @@ def build_or_load_scientific_bank(
                     charts = len(s_root.findall(".//c:chart", NS))
                     tbl_els = s_root.findall(".//a:tbl", NS)
                     tables = len(tbl_els)
-                    table_cols = [len(t_el.findall("a:tblGrid/a:gridCol", NS)) for t_el in tbl_els]
+                    table_dims = [
+                        (len(tb.findall("a:tr", NS)), len(tb.findall("a:tblGrid/a:gridCol", NS))) for tb in tbl_els
+                    ]
+                    table_cols = [c for _r, c in table_dims]
                     total_charts += charts
                     total_tables += tables
                     txts = [
@@ -451,7 +524,7 @@ def build_or_load_scientific_bank(
                         if sz_v.isdigit():
                             max_pt = max(max_pt, int(sz_v) / 100.0)
                     sc, tags, sc_score = _classify_scientific_slide(
-                        pno, len(slide_names), txts, charts, tables, pics, vecs, table_cols=table_cols
+                        pno, len(slide_names), txts, charts, tables, pics, vecs, table_dims, table_cols=table_cols
                     )
                     slides_meta.append({
                         "p": pno,
@@ -465,6 +538,7 @@ def build_or_load_scientific_bank(
                         "charts": charts,
                         "tables": tables,
                         "table_cols": table_cols,
+                        "table_dims": [list(d) for d in table_dims],
                         "cxn_sp": cxn_sp,
                         "pics": pics,
                     })
@@ -497,14 +571,34 @@ def build_or_load_scientific_bank(
         merged_by_rel[dk["rel"]] = dk
     decks_portable = list(merged_by_rel.values())
     bank_portable = {
-        "version": "scientific_slide_bank_v3",
+        "version": _SCI_BANK_VERSION,
         "total_files": len(pptx_files),
         "total_decks": len(decks_portable),
         "decks": decks_portable,
     }
     root.mkdir(parents=True, exist_ok=True)
-    idx_path.write_text(json.dumps(bank_portable, ensure_ascii=False, indent=2), encoding="utf-8")
+    shared = _read_bank_index(idx_path)
+    newer_shared = shared is not None and _bank_version_no(shared.get("version")) > _bank_version_no(_SCI_BANK_VERSION)
+    (side_path if newer_shared else idx_path).write_text(
+        json.dumps(bank_portable, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return _with_runtime_paths(bank_portable, root)
+
+
+def _bank_version_no(version: Any) -> int:
+    """``scientific_slide_bank_v3`` -> 3 (0 when unversioned)."""
+    m = re.search(r"_v(\d+)$", str(version or ""))
+    return int(m.group(1)) if m else 0
+
+
+def _read_bank_index(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _is_repeated_chapter_divider_toc(s: dict[str, Any], deck: dict[str, Any] | None) -> bool:
@@ -563,8 +657,12 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str, deck: dict[str, An
         return 0.0
     if not slide_meta_satisfies_scene(s, target_scene, mode="scientific"):
         return 0.0
-    sc = s["scene"]
+    if target_scene == "section_divider" and is_divider_continuation(s, deck):
+        return 0.0
+    sc = effective_slide_scene(s)
     tags = set(s.get("tags", []))
+    if sc == "general_layout" and s.get("scene") in ("toc", "section_divider"):
+        tags.discard(str(s.get("scene")))
     base = float(s.get("cool_score", 50.0))
     if target_scene == "cover":
         return (base + 30.0) if s["p"] == 1 else 0.0
@@ -592,7 +690,8 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str, deck: dict[str, An
             toc_score += 8.0
         return max(5.0, toc_score)
     if target_scene == "section_divider":
-        if not is_true_section_divider_meta(s, mode="scientific"):
+        # v0.6.1 validator; a page measured on the template file as a header-bar content page is never a divider.
+        if not _is_real_divider_page(s, mode="scientific"):
             return 0.0
         mpt = float(s.get("max_pt", 0.0) or 0.0)
         sc_b = 30.0 if sc == "section_divider" else 18.0
@@ -602,19 +701,23 @@ def _sci_slide_affinity(s: dict[str, Any], target_scene: str, deck: dict[str, An
         hdr_s = str(s.get("hdr") or "")
         is_gantt_sched = sc == "timeline_roadmap" or any(k in hdr_s for k in ("进度", "年度计划", "实施计划", "时间安排", "日程"))
         if is_gantt_sched:
+            # A schedule's cells are coloured bars, not values: never a comparison table.
             return 0.0
+        # v0.6.1 column gate (2-10 cols, no gantt) AND the measured size gate (>= 3 rows, 2-8 cols). Without a real
+        # table the planner takes a parallel comparison-card page (v0.6.1 fallback).
         _tb_cnt, has_valid_tbl, has_invalid_tbl = analyze_slide_tables_meta(s.get("tables"), s)
-        if has_invalid_tbl or not has_valid_tbl or _tb_cnt < 1:
+        if has_invalid_tbl or not has_valid_tbl or _tb_cnt < 1 or comparison_table_count(s) < 1:
             return 0.0
         return base + 28.0
     if target_scene == "market_charts":
-        if _count_slide_items(s.get("charts")) < 1:
+        # Measured chart containers when indexed, else the bank's count. No chart container: 0 (v0.6.1).
+        if chart_count(s) < 1:
             return 0.0
         fig_bonus = 9.0 if 1 <= int(s.get("pics", 0)) <= 3 else 0.0
         return base + 28.0 + fig_bonus
     if target_scene == "experimental_results":
         fig_bonus = 9.0 if 1 <= int(s.get("pics", 0)) <= 3 else 0.0
-        if _count_slide_items(s.get("charts")) >= 1:
+        if chart_count(s) >= 1:
             return base + 28.0 + fig_bonus
         if sc == target_scene:
             return base + 20.0 + fig_bonus
@@ -774,6 +877,36 @@ def compute_scientific_restraint_and_cleanliness(
     return cleanliness_score, restraint_score, eff_dirty
 
 
+SCI_CLEAN_FLOOR = 52.0
+SCI_DIRTY_CEIL = 50.0
+
+
+def scientific_tint_penalty(deck: dict[str, Any]) -> float:
+    """The planner's score penalty for pink-tinted decks (24) and the crested 学术答辩静 series (36)."""
+    name = str(deck.get("name") or "")
+    if any(k in name for k in ("粉", "pink")):
+        return 24.0
+    if "学术答辩静" in name and "无校徽" not in name:
+        return 36.0
+    return 0.0
+
+
+def unnamed_anchor_gate(deck: dict[str, Any], topic: str, *, editable_cover_pool: bool = False) -> str | None:
+    """Why `plan_scientific_deck` would never pick ``deck`` as the anchor of ``topic`` when no template is named
+    (dirty / pink penalty >= 50, cleanliness below 52, a non-editable cover while editable ones exist), or None.
+    Applied by the automatic anchor pick before ranking; ``templates suggest`` only ranks these lower
+    (``anchor_query`` is exempt from these gates). ``deck`` may be a bare pool record (name / rel only)."""
+    dirty = _dirty_scientific_deck_penalty(deck, topic=topic)
+    if dirty >= SCI_DIRTY_CEIL:
+        return f"v0.6.1 脏模板/撞色罚分 {dirty:.0f}"
+    clean = compute_scientific_restraint_and_cleanliness(deck, topic=topic)[0]
+    if clean < SCI_CLEAN_FLOOR:
+        return f"清洁度 {clean:.0f}（低于 {SCI_CLEAN_FLOOR:g}）"
+    if editable_cover_pool and not deck.get("cover_editable", True):
+        return "封面文字不可编辑"
+    return None
+
+
 def _pick_sci_synth_base_slide(
     anchor: dict[str, Any],
     used_anchor_p: set[int],
@@ -857,15 +990,40 @@ def plan_scientific_deck(
     *,
     palette: str = "nsfc_navy",
     scenes: Sequence[str] | None = None,
+    scene_counts: Sequence[int | None] | None = None,
+    scene_photos: Sequence[int | None] | None = None,
     anchor_query: str | None = None,
     variant: int | None = None,
     max_donors: int = 0,
     bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     record_usage: bool = True,
+    include_unhealthy: bool = False,
 ) -> dict[str, Any]:
-    """Select cohesive academic Anchor + optional compatible donor slides across cached HF scientific templates."""
+    """Select one clean, cohesive academic Anchor deck (v0.6.1 cleanliness / native TOC+closing gates) and plan on it.
+
+    With `max_donors=0` (default) content pages come from the anchor deck; when it runs out of fitting pages its
+    own layouts are re-used instead of silently dropping the slide or mixing decks. A missing TOC / closing page
+    is borrowed from a same-palette real designer page (else synthesized on the anchor master); a missing chapter
+    divider is omitted (``sequence_repairs`` + ``assembly_policy.scene_gaps``) unless `max_donors >= 1`.
+    `scene_counts` / `scene_photos` give per requested page the content item / image count.
+
+    Blocked templates (user blocklist) are never used; naming only blocked decks in `anchor_query` raises
+    ``VaultError("TEMPLATE_BLOCKED")``. Templates measured below ``HEALTH_FLOOR`` are not auto-picked unless
+    `anchor_query` names them or `include_unhealthy` is set (or nothing else fits). An `anchor_query` matching no
+    template picks by score with health still applied, and the plan carries ``anchor_query_unmatched``.
+    """
     bank = bank or build_or_load_scientific_bank(cache_dir)
+    mark_divider_continuations(bank, cache_dir)
+    anchor_unmatched = False
+    if anchor_query:
+        named = [d for d in bank.get("decks", []) if anchor_query.lower() in (d.get("name", "") + " " + d.get("rel", "")).lower()]
+        if named and all(d.get("blocked") for d in named):
+            raise blocked_anchor_error(named[0])
+        # A query naming no template (a typo) picks by score below: health still applies, since nobody chose that deck.
+        anchor_unmatched = not named
+    skip_unhealthy = not include_unhealthy and (not anchor_query or anchor_unmatched)
+    held_unhealthy = 0
     raw_input_scenes = list(scenes) if scenes else list(DEFAULT_SCIENTIFIC_SCENES)
     req_scenes, sequence_repairs = normalize_scene_sequence(raw_input_scenes, mode="scientific")
 
@@ -877,6 +1035,12 @@ def plan_scientific_deck(
         return SCENE_ALIASES.get(s_clean, SCENE_ALIASES.get(s_low, s_clean))
 
     req_canon_set = {_canonical_sci_scene(sc) for sc in req_scenes}
+    # Requested page (0-based) each normalized page stands for: per-page hints and scene_gaps follow it.
+    req_src = align_scene_hints(raw_input_scenes, req_scenes)
+    # Content items per requested page (3 points -> prefer a 3-card page); None / 0 = no preference.
+    want_items = [_hint_at(scene_counts, src) for src in req_src]
+    # Images per requested page (2 figures -> prefer a page with 2 photo slots, 0 -> a page without); None = no preference.
+    want_photos = [_hint_at(scene_photos, src) for src in req_src]
     is_auto_pal = not palette or palette == "auto"
     inferred_fam = infer_scientific_palette(topic, style_hint=palette)
     target_fam = inferred_fam
@@ -889,6 +1053,11 @@ def plan_scientific_deck(
     )
     candidates = []
     for d_raw in bank.get("decks", []):
+        if d_raw.get("broken") or d_raw.get("blocked"):
+            continue  # its downloaded package failed to open (page index) / the user blocked it
+        if skip_unhealthy and is_unhealthy(d_raw):
+            held_unhealthy += 1
+            continue  # measured template health below the floor (see deck["health_reasons"])
         if not anchor_query and has_editable_sci_cover and not d_raw.get("cover_editable", True):
             continue
         if anchor_query:
@@ -910,14 +1079,14 @@ def plan_scientific_deck(
         if "toc" in req_canon_set:
             ready_b += 18.0 if any(_sci_slide_affinity(s, "toc", deck=d) > 0 for s in usable_d) else -18.0
         if "section_divider" in req_canon_set:
-            ready_b += 16.0 if any(is_true_section_divider_meta(s, mode="scientific") for s in usable_d) else -10.0
+            ready_b += 16.0 if any(_is_real_divider_page(s, mode="scientific") for s in usable_d) else -10.0
         if "comparison_table" in req_canon_set:
             if any(_sci_slide_affinity(s, "comparison_table", deck=d) > 0 for s in usable_d):
                 ready_b += 14.0
             else:
                 ready_b -= 22.0
         if "market_charts" in req_canon_set:
-            ready_b += 12.0 if any(_count_slide_items(s.get("charts")) >= 1 for s in usable_d) else -8.0
+            ready_b += 12.0 if any(chart_count(s) >= 1 for s in usable_d) else -8.0
 
         # Prefer standard 960x540 clean academic decks and penalize photo-heavy clinical/bone-repair or dirty decks
         std_bonus = 10.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
@@ -933,11 +1102,7 @@ def plan_scientific_deck(
         )
         light_txt_r = float(d.get("light_text_ratio", 0.0) or 0.0)
         white_canvas_bonus = 14.0 if light_txt_r <= 0.35 else (-24.0 if light_txt_r >= 0.55 else 0.0)
-        tint_pen = (
-            24.0
-            if any(k in d["name"] for k in ("粉", "pink"))
-            else (36.0 if ("学术答辩静" in d["name"] and "无校徽" not in d["name"]) else 0.0)
-        )
+        tint_pen = scientific_tint_penalty(d)
         total_pics_d = sum(int(s.get("pics", 0)) for s in d.get("slides", []))
         avg_pics = total_pics_d / max(1, len(d.get("slides", [])))
         cov_toc_pics = sum(int(s.get("pics", 0)) for s in d.get("slides", [])[:2])
@@ -949,7 +1114,7 @@ def plan_scientific_deck(
         for sc_raw in req_scenes:
             sc_c = _canonical_sci_scene(sc_raw)
             if sc_c == "section_divider":
-                if any(is_true_section_divider_meta(s, mode="scientific") for s in usable_d):
+                if any(_is_real_divider_page(s, mode="scientific") for s in usable_d):
                     strong += 1
                 continue
             best_s = None
@@ -981,18 +1146,34 @@ def plan_scientific_deck(
             - dirty_pen
             - heavy_pic_pen
             - rec_pen
+            # Measured-geometry second opinion on TOC / divider pages (ready_b above is the first).
+            - missing_structure_penalty(d, [_canonical_sci_scene(x) for x in req_scenes], "scientific")[0]
         )
         candidates.append((round(score, 1), strong, d))
 
+    if not candidates and held_unhealthy and not anchor_unmatched:
+        # Every fitting template measured unhealthy: use them rather than fall back to an unrelated deck.
+        return plan_scientific_deck(
+            topic, palette=palette, scenes=scenes, scene_counts=scene_counts, scene_photos=scene_photos,
+            anchor_query=anchor_query, variant=variant, max_donors=max_donors, bank=bank, cache_dir=cache_dir,
+            record_usage=record_usage, include_unhealthy=True,
+        )
     if not candidates:
-        candidates = [(d.get("deck_cool_score", 0.0), d.get("unique_scenes", 0), enrich_deck_slides_from_ooxml(d)) for d in bank.get("decks", [])]
+        pool = [d for d in bank.get("decks", []) if not d.get("blocked") and not d.get("broken")]
+        if skip_unhealthy:
+            # Best-scored fallback: never a template measured below HEALTH_FLOOR while a healthy one exists.
+            pool = [d for d in pool if not is_unhealthy(d)] or pool
+        candidates = [
+            (d.get("deck_cool_score", 0.0), d.get("unique_scenes", 0), enrich_deck_slides_from_ooxml(d)) for d in pool
+        ]
     if not candidates:
         raise ValueError("Scientific template bank is empty; run distillation or provide templates.")
-    if not anchor_query:
+    if not anchor_query or anchor_unmatched:
+        # v0.6.1 gates; a query naming no template is no choice either, so the gates still apply.
         clean_sci_gated = [
             item for item in candidates
-            if compute_scientific_restraint_and_cleanliness(item[2], topic=topic)[0] >= 52.0
-            and _dirty_scientific_deck_penalty(item[2], topic=topic) < 50.0
+            if compute_scientific_restraint_and_cleanliness(item[2], topic=topic)[0] >= SCI_CLEAN_FLOOR
+            and _dirty_scientific_deck_penalty(item[2], topic=topic) < SCI_DIRTY_CEIL
         ]
         if clean_sci_gated:
             candidates = clean_sci_gated
@@ -1027,11 +1208,20 @@ def plan_scientific_deck(
         if complete_sci_gated:
             candidates = complete_sci_gated
     candidates.sort(key=lambda z: (-z[0], -z[1]))
+    if (not anchor_query or anchor_unmatched) and not is_auto_pal and not any(k in str(target_fam).lower() for k in ("pink", "rose")):
+        # An explicit non-pink palette never rotates onto a pink-tinted deck, whatever the usage-recency state:
+        # recency penalties on the top decks could otherwise pull it into the diversity window.
+        untinted = [c for c in candidates if not any(k in c[2].get("name", "") for k in ("粉", "pink"))]
+        if untinted:
+            candidates = untinted
     if anchor_query:
         _, _, anchor = candidates[0]
     else:
         win_s = 14.0 if is_auto_pal else 10.0
         pool_s = 24 if is_auto_pal else 8
+        candidates = prefer_structure_complete(
+            candidates, [_canonical_sci_scene(x) for x in req_scenes], "scientific", win_s
+        )
         anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=win_s, max_pool=pool_s)
     if is_auto_pal and anchor.get("color_family"):
         target_fam = str(anchor["color_family"])
@@ -1073,6 +1263,8 @@ def plan_scientific_deck(
         deck_max_donors = max_donors
 
     used_anchor_p: set[int] = set()
+    anchor_reuse_counts: dict[int, int] = {}
+    scene_gaps: list[dict[str, Any]] = []
     plan_slides: list[dict[str, Any]] = []
     donor_decks_used: dict[str, int] = {}
 
@@ -1084,8 +1276,10 @@ def plan_scientific_deck(
             return None
         cands_sk: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
         for dd_raw in bank.get("decks", []):
-            if dd_raw["id"] == anchor["id"]:
+            if dd_raw["id"] == anchor["id"] or dd_raw.get("blocked") or dd_raw.get("broken"):
                 continue
+            if is_unhealthy(dd_raw):
+                continue  # never borrow a structure page from a template held back by its measured health
             if _dirty_scientific_deck_penalty(dd_raw, topic=topic) >= 50.0:
                 continue
             if anchor_stem and _sci_stem(dd_raw["name"]) == anchor_stem:
@@ -1131,7 +1325,7 @@ def plan_scientific_deck(
     if n_dividers_req >= 1:
         true_divs = [
             s for s in anchor_usable_slides
-            if is_true_section_divider_meta(s, mode="scientific")
+            if _is_real_divider_page(s, mode="scientific") and not is_divider_continuation(s, anchor)
         ]
         if true_divs:
             true_divs.sort(
@@ -1155,7 +1349,19 @@ def plan_scientific_deck(
 
         if canon_divider_slide is None and canon_donor_divider is None:
             if any(_canonical_sci_scene(s_tok) != "section_divider" for s_tok in req_scenes):
-                req_scenes = [s_tok for s_tok in req_scenes if _canonical_sci_scene(s_tok) != "section_divider"]
+                keep_i = [i for i, s_tok in enumerate(req_scenes) if _canonical_sci_scene(s_tok) != "section_divider"]
+                for i, s_tok in enumerate(req_scenes):
+                    if _canonical_sci_scene(s_tok) == "section_divider":
+                        # The outline / page map needs to know this requested page got no slide.
+                        scene_gaps.append({
+                            "requested_index": (req_src[i] + 1) if req_src[i] is not None else i + 1,
+                            "scene": "section_divider",
+                            "reason": "anchor_has_no_true_divider",
+                        })
+                req_scenes = [req_scenes[i] for i in keep_i]
+                req_src = [req_src[i] for i in keep_i]
+                want_items = [want_items[i] for i in keep_i]
+                want_photos = [want_photos[i] for i in keep_i]
                 n_dividers_req = 0
                 if "omitted_unsupported_section_divider" not in sequence_repairs:
                     sequence_repairs.append("omitted_unsupported_section_divider")
@@ -1165,6 +1371,8 @@ def plan_scientific_deck(
 
     for _raw_idx, orig_sc in enumerate(req_scenes, start=1):
         out_idx = len(plan_slides) + 1
+        # 1-based index of the caller's requested page this slide stands for (scene_gaps / outline page map).
+        req_idx = (req_src[_raw_idx - 1] + 1) if req_src[_raw_idx - 1] is not None else _raw_idx
         sc = _canonical_sci_scene(orig_sc)
         if sc == "section_divider":
             divider_seen_cnt += 1
@@ -1213,6 +1421,7 @@ def plan_scientific_deck(
                     "degraded_minimal_divider": False,
                 })
                 continue
+            scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_true_divider"})
             continue
 
         best_a = 0.0
@@ -1221,11 +1430,13 @@ def plan_scientific_deck(
             if s["p"] in used_anchor_p:
                 continue
             a = _sci_slide_affinity(s, sc, deck=anchor)
+            if a > 0.0:
+                a += count_fit_delta(s, want_items[_raw_idx - 1]) + photo_fit_delta(s, want_photos[_raw_idx - 1])
             if a > best_a:
                 best_a = a
                 best_s = s
 
-        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or _count_slide_items(best_s.get("charts")) == 0)
+        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or chart_count(best_s) == 0)
         missing_tables = sc == "comparison_table" and (best_s is None or not analyze_slide_tables_meta(best_s.get("tables"), best_s)[1])
         anchor_lacks_struct_widget = missing_charts or missing_tables
 
@@ -1249,8 +1460,10 @@ def plan_scientific_deck(
             def _collect_sci_donors(donor_cap: int) -> list[tuple[float, float, dict[str, Any], dict[str, Any]]]:
                 out_c: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
                 for dd_raw in bank.get("decks", []):
-                    if dd_raw["id"] == anchor["id"]:
+                    if dd_raw["id"] == anchor["id"] or dd_raw.get("blocked") or dd_raw.get("broken"):
                         continue
+                    if is_unhealthy(dd_raw):
+                        continue  # held back by its measured health: never a donor either
                     if _dirty_scientific_deck_penalty(dd_raw, topic=topic) >= 50.0:
                         continue
                     if anchor_stem and _sci_stem(dd_raw["name"]) == anchor_stem:
@@ -1285,8 +1498,6 @@ def plan_scientific_deck(
                 return out_c
 
             cands = _collect_sci_donors(eff_max_donors)
-            if not cands and sc == "closing" and (best_s is None or best_a < 60.0) and eff_max_donors > 0:
-                cands = _collect_sci_donors(eff_max_donors + 1)
             if cands:
                 cands.sort(key=lambda z: -z[0])
                 chosen_donor = select_diverse_donor(
@@ -1320,6 +1531,7 @@ def plan_scientific_deck(
             })
         elif best_s is not None:
             used_anchor_p.add(int(best_s["p"]))
+            anchor_reuse_counts[int(best_s["p"])] = anchor_reuse_counts.get(int(best_s["p"]), 0) + 1
             plan_slides.append({
                 "out_slide": out_idx,
                 "target_scene": sc,
@@ -1341,6 +1553,7 @@ def plan_scientific_deck(
             if sc == "toc" and has_navbar_lock and deck_max_donors <= 0 and len(req_scenes) > 2:
                 if "omitted_unsupported_toc" not in sequence_repairs:
                     sequence_repairs.append("omitted_unsupported_toc")
+                scene_gaps.append({"requested_index": req_idx, "scene": "toc", "reason": "navbar_deck_has_no_toc"})
                 continue
             borrowed_skel = _pick_compatible_real_sci_skeleton_donor(sc)
             if borrowed_skel is not None:
@@ -1407,6 +1620,7 @@ def plan_scientific_deck(
         else:
             is_card_comp_fb_s = False
             if sc == "comparison_table":
+                # v0.6.1: no real comparison table left on the anchor -> a parallel comparison-card page.
                 card_scored_s = [
                     (score_card_comparison_fallback(s, mode="scientific"), s)
                     for s in anchor.get("slides", [])
@@ -1424,6 +1638,7 @@ def plan_scientific_deck(
                         and int(s.get("p", 0)) != 1
                         and not _is_instruction_or_help_slide(s)
                         and s.get("scene") not in ("cover", "closing", "section_divider", "toc", "instruction_help")
+                        and effective_slide_scene(s) not in ("cover", "closing", "toc", "section_divider")
                         and not any(is_resume_or_portrait_slide_meta(s))
                         and not analyze_slide_tables_meta(s.get("tables"), s)[2]
                     ]
@@ -1436,35 +1651,59 @@ def plan_scientific_deck(
                     and not _is_instruction_or_help_slide(s)
                     and slide_meta_satisfies_scene(s, sc, mode="scientific")
                     and not (sc == "toc" and _is_repeated_chapter_divider_toc(s, anchor))
+                    # A content page never consumes the deck's thanks / TOC / divider page (the closing would then
+                    # be synthesized); with no content page left, the anchor's own content layout is re-used below.
+                    and (sc == "cover" or effective_slide_scene(s) not in ("closing", "toc", "section_divider"))
                 ]
-                if not rem and sc != "cover":
+                if not rem and sc not in ("cover", "toc", "section_divider"):
                     rem = [
                         s for s in anchor.get("slides", [])
                         if s["p"] not in used_anchor_p
                         and int(s.get("p", 0)) != 1
                         and not _is_instruction_or_help_slide(s)
                         and s.get("scene") not in ("cover", "closing", "section_divider", "toc", "instruction_help")
+                        and effective_slide_scene(s) not in ("cover", "closing", "toc", "section_divider")
                         and int(s.get("n_t", 0)) >= 4
                         and not any(is_resume_or_portrait_slide_meta(s))
                     ]
-                if not rem:
+                if not rem and sc not in ("toc", "section_divider"):
                     rem = [
                         s for s in anchor.get("slides", [])
                         if s["p"] not in used_anchor_p
                         and not _is_instruction_or_help_slide(s)
                         and (int(s.get("p", 0)) == 1 if sc == "cover" else int(s.get("p", 0)) != 1)
+                        and (sc == "cover" or effective_slide_scene(s) not in ("closing", "toc", "section_divider"))
                     ]
-                    if not rem and sc != "cover":
-                        rem = [
-                            s for s in anchor.get("slides", [])
-                            if int(s.get("p", 0)) != 1
-                            and not _is_instruction_or_help_slide(s)
-                            and s.get("scene") not in ("cover", "closing", "toc", "section_divider", "instruction_help")
-                            and not any(is_resume_or_portrait_slide_meta(s))
-                        ]
-                rem.sort(key=lambda z: -float(z.get("cool_score", 0.0)))
+                # Chart scenes take a page with a real chart container when one is left; otherwise the re-use
+                # step below brings back an already used chart layout instead of a bare page.
+                if sc in ("market_charts", "experimental_results") and any(chart_count(z) for z in anchor.get("slides", [])):
+                    rem = [z for z in rem if chart_count(z)]
+                rem.sort(key=lambda z: (
+                    0 if _sci_slide_affinity(z, sc, deck=anchor) > 0 else 1,
+                    -float(z.get("cool_score", 0.0)),
+                ))
+            if not rem:
+                # Anchor pages exhausted: reuse one of the anchor's own layouts rather than dropping the slide.
+                rem = reuse_anchor_layout_candidates(
+                    anchor.get("slides", []),
+                    sc,
+                    mode="scientific",
+                    reuse_counts=anchor_reuse_counts,
+                    is_help=_is_instruction_or_help_slide,
+                )
+            if not rem and sc not in ("cover", "toc", "section_divider"):
+                # v0.6.1 last resort: any content page of the anchor (least re-used first).
+                rem = [
+                    s for s in anchor.get("slides", [])
+                    if int(s.get("p", 0)) != 1
+                    and not _is_instruction_or_help_slide(s)
+                    and s.get("scene") not in ("cover", "closing", "toc", "section_divider", "instruction_help")
+                    and not any(is_resume_or_portrait_slide_meta(s))
+                ]
+                rem.sort(key=lambda z: (anchor_reuse_counts.get(int(z["p"]), 0), -float(z.get("cool_score", 0.0))))
             if rem:
                 fb = rem[0]
+                anchor_reuse_counts[int(fb["p"])] = anchor_reuse_counts.get(int(fb["p"]), 0) + 1
                 if int(fb["p"]) != 1 or sc == "cover":
                     used_anchor_p.add(int(fb["p"]))
                 plan_slides.append({
@@ -1485,6 +1724,12 @@ def plan_scientific_deck(
                     "tables": fb.get("tables", 0),
                     "card_comparison_fallback": bool(is_card_comp_fb_s and _count_slide_items(fb.get("tables")) == 0),
                 })
+            else:
+                scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_fitting_page"})
+
+    # Slides skipped for lack of a real TOC/divider page close their gap: keep out_slide contiguous.
+    for pos, ps in enumerate(plan_slides, start=1):
+        ps["out_slide"] = pos
 
     if record_usage:
         donor_used_pairs = [
@@ -1524,9 +1769,16 @@ def plan_scientific_deck(
             "synthesized_slides": synth_slide_nums,
             "single_master_locked": deck_max_donors == 0 and not any(ps.get("source_role") == "donor" for ps in plan_slides),
             "navbar_locked": has_navbar_lock,
-            "has_true_section_divider": any(is_true_section_divider_meta(s, mode="scientific") for s in anchor_usable_slides),
+            "has_true_section_divider": any(_is_real_divider_page(s, mode="scientific") for s in anchor_usable_slides),
+            **health_fields(anchor),
+        },
+        "assembly_policy": {
+            **assembly_policy_summary(plan_slides, max_donors=deck_max_donors, requested=len(raw_input_scenes)),
+            # requested_index = 1-based position in the caller's original scene list.
+            "scene_gaps": sorted(scene_gaps, key=lambda g: int(g.get("requested_index", 0) or 0)),
         },
         "slides": plan_slides,
+        **({"anchor_query_unmatched": anchor_query} if anchor_unmatched else {}),
     }
 
 
@@ -1537,25 +1789,39 @@ def recommend_scientific_catalog(
     top_k: int = 10,
     bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    include_unhealthy: bool = False,
 ) -> dict[str, Any]:
-    """Return stratified, cross-palette, non-repeating academic anchor decks across all 6 palettes."""
+    """Return stratified, cross-palette, non-repeating academic anchor decks across all 6 palettes.
+
+    v0.6.1 cleanliness gate + aesthetic score. Each candidate carries its template health (``health`` 0-100 or
+    None, ``health_source`` measured / unmeasured, ``health_reasons``). Blocked templates are left out; so are
+    templates measured below ``HEALTH_FLOOR`` unless `include_unhealthy` is set.
+    """
     bank = bank or build_or_load_scientific_bank(cache_dir)
+    apply_chapter_geometry(bank, cache_dir)
     usage = load_recent_usage(cache_dir)
     is_auto = not palette or palette == "auto"
     primary_fam = infer_scientific_palette(topic, style_hint=palette)
 
+    def _sci_catalog_eligible(d: dict[str, Any]) -> bool:
+        if d.get("blocked") or d.get("broken") or (not include_unhealthy and is_unhealthy(d)):
+            return False
+        return is_auto or str(d.get("color_family") or "nsfc_navy") == primary_fam
+
+    # Clean pool measured only over decks that can be listed at all (a blocked / unhealthy clean deck does not
+    # hide the listable ones).
     has_clean_sci_pool = any(
         compute_scientific_restraint_and_cleanliness(d, topic=topic)[0] >= 52.0
         and _dirty_scientific_deck_penalty(d, topic=topic) < 50.0
         for d in bank.get("decks", [])
-        if is_auto or str(d.get("color_family") or "nsfc_navy") == primary_fam
+        if _sci_catalog_eligible(d)
     )
 
     buckets: dict[str, list[tuple[float, bool, dict[str, Any], float, float]]] = {}
     for d in bank.get("decks", []):
-        fam = str(d.get("color_family") or "nsfc_navy")
-        if not is_auto and fam != primary_fam:
+        if not _sci_catalog_eligible(d):
             continue
+        fam = str(d.get("color_family") or "nsfc_navy")
         if any(k in d.get("name", "") for k in ("粉", "pink")):
             continue
         clean_sc, restraint_sc, dirty_cat_pen = compute_scientific_restraint_and_cleanliness(d, topic=topic)
@@ -1567,7 +1833,8 @@ def recommend_scientific_catalog(
         heavy_pic_pen = max(0.0, (avg_pics - 3.2) * 5.5)
         fam_b = 4.5 if fam == primary_fam else 0.0
         std_b = 8.0 if abs(d["size_pt"][0] - 960.0) <= 4.0 else 0.0
-        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 130) / 10.0
+        # Topic-seeded variety, capped at 4 points so it cannot outweigh real (aesthetic) differences.
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 40) / 10.0
         aesth_b = (clean_sc - 70.0) * 0.60 + (restraint_sc - 65.0) * 0.30
         sc = round(
             min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + std_b + aesth_b + jitter - dirty_cat_pen - heavy_pic_pen - rec_pen,
@@ -1610,6 +1877,7 @@ def recommend_scientific_catalog(
                     "charts": d.get("total_charts", 0),
                     "tables": d.get("total_tables", 0),
                     "scenes_available": sc_set,
+                    **health_fields(d),
                 })
                 added = True
                 break

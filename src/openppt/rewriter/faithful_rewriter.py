@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import zipfile
 
 from lxml import etree as ET
@@ -26,6 +26,8 @@ from ..engines.charts_tables import (
 )
 from ..ir import CHART_TYPE_ALIASES, CHART_TYPES_ALL, ChartSpec, resolve_peak_callout, validate_chart_data
 from ..ooxml.package import A_NS, C_NS, CT_NS, P_NS, R_NS, REL_NS
+from ..ooxml.connectors import heal_package_connectors, snapshot_shape_ids
+from ..ooxml.pp_blockers import heal_powerpoint_blockers, num_ref_to_str_ref
 from ..ooxml.primitives import attach_text_body, inject_picture_box, make_shape_sp
 from ..ooxml.typography import measure_text, substitute_cjk_or_latin_font
 from ..palettes import (
@@ -41,6 +43,7 @@ from ..palettes import (
     oklch_to_hex,
     wcag_contrast,
 )
+from ..privacy import sanitizer as _sanitizer_mod
 from ..privacy.sanitizer import (
     CONTEST_OR_UNIV_EMBLEM_RE,
     CORNER_BRAND_RE,
@@ -51,6 +54,8 @@ from ..privacy.sanitizer import (
     audit_pptx_privacy,
     sanitize_pptx_zmap,
 )
+from ..critic.forbidden_words import forbidden_template_words
+from ..privacy.vendor_lexicon import FICTIONAL_VALUE_RE, VENDOR_ANYWHERE_RE, find_vendor_hits, is_signature_line
 from ..visuals.domain_artists import render_hud_edge_flare_rgba
 from ..visuals.visual_compositor import composite_replacement_image
 from ..visuals.visual_constraints import verify_visual_assets
@@ -61,8 +66,54 @@ from .char_clusters import (
     resolve_cluster_rewrite_plan,
     strip_slot_template_prefix,
 )
+from .chapter_numbering import (
+    STRUCTURAL_SCENES,
+    TITLE_PREFIX_POLICIES,
+    NumStyle,
+    content_title_slot,
+    detect_content_badges,
+    format_number,
+    normalize_title_prefix,
+    renumber_label,
+    title_prefix_plan,
+)
+from .toc_entries import clone_entry_shapes, plan_toc_fit, set_plain_text, shift_shapes
+from .card_fit import card_entries, plan_card_drop
+from . import chart_fit as _chart_fit
+from .pic_frames import picture_frame_shapes, world_boxes as pic_world_boxes
+from .headline import headline_unplaced_fix, place_headline_strip
+from .ghost_text import (
+    gradient_fades,
+    has_cjk,
+    is_section_label,
+    join_title_parts,
+    mark_fade_ghost_slots,
+    title_room_right,
+    visible_picture_box,
+)
+from .slot_contract import _extract_txbody_info
+from .nav_tabs import move_active_nav_tab, nav_short_label
+from .emblem import (
+    EMBLEM_HIDE,
+    EMBLEM_KEEP,
+    blob_digest,
+    emblem_mode,
+    find_logo_marks,
+    running_corner_marks,
+    running_slide_marks,
+    strip_layout_marks,
+    world_leaves,
+)
+from .title_route import route_cover_art_title, route_long_title
+from .spec_pages import mismatch_message, spec_page_mismatches
+from ..errors import OpenPPTError
+from .shrink_warnings import shrink_stat, slide_shrink_records
 from .slot_contract import (
+    MUST_FILL_MARK,
     _iter_tree_world,
+    placeholder_boxes_for_slide,
+    is_chapter_number_text,
+    renumber_chapter_token,
     _rels_path,
     _resolve_rel,
     _slide_paths_and_size,
@@ -321,19 +372,8 @@ FORBIDDEN_PATTERNS: tuple[str, ...] = (
     "添加内容",
     "文字是您思想的提炼",
     "请在此处输入",
-    "半刻不晚",
-    "寻创设计",
-    "慧灵办公",
-    "像素答辩",
+    # Template-shop / stock-site marks are not listed here: privacy.vendor_lexicon is the single vendor list.
     "广西民族大学",
-    "熊猫办公",
-    "摄图网",
-    "千图网",
-    "千库网",
-    "包图网",
-    "稻壳儿",
-    "优品PPT",
-    "第一PPT",
     "某某科技",
     "某某大学",
     "某某学院",
@@ -349,10 +389,69 @@ FORBIDDEN_PATTERNS: tuple[str, ...] = (
     "{{badge}}",
 )
 
-MASTER_WATERMARK_RE = re.compile(
-    r"(熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|51ppt|tudou|iban|sheji99|半刻不晚|寻创设计|慧灵办公|像素答辩)",
-    re.IGNORECASE,
-)
+# Template-shop and stock-site watermarks: privacy.vendor_lexicon is the single source (kept under the old name).
+MASTER_WATERMARK_RE = VENDOR_ANYWHERE_RE
+
+
+def _has_vendor_mark(text: str) -> bool:
+    """Master/layout decoration text that only exists to brand the template (watermarks, vendor names, ads)."""
+    if not text:
+        return False
+    if find_vendor_hits(text):
+        return True
+    return any(is_signature_line(ln) for ln in re.split(r"[\r\n\v]+", text) if ln.strip())
+
+
+# Vendor scrub of a FILLED deck from privacy.sanitizer: shape names / alt text, theme / layout / section names and vendor
+# hyperlinks; never visible text (template text is cleaned at assemble time, filler leftovers are reported by the audit).
+# Looked up at call time so the rewriter keeps working with a sanitizer that does not provide it.
+_VENDOR_SCRUB_NAMES: tuple[str, ...] = ("scrub_vendor_marks_zmap",)
+
+
+def _run_vendor_scrub(zmap: dict[str, bytes]) -> Any:
+    for name in _VENDOR_SCRUB_NAMES:
+        fn = getattr(_sanitizer_mod, name, None)
+        if callable(fn):
+            res = fn(zmap)
+            return sorted(res) if isinstance(res, (set, frozenset)) else res
+    return None
+
+
+def _clip(text: str, n: int = 24) -> str:
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def _leak_fix(where: str, slide: Optional[int], sample: str, token: str, part: str = "") -> str:
+    """One Chinese instruction telling the filler exactly how to remove a template leak."""
+    pg = f"第{slide}页" if slide else ""
+    if where == "text":
+        return f"把{pg}「{sample}」改成你的内容，或删掉这段文字（「{token}」是模板自带的文字，不能出现在成品里）"
+    if where == "table":
+        return f"把{pg}表格里的「{sample}」改成你的内容，或删掉（「{token}」是模板自带的文字）"
+    if where == "chart":
+        return f"把{pg}图表里的「{sample}」改成你的标题/类别/系列名，或删掉（「{token}」是模板自带的文字）"
+    if where == "shape_name":
+        return (
+            f"{pg}有形状的名称/替代文字是「{sample}」，含模板商标记「{token}」：运行 openppt sanitize 清理成品"
+            f"（选择窗格和读屏软件能看到它）"
+        )
+    if where in ("layout_text", "master_text", "layout_name", "master_name"):
+        kind = "版式" if where.startswith("layout") else "母版"
+        used = f"（{pg}用的就是它）" if pg else "（没有页面在用）"
+        if where.endswith("_name"):
+            return (
+                f"{kind} {posixpath.basename(part)}{used}的名称/形状名「{sample}」含模板商标记「{token}」："
+                f"运行 openppt sanitize 清理成品"
+            )
+        swap = f"；仍在就用 openppt swap-slide --slide {slide} 换一张页面" if slide else ""
+        return (
+            f"{kind} {posixpath.basename(part)}{used}上印着模板商标记「{sample}」：不要关掉 scrub_master_watermarks，"
+            f"运行 openppt sanitize 清理成品{swap}"
+        )
+    if where == "theme_name":
+        return f"主题名称「{sample}」含模板商标记「{token}」：运行 openppt sanitize 清理成品"
+    return f"把{pg}「{sample}」改成你的内容，或删掉"
 
 
 def _strip_middle_dots(text: str) -> str:
@@ -952,9 +1051,12 @@ def _shift_shape_world_pt(
     if off is not None:
         off.set("x", str(int(round(int(off.get("x", "0")) + dx * EMU_PER_PT * sx))))
         off.set("y", str(int(round(int(off.get("y", "0")) + dy * EMU_PER_PT * sy))))
-    if ext is not None and (dw or dh):
-        ext.set("cx", str(max(int(EMU_PER_PT), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT * sx)))))
-        ext.set("cy", str(max(int(EMU_PER_PT), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT * sy)))))
+    # The 1 pt floor is in the shape's own (group child) units: a raw 12700 inside a scaled group is a giant box
+    # (a 2-char badge grew to 30 pt x 30 pt and its glyph slid out of its circle).
+    if ext is not None and dw:
+        ext.set("cx", str(max(max(1, int(EMU_PER_PT * sx)), int(round(int(ext.get("cx", "0")) + dw * EMU_PER_PT * sx)))))
+    if ext is not None and dh:
+        ext.set("cy", str(max(max(1, int(EMU_PER_PT * sy)), int(round(int(ext.get("cy", "0")) + dh * EMU_PER_PT * sy)))))
 
 
 def _nudge_shape_box(sp: ET._Element, *, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0, dh: float = 0.0) -> None:
@@ -1035,6 +1137,8 @@ _WIDE_LOWER_LATIN = frozenset("mw")
 _NARROW_ASCII_PUNCT = frozenset(".,:;!|'\"()[]/-\\`")
 _WIDE_ASCII_SYMS = frozenset("%&@+=<>~#$^*_")
 _HEAVY_DISPLAY_FONT_TOKENS = ("优设", "金刚", "heavy", "black", "ultrabold", "extrabold", "opposans h", "粗黑")
+# Brush / handwriting display faces set CJK on a roomy ~1.2 em advance (演示夏行楷 1.20, 演示春风楷 1.14).
+_WIDE_SCRIPT_FONT_TOKENS = ("演示", "slide", "行楷", "手书", "春风", "夏行")
 
 
 def _estimate_line_visual_width_pt(
@@ -1064,7 +1168,7 @@ def _estimate_line_visual_width_pt(
         elif ch == "\t":
             em_sum += 1.20
         elif cp >= 0x2E80:
-            em_sum += 1.07 if heavy else 1.03
+            em_sum += 1.2 if any(tok in fn_low for tok in _WIDE_SCRIPT_FONT_TOKENS) else (1.07 if heavy else 1.03)
         elif "A" <= ch <= "Z":
             if ch in _WIDE_UPPER_LATIN:
                 em_sum += 0.98 if heavy else 0.92
@@ -1123,10 +1227,26 @@ def apply_slot_spec(
     spec = _clean_template_prefix(spec)
     opts: dict[str, Any] = {}
     if isinstance(spec, dict):
+        # Accept the spelled-out keys too ({"text": ..., "color": "#RRGGBB"}); unknown keys used to drop the text.
+        if "t" not in spec and "text" in spec:
+            spec = {**spec, "t": spec["text"]}
+        if "col" not in spec and spec.get("color"):
+            spec = {**spec, "col": str(spec["color"])}
         opts = spec
         t_val = spec.get("t", None)
     else:
         t_val = spec
+    para_cols: list[Optional[str]] = []
+    if isinstance(t_val, list) and any(isinstance(x, dict) for x in t_val):
+        # Paragraph lists may carry per-paragraph style dicts ({"t": ..., "col": ...}); never print the dict itself.
+        # Each paragraph keeps its own colour; when every paragraph names the same one it is the box colour too
+        # (so it survives joining a short list onto one line).
+        para_cols = [
+            (str(x.get("col") or x.get("color") or "") or None) if isinstance(x, dict) else None for x in t_val
+        ]
+        if "col" not in opts and para_cols and all(para_cols) and len(set(para_cols)) == 1:
+            opts = {**opts, "col": para_cols[0]}
+        t_val = [str(x.get("t", x.get("text", "")) or "") if isinstance(x, dict) else x for x in t_val]
 
     if opts.get("hide"):
         parent = sp.getparent()
@@ -1298,6 +1418,29 @@ def apply_slot_spec(
             and "\n" not in t_val
             and box_pt[3] <= orig_max_pt * 2.25
         )
+        if (
+            not is_single_line_shape
+            and box_pt is not None
+            and len(target_ps) == 1
+            and isinstance(t_val, str)
+            and "\n" not in t_val
+            and orig_max_pt >= 24.0
+            and box_pt[1] <= 120.0
+            and 0 < len(t_val.strip()) <= 10
+            and bodyPr is not None
+        ):
+            # A short page title a little too wide for one line breaks a word ('01.示范引|领'): keep it on one line
+            # (shrink a touch) instead of leaving an orphan; a title twice the width stays a designed two-liner.
+            def _ins0(k: str) -> float:
+                v = bodyPr.get(k) or "91440"
+                return int(v) / EMU_PER_PT if v.lstrip("-").isdigit() else 7.2
+
+            ea0 = tmpl_rPr.find(f"{{{A_NS}}}ea") if tmpl_rPr is not None else None
+            fn0 = str((ea0.get("typeface") if ea0 is not None else "") or opts.get("font_ea") or "")
+            avail0 = box_pt[2] - _ins0("lIns") - _ins0("rIns") - 2.0
+            need0 = _estimate_line_visual_width_pt(str(t_val), orig_max_pt, font_name=fn0)
+            if avail0 > 12.0 and avail0 < need0 <= 1.45 * avail0:
+                is_single_line_shape = True
         eff_algn_cur = eff_algn_override or primary_algn
         if is_short_badge_label and box_pt is not None:
             # Symmetrically widen narrow floating borderless centered badge textboxes (e.g. 57pt inside a 124pt circle)
@@ -1362,6 +1505,9 @@ def apply_slot_spec(
                 or orig_max_pt >= 20.0
             )
             est_font_nm = str(opts.get("font_latin") or opts.get("font_ea") or (font_profile or {}).get("display_ea") or "")
+            ea_t = tmpl_rPr.find(f"{{{A_NS}}}ea") if tmpl_rPr is not None else None
+            if ea_t is not None and ea_t.get("typeface") and not opts.get("font_ea"):
+                est_font_nm = f"{ea_t.get('typeface')} {est_font_nm}".strip()  # the template face the run keeps
             need_w = _estimate_line_visual_width_pt(
                 str(t_val),
                 orig_max_pt,
@@ -1392,6 +1538,34 @@ def apply_slot_spec(
                         bodyPr.remove(sp_af)
                     bodyPr.set("wrap", "none")
 
+    # A chapter number ("02", "PART 02", "叁") in a small box: the deck's display font may draw digits wider than the
+    # template's, wrapping "02" into "0" / "2". Drop the side insets, then shrink so it stays on one line.
+    num_txt = t_val.strip() if isinstance(t_val, str) else ""
+    if (
+        num_txt and box_pt is not None and bodyPr is not None and "\n" not in num_txt and len(num_txt) <= 8
+        and (bodyPr.get("vert") or "horz") == "horz" and is_chapter_number_text(num_txt)
+    ):
+        # Display fonts (优设标题黑 etc.) draw "02" ~1.42 em wide in bold italic: budget 0.75 em per Latin glyph.
+        em_w = sum(1.0 if ord(ch) >= 0x2E80 else (0.3 if ch == " " else 0.75) for ch in num_txt) * 1.03
+
+        def _ins_pt(key: str) -> float:
+            raw = bodyPr.get(key)
+            return int(raw) / EMU_PER_PT if (raw or "").lstrip("-").isdigit() else 7.2
+
+        cur_pt = float(eff_sz_override) if eff_sz_override else orig_max_pt * auto_scale
+        l_i, r_i = _ins_pt("lIns"), _ins_pt("rIns")
+        if em_w * cur_pt > box_pt[2] - l_i - r_i - 1.0 and "margin_lr" not in opts:
+            bodyPr.set("lIns", "0")
+            bodyPr.set("rIns", "0")
+            l_i = r_i = 0.0
+        avail_num = box_pt[2] - l_i - r_i - 1.0
+        if em_w * cur_pt > avail_num > 4.0:
+            fit_pt = math.floor(avail_num / em_w * 2.0) / 2.0
+            if eff_sz_override:
+                eff_sz_override = max(fit_pt, float(eff_sz_override) * 0.6)
+            else:
+                auto_scale = min(auto_scale, max(0.6, fit_pt / max(1.0, orig_max_pt)))
+
     kwargs: dict[str, Any] = dict(
         font_profile=font_profile,
         sz_override=eff_sz_override,
@@ -1418,13 +1592,16 @@ def apply_slot_spec(
                 txBody.remove(extra)
     elif isinstance(t_val, list):
         for i, txt in enumerate(t_val):
+            p_kwargs = kwargs
+            if i < len(para_cols) and para_cols[i]:
+                p_kwargs = {**kwargs, "color_override": para_cols[i]}
             if i < len(target_ps):
-                _set_paragraph_text_preserve_style(target_ps[i], str(txt), **kwargs)
+                _set_paragraph_text_preserve_style(target_ps[i], str(txt), **p_kwargs)
             else:
                 new_p = copy.deepcopy(target_ps[-1])
                 txBody.append(new_p)
                 target_ps.append(new_p)
-                _set_paragraph_text_preserve_style(new_p, str(txt), **kwargs)
+                _set_paragraph_text_preserve_style(new_p, str(txt), **p_kwargs)
         keep_set = set(target_ps[: len(t_val)])
         for p in list(txBody.findall(f"{{{A_NS}}}p")):
             if p not in keep_set and len(txBody.findall(f"{{{A_NS}}}p")) > max(1, len(t_val)):
@@ -1438,7 +1615,270 @@ def apply_slot_spec(
             idx = int(k_idx)
             if 0 <= idx < len(all_ps):
                 _set_paragraph_text_preserve_style(all_ps[idx], str(txt), **kwargs)
+    if not opts.get("algn") and abs(new_u_all - orig_u) > max(0.5, 0.08 * orig_u):
+        # same length as the template's text: a designed spread ('年 度 总 结' across a pill) stays as drawn
+        _relax_stretched_alignment(txBody, box_pt)
     return True
+
+
+# Distributed / justified alignment and the plain alignment that keeps the template's intent once the new text no
+# longer fills its line: a distributed one-line label stays centred, everything else reads left-aligned.
+def _relieve_header_collisions(sl_root: ET._Element) -> int:
+    """A short big title (<= 10 characters, >= 24 pt, one line, left-aligned) running into the text that starts to its
+    right on the same band: shrink it to end 4 pt before that text, down to 72 % (r6_waste S04: 「推进概况」 in the
+    brush face 演示夏行楷 printed over 「四项基础机制…」). Returns the titles changed."""
+    from ..critic.gate_round3 import text_body
+    from ..critic.gate_round4 import _scaled_lines
+
+    sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return 0
+    bodies = []
+    for kind, el, bx in _collect_visual_layers_world(sp_tree):
+        if kind != "sp":
+            continue
+        tb = text_body(el, bx)
+        if tb is not None and tb.opacity >= 0.5:
+            bodies.append((tb, _scaled_lines(tb)))
+    changed = 0
+    for tb, lines in bodies:
+        txt = re.sub(r"\s+", "", tb.text)
+        if len(lines) != 1 or not 0 < len(txt) <= 10:
+            continue
+        (lx, ly, lw, lh), pt = lines[0]
+        if pt < 24.0 or abs(lx - tb.box[0]) > 12.0:
+            continue
+        limit = None
+        for ob, olines in bodies:
+            if ob is tb or re.sub(r"\s+", "", ob.text) == txt:
+                continue
+            for (ox, oy, ow, oh), opt in olines:
+                iy = min(ly + lh, oy + oh) - max(ly, oy)
+                if ox > lx + 0.3 * lw and ox < lx + lw and iy >= 0.4 * min(lh, oh) and opt < pt:
+                    limit = ox if limit is None else min(limit, ox)
+        if limit is None:
+            continue
+        ratio = max(0.72, (limit - 4.0 - lx) / max(1.0, lw))
+        if ratio >= 0.99:
+            continue
+        for rpr in tb.el.iter(f"{{{A_NS}}}rPr", f"{{{A_NS}}}endParaRPr"):
+            sz = rpr.get("sz")
+            if (sz or "").isdigit():
+                rpr.set("sz", str(max(100, int(int(sz) * ratio / 50) * 50)))
+        changed += 1
+    return changed
+
+
+def _sync_twin_text_layers(sl_root: ET._Element) -> int:
+    """Stacked copies of one heading (a shadow / outline layer under the face, 17-净水's titles) printed at different
+    sizes after fitting no longer coincide and read as a ghost (r8_kids S07: 「02.实验安全」 at 28 pt over itself at
+    22.5 pt). Every copy takes the smallest copy's size. Returns the copies changed."""
+    sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if sp_tree is None:
+        return 0
+    items: list[tuple[ET._Element, tuple[float, float, float, float], str, int]] = []
+    for kind, el, bx in _collect_visual_layers_world(sp_tree):
+        if kind != "sp" or bx[2] <= 1.0 or bx[3] <= 1.0:
+            continue
+        txt = re.sub(r"\s+", "", "".join(t.text or "" for t in el.iter(f"{{{A_NS}}}t")))
+        sizes = [int(r.get("sz")) for r in el.iter(f"{{{A_NS}}}rPr") if (r.get("sz") or "").isdigit()]
+        if txt and sizes:
+            items.append((el, bx, txt, max(sizes)))
+    changed = 0
+    seen: set[int] = set()
+    for i, (el, bx, txt, mx) in enumerate(items):
+        if i in seen:
+            continue
+        group = [i]
+        for j in range(i + 1, len(items)):
+            e2, b2, t2, _m2 = items[j]
+            if j in seen or t2 != txt:
+                continue
+            ix = min(bx[0] + bx[2], b2[0] + b2[2]) - max(bx[0], b2[0])
+            iy = min(bx[1] + bx[3], b2[1] + b2[3]) - max(bx[1], b2[1])
+            if ix > 0 and iy > 0 and ix * iy >= 0.6 * min(bx[2] * bx[3], b2[2] * b2[3]):
+                group.append(j)
+        if len(group) < 2:
+            continue
+        seen.update(group)
+        target = min(items[k][3] for k in group)
+        for k in group:
+            el_k, _b, _t, mx_k = items[k]
+            if mx_k <= target:
+                continue
+            ratio = target / float(mx_k)
+            for rpr in el_k.iter(f"{{{A_NS}}}rPr", f"{{{A_NS}}}endParaRPr"):
+                sz = rpr.get("sz")
+                if (sz or "").isdigit():
+                    rpr.set("sz", str(max(100, int(round(int(sz) * ratio / 50.0)) * 50)))
+            changed += 1
+    return changed
+
+
+def _sister_wordmark(
+    pic: ET._Element, blob: Optional[bytes], aspects: list[float], slide_size_pt: tuple[float, float]
+) -> bool:
+    """A recoloured copy of the deck's running wordmark (white 'Q青山水务' on 17-净水's dark-green panel, r6_waste S09):
+    a small top-corner picture, a crisp one-ink cut-out, the same image proportions (within 10 %)."""
+    if not blob or not aspects:
+        return False
+    xf = pic.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+    off = xf.find(f"{{{A_NS}}}off") if xf is not None else None
+    ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
+    if off is None or ext is None:
+        return False
+    sw, sh = max(1.0, slide_size_pt[0]), max(1.0, slide_size_pt[1])
+    x, y = int(off.get("x", "0")) / EMU_PER_PT, int(off.get("y", "0")) / EMU_PER_PT
+    w, h = int(ext.get("cx", "0")) / EMU_PER_PT, int(ext.get("cy", "0")) / EMU_PER_PT
+    if w <= 0 or h <= 0 or y + h > 0.25 * sh or w * h > 0.04 * sw * sh or (0.3 * sw < x + w / 2 < 0.7 * sw):
+        return False
+    try:
+        from PIL import Image as _PILImage
+
+        from .emblem import wordmark_like
+
+        with _PILImage.open(io.BytesIO(blob)) as im:
+            asp = im.width / float(max(1, im.height))
+        return any(abs(asp - a) <= 0.1 * a for a in aspects) and wordmark_like(blob)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_STRETCH_ALGNS = {"dist": "ctr", "thaiDist": "ctr", "just": "l", "justLow": "l"}
+
+
+def _relax_stretched_alignment(tx_body: ET._Element, box_pt: Optional[tuple[float, float, float, float]]) -> int:
+    """'dist' / 'just' paragraphs that do not exactly fill one line are switched to 'ctr' / 'l'.
+
+    Written text shorter or longer than the template's pulls the characters apart: a distributed short label
+    ('年 度 总 结'), or a justified line broken early by a long number token ('年 费 订 阅 ：' then '0.98/2.98万').
+    A paragraph whose estimated width fills 90-102 % of the line keeps its alignment. Returns the paragraphs changed."""
+    if box_pt is None or box_pt[2] <= 4.0:
+        return 0
+    body_pr = tx_body.find(f"{{{A_NS}}}bodyPr")
+    if body_pr is not None and (body_pr.get("vert") or "horz") not in ("horz", ""):
+        return 0
+
+    def _ins(key: str) -> float:
+        raw = body_pr.get(key) if body_pr is not None else None
+        return int(raw) / EMU_PER_PT if (raw or "").lstrip("-").isdigit() else 7.2
+
+    avail = box_pt[2] - _ins("lIns") - _ins("rIns")
+    if avail <= 4.0:
+        return 0
+    changed = 0
+    for p_el in tx_body.findall(f"{{{A_NS}}}p"):
+        ppr = p_el.find(f"{{{A_NS}}}pPr")
+        algn = ppr.get("algn") if ppr is not None else None
+        if algn not in _STRETCH_ALGNS:
+            continue
+        txt = "".join(t.text or "" for t in p_el.iter(f"{{{A_NS}}}t"))
+        if not txt.strip():
+            continue
+        rpr = next((r for r in p_el.iter(f"{{{A_NS}}}rPr") if (r.get("sz") or "").isdigit()), None)
+        if rpr is None:
+            rpr = p_el.find(f"{{{A_NS}}}pPr/{{{A_NS}}}defRPr")
+        sz = int(rpr.get("sz")) / 100.0 if rpr is not None and (rpr.get("sz") or "").isdigit() else 18.0
+        spc = float(rpr.get("spc")) if rpr is not None and (rpr.get("spc") or "").lstrip("-").isdigit() else 0.0
+        bold = rpr is not None and rpr.get("b") in ("1", "true")
+        width = _estimate_line_visual_width_pt(txt, sz, is_bold=bold, spc_hundredths=spc)
+        if 0.9 * avail <= width <= 1.02 * avail:
+            continue
+        if algn in ("just", "justLow"):
+            # Justify leaves a last / single line alone and spreads CJK lines invisibly: only a wrapped line broken
+            # early by an unbreakable Latin / number token ('0.98/2.98/6.98万') shows the gaps.
+            # A soft break (<a:br/>) shows them too: PowerPoint justifies the line before it to the full width, so a
+            # short line opens wide gaps (r6_safety S08 cards: 「…日 赚 百 元 。<br>核心破绽…」).
+            soft_break = p_el.find(f"{{{A_NS}}}br") is not None
+            if not soft_break and (width <= 1.02 * avail or not _LONG_TOKEN_RE.search(txt)):
+                continue
+            new_algn = "l"
+        else:
+            # A distributed label keeps its symmetric intent (centred) up to two lines; longer text reads left.
+            new_algn = "ctr" if width <= 2.05 * avail else "l"
+        ppr.set("algn", new_algn)
+        changed += 1
+    return changed
+
+
+_LONG_TOKEN_RE = re.compile(r"[0-9A-Za-z.,/%:+\-_]{5,}")
+
+
+_TABLE_MIN_ROW_PT = 19.0  # one line of ~10.5pt text plus cell margins: below this a hall cannot read the table
+_TABLE_MAX_ROWS = 14
+
+
+def _clear_row_text(tr: ET._Element) -> None:
+    for tc in tr.findall(f"{{{A_NS}}}tc"):
+        tb = tc.find(f"{{{A_NS}}}txBody")
+        if tb is None:
+            continue
+        ps = tb.findall(f"{{{A_NS}}}p")
+        for p_extra in ps[1:]:
+            tb.remove(p_extra)
+        if ps:
+            runs = ps[0].findall(f"{{{A_NS}}}r")
+            for r_extra in runs[1:]:
+                ps[0].remove(r_extra)
+            for t_el in ps[0].iter(f"{{{A_NS}}}t"):
+                t_el.text = ""
+
+
+def grow_table_rows(
+    tbl_frame: ET._Element,
+    want_rows: int,
+    *,
+    max_frame_h_pt: Optional[float] = None,
+) -> dict[str, Any]:
+    """Give `<a:tbl>` `want_rows` rows (header included) by copying its own data rows (style, fills, borders and the
+    banding rhythm kept), as many as stay readable (>= `_TABLE_MIN_ROW_PT` per row) inside `max_frame_h_pt` (the frame
+    may grow down to it). Returns {"rows_added", "rows_fit", "rows_dropped", "row_h_pt"}."""
+    tbl = tbl_frame.find(f".//{{{A_NS}}}tbl")
+    out: dict[str, Any] = {"rows_added": 0, "rows_fit": 0, "rows_dropped": 0, "row_h_pt": None}
+    if tbl is None:
+        return out
+    rows = tbl.findall(f"{{{A_NS}}}tr")
+    n0 = len(rows)
+    out["rows_fit"] = n0
+    if want_rows <= n0 or n0 < 2:
+        out["rows_dropped"] = max(0, want_rows - n0) if n0 < 2 else 0
+        return out
+    ext = tbl_frame.find(f"{{{P_NS}}}xfrm/{{{A_NS}}}ext")
+    frame_h_pt = (int(ext.get("cy", "0") or 0) / EMU_PER_PT) if ext is not None else 0.0
+    if frame_h_pt <= 0.0:
+        frame_h_pt = sum(max(127000, int(r.get("h", "300000") or 300000)) for r in rows) / EMU_PER_PT
+    avail_h = max(frame_h_pt, float(max_frame_h_pt or 0.0))
+    n_fit = max(n0, min(_TABLE_MAX_ROWS, int(avail_h // _TABLE_MIN_ROW_PT)))
+    n_new = min(want_rows, n_fit)
+    # Banding: copy the last two data rows alternately so stripes continue; a 2-row table repeats its data row.
+    data_rows = rows[1:]
+    for k in range(n0, n_new):
+        src = data_rows[-2 + ((k - n0) % 2)] if len(data_rows) >= 2 else data_rows[-1]
+        dup = copy.deepcopy(src)
+        _clear_row_text(dup)
+        for tc in dup.findall(f"{{{A_NS}}}tc"):
+            for merge_attr in ("rowSpan", "vMerge"):
+                tc.attrib.pop(merge_attr, None)
+        tbl.findall(f"{{{A_NS}}}tr")[-1].addnext(dup)
+    rows = tbl.findall(f"{{{A_NS}}}tr")
+    # Rows share the frame height evenly, header keeps its own share when it was taller.
+    new_frame_h = min(avail_h, max(frame_h_pt, n_new * _TABLE_MIN_ROW_PT))
+    hdr_h = max(127000, int(rows[0].get("h", "0") or 0))
+    row_h_emu = int(round(new_frame_h * EMU_PER_PT / n_new))
+    hdr_h = min(hdr_h, int(row_h_emu * 1.35))
+    body_h = int(round((new_frame_h * EMU_PER_PT - hdr_h) / max(1, n_new - 1)))
+    rows[0].set("h", str(hdr_h))
+    for r in rows[1:]:
+        r.set("h", str(max(127000, body_h)))
+    if ext is not None:
+        ext.set("cy", str(int(round(new_frame_h * EMU_PER_PT))))
+    out.update({
+        "rows_added": n_new - n0,
+        "rows_fit": n_new,
+        "rows_dropped": max(0, want_rows - n_new),
+        "row_h_pt": round(body_h / EMU_PER_PT, 1),
+    })
+    return out
 
 
 def update_table_in_place(
@@ -1448,8 +1888,14 @@ def update_table_in_place(
     *,
     default_min_body_pt: float = 9.0,
     header_bg_hex: Optional[str] = None,
+    max_frame_h_pt: Optional[float] = None,
+    report: Optional[dict[str, Any]] = None,
 ) -> bool:
-    """Update `<a:tbl>` cells in place while trimming surplus columns, unbinding merged data cells, and preserving total width."""
+    """Update `<a:tbl>` cells in place while trimming surplus columns, unbinding merged data cells, and preserving total width.
+
+    More outline rows than the template table has: rows are added by copying the table's own data rows, as many as
+    stay readable within `max_frame_h_pt`; `report` receives {"rows_added", "rows_dropped", "rows_fit", "body_pt"}.
+    """
     tbl = tbl_frame.find(f".//{{{A_NS}}}tbl")
     if tbl is None:
         return False
@@ -1503,6 +1949,21 @@ def update_table_in_place(
 
     map_max_cols = (max((ci for (_ri, ci) in cell_map), default=-1) + 1) if cell_map else 0
     max_input_cols = max(list_max_cols, map_max_cols)
+
+    # More rows than the template table: add rows (copies of its own data rows) while they stay readable; rows that
+    # still do not fit are reported, never silently dropped.
+    want_rows = (max((ri for (ri, _ci) in cell_map), default=-1) + 1) if cell_map else 0
+    if trim_rows is not None and trim_rows >= 1:
+        want_rows = min(want_rows, trim_rows) if want_rows else trim_rows
+    if want_rows > len(rows):
+        grow = grow_table_rows(tbl_frame, want_rows, max_frame_h_pt=max_frame_h_pt)
+        rows = tbl.findall(f"{{{A_NS}}}tr")
+        if report is not None:
+            report.update(grow)
+        if grow.get("rows_dropped"):
+            cell_map = {k: v for k, v in cell_map.items() if k[0] < len(rows)}
+        if trim_rows is not None and trim_rows > len(rows):
+            trim_rows = len(rows)
     if tc_flag is True:
         if max_input_cols >= 2:
             trim_cols = max_input_cols
@@ -1742,12 +2203,21 @@ def update_table_in_place(
     # Compact vertical cell padding and row height floor on dense >=6-row tables so they never expand into below-table captions
     act_row_cnt = trim_rows if (trim_rows is not None and 1 <= trim_rows <= len(rows)) else len(rows)
     if act_row_cnt >= 6:
-        default_min_body_pt = min(default_min_body_pt, 8.0)
+        # Type size follows the row height the frame gives each row (single line + margins), not a blanket 8.5pt:
+        # a tall frame keeps 11-12pt, only a genuinely cramped one goes down, and never below 9.5pt.
+        ext_d = tbl_frame.find(f"{{{P_NS}}}xfrm/{{{A_NS}}}ext")
+        frame_h_d = (int(ext_d.get("cy", "0") or 0) / EMU_PER_PT) if ext_d is not None else 0.0
+        row_h_d = (frame_h_d / act_row_cnt) if frame_h_d > 0 else 19.3
+        fit_pt = max(9.5, min(12.0, (row_h_d - 5.0) / 1.32))
+        default_min_body_pt = min(default_min_body_pt, 9.5)
         if default_sz_override is None:
-            default_sz_override = 8.5
+            default_sz_override = round(fit_pt * 2) / 2.0
+        if report is not None:
+            report["body_pt"] = default_sz_override
+        row_cap_emu = max(245000, int(round(row_h_d * EMU_PER_PT)))
         for r_c in rows[:act_row_cnt]:
-            if (r_c.get("h") or "").isdigit() and int(r_c.get("h", "0")) > 260000:
-                r_c.set("h", "245000")
+            if (r_c.get("h") or "").isdigit() and int(r_c.get("h", "0")) > row_cap_emu:
+                r_c.set("h", str(row_cap_emu))
             for tc_c in r_c.findall(f"{{{A_NS}}}tc"):
                 tc_pr_c = tc_c.find(f"{{{A_NS}}}tcPr")
                 if tc_pr_c is None:
@@ -1870,6 +2340,18 @@ def _update_chart_cache(ref_container: Optional[ET._Element], values: list[Any],
             target = ref_container.find(f"{{{C_NS}}}strRef" if is_numeric else f"{{{C_NS}}}numRef")
         if target is None:
             return
+        if target.tag.endswith("numRef") and not is_numeric:
+            # Category labels go into a numeric cache only when every label is a number (2025, 2026); "2025E" or
+            # "Q1" in a numCache makes PowerPoint refuse the whole file.
+            def _num(v: Any) -> bool:
+                try:
+                    float(str(v).strip())
+                except ValueError:
+                    return False
+                return bool(str(v).strip())
+
+            if not all(_num(v) for v in values):
+                target = num_ref_to_str_ref(target)
     cache_tag = f"{{{C_NS}}}numCache" if target.tag.endswith("numRef") else f"{{{C_NS}}}strCache"
     cache = target.find(cache_tag)
     if cache is None:
@@ -1884,6 +2366,174 @@ def _update_chart_cache(ref_container: Optional[ET._Element], values: list[Any],
         v_el.text = str(val)
 
 
+def _num_or_none(v: Any) -> Optional[float]:
+    try:
+        return None if v is None or isinstance(v, bool) else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+_LENGTH_CHART_TAGS = ("barChart", "bar3DChart", "areaChart", "area3DChart")
+
+
+def fix_value_axis_scaling(root: ET._Element, values: Sequence[float]) -> list[str]:
+    """Make a template chart's value axis fit the new data. A fixed ``c:max`` below the new peak (clipped bars) or
+    more than twice it (a 250 axis for 0..100 data: bars squashed to the floor), and a fixed ``c:min`` above the new
+    low, are template leftovers and are dropped. Column / bar / area charts with no negative value then get an
+    explicit zero minimum, since PowerPoint's automatic axis lifts it when values sit close together (91.5..97.8
+    starts at 88). Line and scatter axes keep their automatic minimum. Returns what changed (for tests / reports)."""
+    if not values:
+        return []
+    lo, hi = min(values), max(values)
+    length_chart = any(root.find(f".//{{{C_NS}}}{t}") is not None for t in _LENGTH_CHART_TAGS) and (
+        root.find(f".//{{{C_NS}}}scatterChart") is None and root.find(f".//{{{C_NS}}}bubbleChart") is None
+    )
+    changed: list[str] = []
+    for ax in root.iter(f"{{{C_NS}}}valAx"):
+        sc = ax.find(f"{{{C_NS}}}scaling")
+        if sc is None:
+            continue
+        mx, mn = sc.find(f"{{{C_NS}}}max"), sc.find(f"{{{C_NS}}}min")
+        mx_v = _num_or_none(mx.get("val")) if mx is not None else None
+        mn_v = _num_or_none(mn.get("val")) if mn is not None else None
+        if mx is not None and mx_v is not None and (mx_v < hi or (hi > 0 and mx_v > 2.0 * hi)):
+            sc.remove(mx)
+            changed.append(f"max {mx_v:g}")
+        if mn is not None and mn_v is not None and (mn_v > lo or (length_chart and lo >= 0 and mn_v > 0)):
+            sc.remove(mn)
+            changed.append(f"min {mn_v:g}")
+            mn = None
+        if length_chart and lo >= 0 and sc.find(f"{{{C_NS}}}min") is None:
+            new_min = ET.Element(f"{{{C_NS}}}min", val="0")
+            ext = sc.find(f"{{{C_NS}}}extLst")
+            if ext is not None:
+                ext.addprevious(new_min)
+            else:
+                sc.append(new_min)
+            changed.append("min 0")
+    return changed
+
+
+_BADGE_NUM_RE = re.compile(r"^(?:PART\s*)?[0-9０-９]{1,3}[.、．]?$|^[一二三四五六七八九十]{1,2}$|^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]$", re.IGNORECASE)
+
+
+def nowrap_number_badges(sl_root: ET._Element) -> int:
+    """A chapter / step number in its own small box ('02', 'PART 03', '四') never breaks across lines: a display font
+    a little wider than the template's draws '0' over '2' in a 60 pt badge. Such boxes get ``wrap="none"`` (the text
+    stays centred on the box). Returns how many boxes changed."""
+    n = 0
+    for sp in sl_root.iter(f"{{{P_NS}}}sp"):
+        body = sp.find(f"{{{P_NS}}}txBody")
+        if body is None:
+            continue
+        paras = [p for p in body.findall(f"{{{A_NS}}}p") if "".join(t.text or "" for t in p.iter(f"{{{A_NS}}}t")).strip()]
+        if len(paras) != 1:
+            continue
+        txt = "".join(t.text or "" for t in paras[0].iter(f"{{{A_NS}}}t")).strip()
+        if not txt or not _BADGE_NUM_RE.match(txt):
+            continue
+        bp = body.find(f"{{{A_NS}}}bodyPr")
+        if bp is None or bp.get("wrap") == "none" or bp.get("vert") not in (None, "horz"):
+            continue
+        bp.set("wrap", "none")
+        n += 1
+    return n
+
+
+def chart_own_title(root: ET._Element) -> Optional[ET._Element]:
+    """The chart's own visible title (`c:chart/c:title`), or None when it has none or hides it (autoTitleDeleted)."""
+    chart_el = root.find(f"{{{C_NS}}}chart")
+    if chart_el is None:
+        return None
+    own = chart_el.find(f"{{{C_NS}}}title")
+    if own is None:
+        return None
+    auto_del = chart_el.find(f"{{{C_NS}}}autoTitleDeleted")
+    if auto_del is not None and (auto_del.get("val") or "1") in ("1", "true"):
+        return None
+    return own
+
+
+def _chart_title_text(title_el: ET._Element) -> str:
+    return "".join(t.text or "" for t in title_el.findall(f".//{{{A_NS}}}t")).strip()
+
+
+def _rich_title_xml(text: str, *, sz: int, rot: Optional[int] = None, fill_src: Optional[ET._Element] = None) -> ET._Element:
+    tx = ET.Element(f"{{{C_NS}}}tx")
+    rich = ET.SubElement(tx, f"{{{C_NS}}}rich")
+    body = ET.SubElement(rich, f"{{{A_NS}}}bodyPr")
+    if rot is not None:
+        body.set("rot", str(rot))
+        body.set("vert", "horz")
+    ET.SubElement(rich, f"{{{A_NS}}}lstStyle")
+    p = ET.SubElement(rich, f"{{{A_NS}}}p")
+    ppr = ET.SubElement(p, f"{{{A_NS}}}pPr")
+    def_rpr = ET.SubElement(ppr, f"{{{A_NS}}}defRPr", sz=str(sz), b="0")
+    r = ET.SubElement(p, f"{{{A_NS}}}r")
+    rpr = ET.SubElement(r, f"{{{A_NS}}}rPr", lang="zh-CN", sz=str(sz), b="0")
+    if fill_src is not None:
+        def_rpr.append(copy.deepcopy(fill_src))
+        rpr.append(copy.deepcopy(fill_src))
+    ET.SubElement(r, f"{{{A_NS}}}t").text = text
+    return tx
+
+
+def _set_chart_title_text(title_el: ET._Element, text: str, font_profile: dict[str, str]) -> None:
+    """Write `text` into a chart title: its first rich paragraph keeps the template style, other paragraphs of the
+    same title go; a title linked to a cell (strRef) or auto-generated from the series name becomes rich text."""
+    rich = title_el.find(f"{{{C_NS}}}tx/{{{C_NS}}}rich")
+    paras = rich.findall(f"{{{A_NS}}}p") if rich is not None else []
+    if paras:
+        _set_paragraph_text_preserve_style(paras[0], text, font_profile=font_profile, min_pt_floor=10.5)
+        for extra in paras[1:]:
+            rich.remove(extra)
+        return
+    old_tx = title_el.find(f"{{{C_NS}}}tx")
+    if old_tx is not None:
+        title_el.remove(old_tx)
+    title_el.insert(0, _rich_title_xml(text, sz=1400))
+
+
+_VAL_AX_TITLE_BEFORE = (
+    "numFmt", "majorTickMark", "minorTickMark", "tickLblPos", "spPr", "txPr", "crossAx", "crosses", "crossesAt",
+    "crossBetween", "majorUnit", "minorUnit", "dispUnits", "extLst",
+)
+
+
+def _set_value_axis_unit(root: ET._Element, unit: str) -> bool:
+    """Put `unit` on the first visible value axis as its title (rotated on a vertical axis); False when there is no
+    visible value axis (pie / doughnut, or the template hid the axis) or no room left of a manual plot layout."""
+    for val_ax in root.findall(f".//{{{C_NS}}}plotArea/{{{C_NS}}}valAx"):
+        del_el = val_ax.find(f"{{{C_NS}}}delete")
+        if del_el is not None and (del_el.get("val") or "1") in ("1", "true"):
+            continue
+        ax_pos = (val_ax.find(f"{{{C_NS}}}axPos").get("val") if val_ax.find(f"{{{C_NS}}}axPos") is not None else "l") or "l"
+        vertical = ax_pos in ("l", "r")
+        inner_x = root.find(f".//{{{C_NS}}}plotArea/{{{C_NS}}}layout/{{{C_NS}}}manualLayout/{{{C_NS}}}x")
+        if vertical and inner_x is not None:
+            try:
+                if float(inner_x.get("val") or "1") < 0.06:
+                    return False  # the plot hugs the left edge: an axis title would sit on the tick labels
+            except ValueError:
+                pass
+        old = val_ax.find(f"{{{C_NS}}}title")
+        if old is not None:
+            if unit.lower() not in _chart_title_text(old).lower():
+                _set_chart_title_text(old, unit, {})
+            return True
+        fill_src = val_ax.find(f"{{{C_NS}}}txPr//{{{A_NS}}}defRPr/{{{A_NS}}}solidFill")
+        title = ET.Element(f"{{{C_NS}}}title")
+        title.append(_rich_title_xml(unit, sz=1000, rot=-5400000 if vertical else 0, fill_src=fill_src))
+        ET.SubElement(title, f"{{{C_NS}}}overlay", val="0")
+        anchor = next((ch for ch in val_ax if ch.tag.split("}")[-1] in _VAL_AX_TITLE_BEFORE), None)
+        if anchor is not None:
+            anchor.addprevious(title)
+        else:
+            val_ax.append(title)
+        return True
+    return False
+
+
 def update_chart_in_place(
     zmap: dict[str, bytes],
     chart_part: str,
@@ -1896,8 +2546,20 @@ def update_chart_in_place(
     ct_defaults: Optional[dict[str, str]] = None,
     chart_box_pt: Optional[tuple[float, float, float, float]] = None,
     suppress_internal_title: bool = False,
+    notes: Optional[list[str]] = None,
+    slide_w_pt: float = 960.0,
+    deck_state: Optional[list[Any]] = None,
+    page: Optional[int] = None,
+    backdrop: Optional[tuple[Optional[str], dict[str, str]]] = None,
 ) -> bool:
-    """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place."""
+    """Update `<c:chart>` XML caches + embedded `.xlsx` workbook together in place.
+
+    `notes` collects what could not be placed (a title for a chart without a title of its own, a unit with no value
+    axis to carry it) so the caller can report it instead of dropping the words. `deck_state` / `page`: this run's
+    chart kinds for the column / bar alternation (chart_fit.record_chart_kind); `backdrop`: (hex behind the frame,
+    theme colours) so lines and series colours are made to stand out from the page (chart_fit.frame_backdrop).
+    """
+    bd_hex, bd_scheme = backdrop if backdrop else (None, {})
     if chart_part not in zmap:
         return False
 
@@ -1925,6 +2587,17 @@ def update_chart_in_place(
         eff_mode = "flagship_3d" if is_dark_stage else "scientific"
         eff_pal_name = str(palette_name or ("neon_blue" if is_dark_stage else "nsfc_navy"))
         pal = get_palette(eff_pal_name, mode=eff_mode)
+        try:
+            from ..palettes import wcag_contrast as _wcag
+
+            bd_clean = str(bd_hex or "").lstrip("#").upper()
+            if len(bd_clean) == 6 and _wcag(str(pal.text_main), bd_clean) < 3.0:
+                # the deck's style palette is for the other stage: its text would vanish on what sits behind this
+                # frame (r7_clinic S06: dark-stage legend #F1F5F9 on a light panel)
+                alt_dark = _wcag("FFFFFF", bd_clean) > _wcag("111827", bd_clean)
+                pal = get_palette("neon_blue" if alt_dark else "nsfc_navy", mode="flagship_3d" if alt_dark else "scientific")
+        except Exception:  # noqa: BLE001 - keep the style palette
+            pass
         fp_coerced = _coerce_font_profile(font_profile)
         chart_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC")
         raw_pc = chart_spec.get("peak_callout", "")
@@ -1938,7 +2611,11 @@ def update_chart_in_place(
             "center_kpi": _strip_middle_dots(str(chart_spec.get("center_kpi") or "")),
             "center_label": _strip_middle_dots(str(chart_spec.get("center_label") or "")),
             "x_axis_title": _strip_middle_dots(str(chart_spec.get("x_axis_title") or "")),
-            "y_axis_title": _strip_middle_dots(str(chart_spec.get("y_axis_title") or "")),
+            # With the internal title suppressed (a heading slot sits above the chart) the unit moves to the value
+            # axis instead of vanishing: "480" without "万本" misstates the data.
+            "y_axis_title": _strip_middle_dots(str(chart_spec.get("y_axis_title") or "")) or (
+                _strip_middle_dots(str(chart_spec.get("unit") or "")) if (suppress_internal_title and not is_tiny) else ""
+            ),
             "categories": [_strip_middle_dots(str(c)) for c in (chart_spec.get("categories") or [])],
             "series": spec_series,
             "peak_callout": clean_pc,
@@ -1973,7 +2650,14 @@ def update_chart_in_place(
                 cand = f"ppt/embeddings/{base_stem}_data_{idx_x}.xlsx"
             target_xlsx = cand
 
-        zmap[chart_part] = chart_bytes
+        zmap[chart_part] = _chart_fit.finish_built_chart(
+            chart_bytes, chart_box_pt, slide_w_pt, c_payload["categories"], notes,
+            backdrop_hex=bd_hex, theme_colors=bd_scheme, keep_colors=bool(c_payload["colors"]),
+        )
+        try:  # an explicit column / bar page takes part in the auto pages' alternation
+            _chart_fit.record_chart_kind(deck_state, _chart_fit._kept_kind(ET.fromstring(zmap[chart_part])), page)
+        except Exception:  # noqa: BLE001  (advisory)
+            pass
         zmap[target_xlsx] = xlsx_bytes
         c_rels_p = _rels_path(chart_part)
         rel_tgt = posixpath.relpath(target_xlsx, posixpath.dirname(chart_part))
@@ -2017,26 +2701,26 @@ def update_chart_in_place(
             if parent is not None:
                 parent.remove(ext_el)
 
-    # Title + Unit
+    # Title + Unit (native chart). Only the chart's own title (c:chart/c:title) takes `title`; axis titles are other
+    # <c:title> nodes and stay. Without a visible title of its own the unit goes to the value-axis title and the
+    # title is reported back (it belongs in the text slot above the chart), never silently dropped.
     unit_s = _strip_middle_dots(str(chart_spec.get("unit") or "").strip())
-    if chart_spec.get("title") or unit_s:
-        t_nodes = root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}p")
-        if t_nodes:
-            raw_title = _strip_middle_dots(str(chart_spec.get("title") or "").strip())
-            if not raw_title:
-                raw_title = "".join(t.text or "" for t in t_nodes[0].findall(f".//{{{A_NS}}}t")).strip() or "核心数据趋势"
-            if unit_s and f"({unit_s.lower()})" not in raw_title.lower() and unit_s.lower() not in raw_title.lower():
-                raw_title = f"{raw_title} ({unit_s})"
-            _set_paragraph_text_preserve_style(
-                t_nodes[0],
-                raw_title,
-                font_profile=font_profile,
-                min_pt_floor=10.5,
-            )
-            parent_tb = t_nodes[0].getparent()
-            if parent_tb is not None:
-                for extra in t_nodes[1:]:
-                    parent_tb.remove(extra)
+    title_s = _strip_middle_dots(str(chart_spec.get("title") or "").strip())
+    if title_s or unit_s:
+        own_title = chart_own_title(root)
+        if own_title is not None:
+            raw_title = title_s or _chart_title_text(own_title) or ""
+            if unit_s and raw_title and unit_s.lower() not in raw_title.lower():
+                raw_title = f"{raw_title}（{unit_s}）"
+            elif unit_s and not raw_title:
+                raw_title = f"单位：{unit_s}"
+            _set_chart_title_text(own_title, raw_title, font_profile)
+        else:
+            if unit_s and not _set_value_axis_unit(root, unit_s):
+                if notes is not None:
+                    notes.append(f"unit「{unit_s}」没有放处（图表没有自带标题，也没有可见的数值轴）：写进图表上方的标题/说明槽")
+            if title_s and notes is not None:
+                notes.append(f"title「{title_s[:20]}」没有写进图表（图表没有自带标题）：写进图表上方的标题槽")
 
     cats = chart_spec.get("categories")
     raw_series = chart_spec.get("series")
@@ -2049,17 +2733,28 @@ def update_chart_in_place(
             if isinstance(item, dict):
                 norm_series.append({"name": str(item.get("name", "")), "values": list(item.get("values", []))})
 
+    frame_wh = (chart_box_pt[2], chart_box_pt[3]) if chart_box_pt else None
+    if norm_series and str(chart_spec.get("chart_type") or "auto") == "auto":
+        # without spec categories the template's own labels decide the data shape (inside auto_chart_type)
+        _chart_fit.auto_chart_type(root, cats or [], norm_series, frame_wh, notes, deck_state=deck_state, page=page)
+    else:
+        try:  # a template chart kept with its own data is a data page too
+            _chart_fit.record_chart_kind(deck_state, _chart_fit._kept_kind(root), page)
+        except Exception:  # noqa: BLE001  (advisory)
+            pass
     ser_nodes = root.findall(f".//{{{C_NS}}}ser")
     if norm_series and ser_nodes:
-        keep_n = min(len(ser_nodes), len(norm_series))
-        for si, s_node in enumerate(ser_nodes):
-            if si >= keep_n:
-                parent = s_node.getparent()
-                if parent is not None:
-                    parent.remove(s_node)
-                continue
+        # Visible series take the data first; helpers (invisible glow / "辅助" series) mirror theirs, progress-bar
+        # tracks stay (rescaled to the new data), other helpers go.
+        ser_pairs, ser_mirrors, map_notes = _chart_fit.assign_series_to_template(
+            root, len(norm_series), [s.get("values") or [] for s in norm_series], list(cats) if cats else None
+        )
+        if notes is not None:
+            notes.extend(map_notes)
+        mirror_ids = {id(m) for m, _k in ser_mirrors}
+        for s_node, si in ser_pairs + ser_mirrors:
             s_spec = norm_series[si]
-            if s_spec.get("name"):
+            if s_spec.get("name") and id(s_node) not in mirror_ids:
                 tx_node = s_node.find(f"{{{C_NS}}}tx")
                 if tx_node is not None:
                     if tx_node.find(f"{{{C_NS}}}strRef") is not None:
@@ -2075,6 +2770,15 @@ def update_chart_in_place(
             if vals is not None:
                 _update_chart_cache(s_node.find(f"{{{C_NS}}}val"), vals, is_numeric=True)
                 _update_chart_cache(s_node.find(f"{{{C_NS}}}yVal"), vals, is_numeric=True)
+        ser_nodes = root.findall(f".//{{{C_NS}}}ser")
+
+    new_vals = [
+        f for s_spec in norm_series for f in (_num_or_none(v) for v in (s_spec.get("values") or [])) if f is not None
+    ]
+    if new_vals:
+        fix_value_axis_scaling(root, new_vals)
+        # majorUnit / dispUnits / logBase / plot room / fonts fixed for the template's numbers -> fit the new ones
+        _chart_fit.fit_native_chart(root, [str(c) for c in (cats or [])], frame_wh, slide_w_pt, notes)
 
     num_fmt = chart_spec.get("num_fmt")
     if num_fmt:
@@ -2249,6 +2953,11 @@ def update_chart_in_place(
                         f_el.attrib.pop("panose", None)
                         f_el.attrib.pop("charset", None)
 
+    # Lines at least 2.25 pt, series colours that stand out from the page behind the chart (dark-blue hairlines on a
+    # dark slide become a theme accent that passes); guarded inside, spec "colors" are only reported.
+    _chart_fit.ensure_series_visible(
+        root, bd_hex, bd_scheme, slide_w_pt=slide_w_pt, keep_colors=bool(chart_spec.get("colors")), notes=notes
+    )
     zmap[chart_part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
 
     # Synchronize linked .xlsx sheet (or rebuild a clean .xlsx if donor workbook was missing/corrupt)
@@ -2481,6 +3190,11 @@ def replace_picture_in_place(
         st = ET.SubElement(blip_fill, f"{{{A_NS}}}stretch")
         ET.SubElement(st, f"{{{A_NS}}}fillRect")
 
+    try:
+        _open_frame_hole(pic_el)
+    except Exception:  # noqa: BLE001 - keep the template geometry
+        pass
+
     # Allocate isolated media part so shared background images on other slides are never clobbered
     while True:
         idx = counter_ref[0]
@@ -2516,6 +3230,45 @@ def replace_picture_in_place(
             for rel_el in list(sl_rels):
                 if rel_el.get("Id") == old_rid:
                     sl_rels.remove(rel_el)
+    return True
+
+
+def _open_frame_hole(pic_el: ET._Element) -> bool:
+    """A template picture cut as a full-frame rectangle with a hole in it (17-净水's cover: a white veil over the hand-
+    and-globe photo, a circle cut out of it) keeps punching that hole through whatever image replaces it (r8_street: a
+    white disc over the middle of the AI's KPI card). The replacement gets the plain rectangle."""
+    sp_pr = pic_el.find(f"{{{P_NS}}}spPr")
+    cg = sp_pr.find(f"{{{A_NS}}}custGeom") if sp_pr is not None else None
+    if cg is None:
+        return False
+    paths = cg.findall(f"{{{A_NS}}}pathLst/{{{A_NS}}}path")
+    if len(paths) != 1:
+        return False
+    path = paths[0]
+    w, h = int(path.get("w") or 0), int(path.get("h") or 0)
+    if w <= 0 or h <= 0:
+        return False
+    subpaths: list[list[tuple[int, int]]] = []
+    for seg in path:
+        tag = ET.QName(seg).localname
+        pts = [(int(pt.get("x") or 0), int(pt.get("y") or 0)) for pt in seg.findall(f"{{{A_NS}}}pt")]
+        if tag == "moveTo":
+            subpaths.append(list(pts))
+        elif subpaths and tag != "close":
+            subpaths[-1].extend(pts)
+    if len(subpaths) < 2:
+        return False
+    tol_x, tol_y = 0.01 * w, 0.01 * h
+    outer = subpaths[0]
+    on_corner = all(
+        (abs(x) <= tol_x or abs(x - w) <= tol_x) and (abs(y) <= tol_y or abs(y - h) <= tol_y) for x, y in outer
+    )
+    corners = {(abs(x) > tol_x, abs(y) > tol_y) for x, y in outer}
+    if not on_corner or len(corners) < 4:
+        return False
+    geom = ET.Element(f"{{{A_NS}}}prstGeom", prst="rect")
+    ET.SubElement(geom, f"{{{A_NS}}}avLst")
+    sp_pr.replace(cg, geom)
     return True
 
 
@@ -2659,8 +3412,10 @@ def _scrub_master_watermarks(
         for sp in list(sp_tree.findall(f".//{{{P_NS}}}sp")):
             if sp.find(f".//{{{P_NS}}}ph") is not None:
                 continue
-            txt = "".join(t.text or "" for t in sp.findall(f".//{{{A_NS}}}t")).strip()
-            if txt and MASTER_WATERMARK_RE.search(txt):
+            txt = "\n".join(
+                "".join(t.text or "" for t in p_el.findall(f".//{{{A_NS}}}t")) for p_el in sp.findall(f".//{{{A_NS}}}p")
+            ).strip()
+            if txt and _has_vendor_mark(txt):
                 parent = sp.getparent()
                 if parent is not None:
                     parent.remove(sp)
@@ -2767,22 +3522,25 @@ def normalize_package_fonts(
                         continue
                     orig_ea = ea_el.get("typeface", "").strip() if ea_el is not None else ""
                     orig_lat = lat_el.get("typeface", "").strip() if lat_el is not None else ""
-                    orig_any = orig_ea or orig_lat
-                    if not orig_any or orig_any in THEME_OR_SYMBOL_FONTS:
+                    # A theme token (+mn-ea) on one script must not hide a named, unverified font on the other.
+                    ea_theme = orig_ea in THEME_OR_SYMBOL_FONTS
+                    lat_theme = orig_lat in THEME_OR_SYMBOL_FONTS
+                    orig_any = (orig_ea if not ea_theme else "") or (orig_lat if not lat_theme else "")
+                    if not orig_any:
                         continue
                     # Map alias names if any; replace unverified names with hierarchy-matched font
-                    mapped_ea = _map_font_alias(orig_ea) if orig_ea else ""
-                    mapped_lat = _map_font_alias(orig_lat) if orig_lat else ""
-                    ea_ok = (not orig_ea) or (mapped_ea in allowed)
-                    lat_ok = (not orig_lat) or (mapped_lat in allowed)
+                    mapped_ea = orig_ea if ea_theme else (_map_font_alias(orig_ea) if orig_ea else "")
+                    mapped_lat = orig_lat if lat_theme else (_map_font_alias(orig_lat) if orig_lat else "")
+                    ea_ok = (not orig_ea) or ea_theme or (mapped_ea in allowed)
+                    lat_ok = (not orig_lat) or lat_theme or (mapped_lat in allowed)
                     if ea_ok and lat_ok and mapped_ea == orig_ea and mapped_lat == orig_lat:
                         continue
                     sz_str = rpr.get("sz")
                     pt = int(sz_str) / 100.0 if sz_str and sz_str.isdigit() else 12.0
                     is_bold = rpr.get("b") in ("1", "true")
                     picked_ea, picked_lat = _pick_font_for_run(pt, is_bold, orig_any, fp)
-                    final_ea = mapped_ea if (orig_ea and mapped_ea in allowed) else picked_ea
-                    final_lat = mapped_lat if (orig_lat and mapped_lat in allowed) else picked_lat
+                    final_ea = orig_ea if ea_theme else (mapped_ea if (orig_ea and mapped_ea in allowed) else picked_ea)
+                    final_lat = orig_lat if lat_theme else (mapped_lat if (orig_lat and mapped_lat in allowed) else picked_lat)
                     _set_typeface(rpr, final_ea, final_lat)
                     touched = True
             # Sweep any remaining <a:ea> / <a:latin> outside rPr/defRPr/endParaRPr (e.g. fontRef, chart style parts)
@@ -3338,7 +4096,14 @@ class _SlideCascadeResolver:
         el_box: tuple[float, float, float, float],
         target_box: tuple[float, float, float, float],
         rmap: dict[str, str],
+        _seen: Optional[set[int]] = None,
     ) -> Optional[tuple[str, float]]:
+        # Placeholder inheritance walks slide -> layout -> master once: a layout placeholder matches itself in
+        # layout_phs, and without this guard the walk recursed until RecursionError (S091 content titles).
+        seen = _seen if _seen is not None else set()
+        if id(el) in seen or len(seen) >= 8:
+            return None
+        seen.add(id(el))
         ln = el.tag.split("}")[-1]
         if ln == "pic":
             return self.sample_blip_crop_fill(el, el_box, target_box, rmap)
@@ -3395,8 +4160,8 @@ class _SlideCascadeResolver:
 
             l_ph, m_ph, _ = self.match_placeholders(el)
             for donor_ph, donor_rmap in ((l_ph, self.layout_rmap), (m_ph, self.master_rmap)):
-                if donor_ph is not None:
-                    d_res = self.resolve_shape_or_group_fill(donor_ph, el_box, target_box, donor_rmap)
+                if donor_ph is not None and donor_ph is not el and id(donor_ph) not in seen:
+                    d_res = self.resolve_shape_or_group_fill(donor_ph, el_box, target_box, donor_rmap, seen)
                     if d_res is not None:
                         return d_res
         return None
@@ -3779,6 +4544,149 @@ class _SlideCascadeResolver:
         return (tx1_hex, 1.0, eff_pt)
 
 
+_LEFTOVER_PRST_RE = re.compile(r"arrow|chevron|line|connector", re.IGNORECASE)
+
+
+def _clear_plot_for_side_labels(
+    zmap: dict[str, bytes], c_part: str, box: tuple[float, float, float, float], kept: list[Any]
+) -> bool:
+    """A template chart drew fewer bars than the new data (45-智星鸿运 P24: one cylinder, its value callout
+    「12,600万元」 parked beside it inside the frame). Spread over four categories the bars run under that callout
+    (r8_coffee S05: 「复购46%」 printed across the Q4 bar). End the plot area 4 pt before the leftmost such label when
+    the plot keeps >= 55 % of the frame."""
+    cx, cy, cw, ch = box
+    if cw <= 40.0 or ch <= 40.0:
+        return False
+    limit = None
+    for _sid, el, bx in kept:
+        if el.getparent() is None or not bx:
+            continue
+        if not "".join(t.text or "" for t in el.iter(f"{{{A_NS}}}t")).strip():
+            continue
+        lx, ly, lw, lh = bx
+        mid_y = ly + 0.5 * lh
+        if not (cx + 0.45 * cw <= lx < cx + cw - 8.0) or lw > 0.6 * cw:
+            continue
+        if not (cy + 0.12 * ch <= mid_y <= cy + 0.85 * ch):
+            continue
+        limit = lx if limit is None else min(limit, lx)
+    if limit is None:
+        return False
+    frac = (limit - 4.0 - cx) / cw
+    if frac < 0.55:
+        return False
+    root = ET.fromstring(zmap[c_part])
+    pa = root.find(f".//{{{C_NS}}}plotArea")
+    if pa is None:
+        return False
+    lay = pa.find(f"{{{C_NS}}}layout")
+    if lay is None:
+        lay = ET.Element(f"{{{C_NS}}}layout")
+        pa.insert(0, lay)
+    ml = lay.find(f"{{{C_NS}}}manualLayout")
+
+    def _v(tag: str, dflt: float) -> float:
+        el = ml.find(f"{{{C_NS}}}{tag}") if ml is not None else None
+        try:
+            return float(el.get("val")) if el is not None else dflt
+        except (TypeError, ValueError):
+            return dflt
+
+    if ml is not None and (ml.find(f"{{{C_NS}}}xMode") is None or ml.find(f"{{{C_NS}}}xMode").get("val") == "edge"):
+        x, w = _v("x", 0.05), _v("w", 0.9)
+        if x + w <= frac:
+            return False
+        new_w = max(0.2, frac - x)
+        w_el = ml.find(f"{{{C_NS}}}w")
+        if w_el is None:
+            w_el = ET.SubElement(ml, f"{{{C_NS}}}w")
+        w_el.set("val", f"{new_w:.4f}")
+    else:
+        for ch_el in list(lay):
+            lay.remove(ch_el)
+        ml = ET.SubElement(lay, f"{{{C_NS}}}manualLayout")
+        for tag, val in (("layoutTarget", "outer"), ("xMode", "edge"), ("yMode", "edge"),
+                         ("x", "0.02"), ("y", "0.04"), ("w", f"{max(0.2, frac - 0.02):.4f}"), ("h", "0.92")):
+            ET.SubElement(ml, f"{{{C_NS}}}{tag}", val=val)
+    zmap[c_part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+    return True
+
+
+def _drop_retyped_chart_leftovers(
+    sl_root: ET._Element, frame: ET._Element, box: tuple[float, float, float, float]
+) -> int:
+    """A template chart turned into bars (``chart_type: auto``) loses the drawing that only fitted the old chart:
+    the pie's leader lines grouped with it, an arrow laid over it (r7_aicc S10 dashed line, S11 rising arrow).
+
+    Removes textless line / arrow pieces that sit in the chart's own group, or that are drawn above the chart and
+    cover it (>= 40 % of their own area inside the frame, no larger than it). Returns how many went.
+    """
+    def textless(el: ET._Element) -> bool:
+        return not any((t.text or "").strip() for t in el.iter(f"{{{A_NS}}}t"))
+
+    def line_or_arrow(el: ET._Element) -> bool:
+        leaves = [e for e in el.iter() if isinstance(e.tag, str) and e.tag.split("}")[-1] in ("sp", "cxnSp", "pic")]
+        drawn = 0
+        for lf in leaves:
+            ln = lf.tag.split("}")[-1]
+            if ln == "pic":
+                continue
+            if ln == "sp":
+                g = lf.find(f"{{{P_NS}}}spPr/{{{A_NS}}}prstGeom")
+                if g is None or not _LEFTOVER_PRST_RE.search(g.get("prst") or ""):
+                    return False
+            drawn += 1
+        return drawn > 0
+
+    kinds = ("sp", "cxnSp", "grpSp", "pic")
+    removed = 0
+    parent = frame.getparent()
+    if parent is not None and parent.tag == f"{{{P_NS}}}grpSp":
+        sibs = [c for c in parent if isinstance(c.tag, str) and c.tag.split("}")[-1] in kinds]
+        if sibs and all(textless(c) and line_or_arrow(c) for c in sibs):
+            for c in sibs:
+                parent.remove(c)
+                removed += 1
+    tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+    if tree is None:
+        return removed
+    top = frame
+    while top.getparent() is not None and top.getparent() is not tree:
+        top = top.getparent()
+    if top.getparent() is not tree:
+        return removed
+    layers = _collect_visual_layers_world(tree)  # kept alive: lxml proxies are re-made, ids alone get reused
+    cx, cy, cw, ch = box
+    after = False
+    for el in list(tree):
+        if el is top:
+            after = True
+            continue
+        if not after or not isinstance(el.tag, str) or el.tag.split("}")[-1] not in kinds:
+            continue
+        if el.find(f".//{{{P_NS}}}ph") is not None or not textless(el) or not line_or_arrow(el):
+            continue
+        bx = next((b for _k, e, b in layers if e is el), None)
+        if bx is None:
+            xf = el.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm")
+            off = xf.find(f"{{{A_NS}}}off") if xf is not None else None
+            ext = xf.find(f"{{{A_NS}}}ext") if xf is not None else None
+            if off is None or ext is None:
+                continue
+            bx = (int(off.get("x", "0")) / EMU_PER_PT, int(off.get("y", "0")) / EMU_PER_PT,
+                  int(ext.get("cx", "0")) / EMU_PER_PT, int(ext.get("cy", "0")) / EMU_PER_PT)
+        area = max(bx[2], 1.0) * max(bx[3], 1.0)
+        ix = min(bx[0] + bx[2], cx + cw) - max(bx[0], cx)
+        iy = min(bx[1] + bx[3], cy + ch) - max(bx[1], cy)
+        if ix <= 0 or iy < -0.5:  # a flat line (height 0) inside the frame still counts
+            continue
+        inside = max(ix, 1.0) * max(iy, 1.0)
+        if inside >= 0.4 * area and area <= cw * ch:
+            tree.remove(el)
+            removed += 1
+    return removed
+
+
 def _collect_visual_layers_world(
     parent_el: Optional[ET._Element],
     *,
@@ -3816,6 +4724,16 @@ def _collect_visual_layers_world(
             )
         else:
             bx = (round(tx, 1), round(ty, 1), 0.0, 0.0)
+        if ln in ("sp", "pic") and xf is not None:
+            # a shape turned a quarter (rot 90 / 270) paints its box swapped about the centre: S088's layout bars
+            # (405x88 rotated 90 deg) stand at the left edge, not across the body text they would cover unrotated
+            try:
+                rot_deg = (int(xf.get("rot", "0") or 0) / 60000.0) % 180.0
+            except ValueError:
+                rot_deg = 0.0
+            if 45.0 < rot_deg < 135.0:
+                cx_r, cy_r = bx[0] + bx[2] / 2.0, bx[1] + bx[3] / 2.0
+                bx = (round(cx_r - bx[3] / 2.0, 1), round(cy_r - bx[2] / 2.0, 1), bx[3], bx[2])
 
         if ln == "grpSp":
             if bx[2] > 0.5 and bx[3] > 0.5:
@@ -3998,6 +4916,24 @@ def _heal_slide_local_text_contrast(
 
     dark_heading_hex = _pick_dark_heading_ink(pal_for_slide)
     healed_runs = 0
+    # Only a true ghost word (a fading echo lying over a title-sized solid text box, not a 'Part 1' / '01' label)
+    # keeps its designed fade; every other faded run that fails contrast is healed as before.
+    ghost_els: set[int] = set()
+    try:
+        live_gh: list[dict[str, Any]] = []
+        for gi, (g_kind, g_el, g_box) in enumerate(slide_layers):
+            g_tb = g_el.find(f"{{{P_NS}}}txBody") if g_kind == "sp" else None
+            if g_tb is None:
+                continue
+            g_inf = _extract_txbody_info(g_tb)
+            live_gh.append({
+                "slot_id": str(gi), "text": g_inf.get("text") or "", "box_pt": list(g_box),
+                "max_pt": g_inf.get("max_pt") or 0.0, "fade_fill": bool(g_inf.get("fade_fill")), "_el": g_el,
+            })
+        mark_fade_ghost_slots(live_gh)
+        ghost_els = {id(g["_el"]) for g in live_gh if g.get("fade_ghost")}
+    except Exception:  # advisory: an unreadable shape only means nothing is treated as a ghost
+        ghost_els = set()
 
     def _resolve_backdrop_below(
         max_layer_idx: int,
@@ -4140,6 +5076,11 @@ def _heal_slide_local_text_contrast(
                     # Preserve metallic/glowing <a:gradFill> display WordArt only if a visible stop meets min_req contrast
                     rpr_chk = ch_p.find(f"{{{A_NS}}}rPr")
                     gf_chk = rpr_chk.find(f"{{{A_NS}}}gradFill") if rpr_chk is not None else None
+                    if id(target_el) in ghost_els and gradient_fades(gf_chk, A_NS):
+                        # A gradient fading to transparent over a title is a designed ghost / echo word, not
+                        # unreadable ink: healing it to a solid fill prints it as a second line over the title.
+                        p_kept_unhealed = True
+                        continue
                     if gf_chk is not None:
                         max_stop_ratio = 0.0
                         for gs_c in gf_chk.findall(f".//{{{A_NS}}}gs"):
@@ -4744,6 +5685,9 @@ _VALID_REWRITE_TOP_KEYS: frozenset[str] = frozenset({
     "meta",
     "_comment",
     "notes",
+    # spec builder (chapter numbering / must-fill markers)
+    "numbering",
+    "must_fill_sync",
 })
 
 _SLIDE_LEVEL_SPEC_ALIASES: dict[str, str] = {
@@ -4777,6 +5721,14 @@ _VALID_REWRITE_SLIDE_KEYS: frozenset[str] = frozenset({
     "overlays",
     "table_styles",
     "unplaced",
+    # spec builder: elastic TOC plan, chapter of the page, must-fill slot list
+    "drop_entries",
+    "chapter",
+    "must_fill",
+    # the page's full one-sentence conclusion when its header title slot is short (see rewriter.headline)
+    "headline",
+    # gate only (critic.gate_round4 template_sample_image_kept): template pictures kept on purpose
+    "keep_pics",
 })
 
 _SLIDE_KEY_PARSE_RE = re.compile(r"^(?:s|slide|p|page)?[_\-\s]*0*([1-9]\d*)$", re.IGNORECASE)
@@ -4816,7 +5768,7 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
     for raw_tk, raw_tv in raw_spec.items():
         tk_str = str(raw_tk).strip()
         canon_tk = _TOP_LEVEL_SPEC_ALIASES.get(tk_str.lower(), tk_str)
-        if canon_tk not in _VALID_REWRITE_TOP_KEYS:
+        if canon_tk not in _VALID_REWRITE_TOP_KEYS and not canon_tk.startswith("_"):
             valid_list = ", ".join(sorted(_VALID_REWRITE_TOP_KEYS))
             raise ValueError(
                 f"Unknown top-level key {raw_tk!r} in rewrite_spec. Valid top-level schema keys: [{valid_list}]"
@@ -4858,7 +5810,8 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
             for raw_fk, raw_fv in raw_sv.items():
                 fk_str = str(raw_fk).strip()
                 canon_fk = _SLIDE_LEVEL_SPEC_ALIASES.get(fk_str.lower(), fk_str)
-                if canon_fk not in _VALID_REWRITE_SLIDE_KEYS:
+                # "_"-prefixed keys are notes (the spec builder writes _scene, _toc, _chapter, _must_fill ...).
+                if canon_fk not in _VALID_REWRITE_SLIDE_KEYS and not canon_fk.startswith("_"):
                     valid_sl_list = ", ".join(sorted(_VALID_REWRITE_SLIDE_KEYS - {"slide"}))
                     raise ValueError(
                         f"Unknown key {raw_fk!r} on slide {s_key} in rewrite_spec. "
@@ -4901,6 +5854,7 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
                 norm_sl["hide_slots"] = [_normalize_slot_key_token(x) for x in (norm_sl["hide_slots"] or [])]
 
             # Normalize "pics"
+            placeholder_hidden_pics: list[int] = []
             if "pics" in norm_sl and norm_sl["pics"] is not None:
                 raw_pics_obj = norm_sl["pics"]
                 if isinstance(raw_pics_obj, list):
@@ -4935,12 +5889,20 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
                             or _PIC_PLACEHOLDER_SRC_RE.fullmatch(src_s)
                             or "<FILL_IMAGE_PATH" in src_s
                         ):
+                            # An unfilled picture slot would ship the template's own sample photo: hide it and say
+                            # exactly how to fill it instead.
+                            placeholder_hidden_pics.append(int(pk_norm))
                             warnings.append({
                                 "slide": int(s_key),
                                 "pic_idx": int(pk_norm),
                                 "type": "ignored_unreplaced_pic_placeholder",
+                                "action": "hidden",
                                 "src": src_s,
-                                "detail": f"Slide {s_key} pic {pk_norm} carries unreplaced placeholder {src_s!r}; ignored gracefully.",
+                                "detail": (
+                                    f"第{s_key}页 pic {pk_norm} 还是占位 {src_s!r}，没有图：已自动隐藏这个图位（模板样图不会留在成品里）。"
+                                    f"要放图就把 slides.{s_key}.pics.{pk_norm}.src 改成真实图片路径；"
+                                    f"不放图就把 {pk_norm} 写进本页 hide_pics、删掉这条 pics"
+                                ),
                             })
                             continue
                     norm_pics_map[pk_norm] = pv_dict
@@ -4952,6 +5914,10 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
                     int(_normalize_nonneg_index_token(x, _ALIAS_PIC_IDX_RE, "hide_pics", s_key))
                     for x in (norm_sl["hide_pics"] or [])
                 ]
+            if placeholder_hidden_pics:
+                # Merged into hide_pics after the template defaults are inherited (an explicit hide_pics here would
+                # block that inheritance).
+                norm_sl["_placeholder_hide_pics"] = placeholder_hidden_pics
             if "hide_charts" in norm_sl and norm_sl["hide_charts"] is not None:
                 norm_sl["hide_charts"] = [
                     int(_normalize_nonneg_index_token(x, _ALIAS_CHART_IDX_RE, "hide_charts", s_key))
@@ -5136,7 +6102,8 @@ def _heal_chapter_sequence_and_dividers(
         stripped_s = re.sub(r"\s+", " ", str(strip_slot_template_prefix(t_raw_s))).strip()
         orig_clean = re.sub(r"\s+", " ", orig_text).strip()
         had_bracket_stub = t_raw_s.lstrip().startswith("[")
-        is_forb = any(pat.lower() in stripped_s.lower() for pat in FORBIDDEN_PATTERNS)
+        # A spec-builder must-fill marker ("<必填：…>") left in place is not the filler's own text either.
+        is_forb = MUST_FILL_MARK in stripped_s or any(pat.lower() in stripped_s.lower() for pat in FORBIDDEN_PATTERNS)
         was_custom = bool(
             stripped_s
             and not is_forb
@@ -5495,6 +6462,307 @@ def _heal_chapter_sequence_and_dividers(
     return healed
 
 
+# ---- engine-owned content numbering (badges and title prefixes) ---------------------------------------------------
+
+def _as_int(v: Any) -> Optional[int]:
+    if isinstance(v, bool):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _nav_slot_indices(c_data: Any) -> dict[tuple[int, str], int]:
+    """(slide, slot_id) -> nav index (1-based, = chapter number) for every occurrence of a nav sync group."""
+    out: dict[tuple[int, str], int] = {}
+    for grp in (c_data.get("sync_groups") if isinstance(c_data, dict) else None) or []:
+        if not isinstance(grp, dict) or grp.get("kind") != "nav":
+            continue
+        k = _as_int(grp.get("nav_index") or grp.get("order_index"))
+        if k is None or k < 1:
+            continue
+        for occ in grp.get("occurrences") or []:
+            s = _as_int(occ.get("slide")) if isinstance(occ, dict) else None
+            if s is not None:
+                out[(s, str(occ.get("slot_id")))] = k
+    return out
+
+
+def _slide_chapter_no(s_idx: int, sl_spec: dict[str, Any], spec: dict[str, Any]) -> Optional[int]:
+    for key in ("chapter", "_chapter_no"):
+        k = _as_int(sl_spec.get(key)) if isinstance(sl_spec, dict) else None
+        if k is not None and k >= 1:
+            return k
+    numbering = spec.get("numbering") if isinstance(spec, dict) else None
+    by = numbering.get("chapter_by_slide") if isinstance(numbering, dict) else None
+    if isinstance(by, dict):
+        k = _as_int(by.get(str(s_idx), by.get(s_idx)))
+        if k is not None and k >= 1:
+            return k
+    return None
+
+
+def _move_nav_highlight_on_slide(
+    s_idx: int,
+    sl_spec: dict[str, Any],
+    spec: dict[str, Any],
+    c_data: Any,
+    sp_tree: ET._Element,
+    kept_slot_items: list[tuple[str, ET._Element, tuple[float, float, float, float]]],
+    ph_boxes: Any,
+) -> Optional[dict[str, Any]]:
+    """Move the nav bar's active-tab highlight to this page's chapter tab (see `nav_tabs.move_active_nav_tab`)."""
+    nav_idx = _nav_slot_indices(c_data)
+    if not nav_idx:
+        return None
+    k = _slide_chapter_no(s_idx, sl_spec, spec)
+    if k is None:
+        return None
+    live = {el: bx for _ln, el, bx in _iter_tree_world(sp_tree, ph_boxes=ph_boxes)}
+    tabs = [
+        (nav_idx[(s_idx, sid)], el, live.get(el, bx))
+        for sid, el, bx in kept_slot_items
+        if (s_idx, sid) in nav_idx and el.getparent() is not None
+    ]
+    if len(tabs) < 2:
+        return None
+    decor = [
+        (el, bx) for ln, el, bx in _iter_tree_world(sp_tree, ph_boxes=ph_boxes)
+        if ln in ("sp", "pic") and not "".join(t.text or "" for t in el.findall(f".//{{{A_NS}}}t")).strip()
+    ]
+    rec = move_active_nav_tab(
+        tabs, decor, k, lambda el, dx, dy: _shift_shape_world_pt(el, dx=dx, dy=dy),
+    )
+    rec["slide"] = s_idx
+    return rec
+
+
+def _slot_text_of(val: Any) -> Optional[str]:
+    """The text a slot value writes (first paragraph of a list); None when unfilled, hidden or not text."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, dict):
+        if val.get("hide"):
+            return None
+        inner = val.get("t", val.get("text"))
+        return _slot_text_of(inner) if isinstance(inner, (str, list)) else None
+    if isinstance(val, list) and val:
+        return _slot_text_of(val[0])
+    return None
+
+
+def _slot_with_text(val: Any, new: str) -> Any:
+    """``val`` with its (first-paragraph) text replaced by ``new``, keeping style keys and other paragraphs."""
+    if isinstance(val, dict):
+        out = dict(val)
+        key = "t" if "t" in out else ("text" if "text" in out else "t")
+        inner = out.get(key)
+        out[key] = _slot_with_text(inner, new) if isinstance(inner, list) else new
+        return out
+    if isinstance(val, list) and val:
+        return [_slot_with_text(val[0], new)] + list(val[1:])
+    return new
+
+
+def _family_title_style(family: str) -> NumStyle:
+    """How a title prefix is written for a deck whose chapter numbers use ``family`` ('01.', '一、', '① ')."""
+    if family == "arabic" or family.startswith("en_word"):
+        return NumStyle("arabic", 2, "{}", ".")
+    if family in ("cn", "cn_cap"):
+        return NumStyle(family, 1, "{}", "、")
+    return NumStyle(family, 1, "{}", "")
+
+
+def _numbering_title_style(
+    numbering: dict[str, Any], policy: str, template_titles: list[str], n_chapters: int, allow_bare: bool
+) -> Optional[NumStyle]:
+    raw = numbering.get("title_style")
+    if raw is None and isinstance(numbering.get("style"), dict):
+        raw = numbering["style"]
+    st = NumStyle.from_dict(raw) if raw is not None else None
+    if st is not None:
+        return st
+    fam = numbering.get("style") if isinstance(numbering.get("style"), str) else None
+    fam = fam if fam and NumStyle.from_dict({"family": fam}) is not None else None
+    plan = title_prefix_plan(
+        template_titles, n_chapters, explicit=policy, allow_bare=allow_bare,
+        default_style=_family_title_style(fam) if fam else None,
+    )
+    st = NumStyle.from_dict(plan.get("style"))
+    if fam and policy == "chapter" and (st is None or st.family != fam):
+        st = _family_title_style(fam)  # free-text prefixes follow the deck's chapter-number family
+    return st
+
+
+def enforce_numbering_in_specs(
+    per_slide_specs: dict[int, dict[str, Any]],
+    numbering: Optional[dict[str, Any]],
+    contract: Optional[dict[str, Any]] = None,
+) -> list[dict[str, Any]]:
+    """Write chapter badges and content-title prefixes from the deck numbering plan, in place.
+
+    ``numbering`` is ``spec["numbering"]`` from the spec builder: ``chapter_by_slide`` {slide: k} (required),
+    ``title_prefix_policy`` ('chapter' | 'chapter_section' | 'none'; also read as ``title_prefix``), ``style`` (number
+    family or a NumStyle dict; ``title_style`` wins), optional ``section_by_slide``, ``content_titles`` {slide: slot},
+    ``badges`` [{slide, slot_id, text}], ``n_chapters`` and ``allow_bare_prefix``. Without it nothing changes: a
+    guessed chapter is never written. A slide spec ``"chapter": k`` overrides the plan for that slide.
+
+    Only content pages are touched (scene known from the contract and not cover/toc/section_divider/closing, or
+    listed by the plan); TOC and divider numbers belong to the spec builder. Badges take the chapter number in the
+    template badge's own style ('二' -> '三', 'PART 02' -> 'PART 03') even when the filler left them out; titles the
+    filler wrote are normalised with `normalize_title_prefix` (template prefix or a prefix naming this page is
+    stripped, the policy prefix is added). Hidden or unfilled titles are left alone. Layered twin copies of a changed
+    slot get the same text. Returns one record per changed slot.
+    """
+    if not isinstance(numbering, dict) or not isinstance(numbering.get("chapter_by_slide"), dict):
+        return []
+    chapter_by: dict[int, int] = {}
+    for key, val in numbering["chapter_by_slide"].items():
+        s, k = _as_int(key), _as_int(val)
+        if s is not None and k is not None and k >= 1:
+            chapter_by[s] = k
+    for s, sl in per_slide_specs.items():
+        k = _as_int(sl.get("chapter")) if isinstance(sl, dict) else None
+        if k is not None and k >= 1:
+            chapter_by[int(s)] = k
+    if not chapter_by:
+        return []
+
+    contract = contract if isinstance(contract, dict) else {}
+    scenes: dict[int, str] = {}
+    for it in contract.get("slide_scenes") or []:
+        s = _as_int(it.get("slide")) if isinstance(it, dict) else None
+        if s is not None:
+            scenes[s] = str(it.get("target_scene") or "").strip()
+    c_slides = {
+        _as_int(sl.get("slide")): sl for sl in contract.get("slides") or [] if isinstance(sl, dict) and _as_int(sl.get("slide"))
+    }
+    slot_text = {
+        (s, str(x.get("slot_id"))): str(x.get("text") or "")
+        for s, sl in c_slides.items()
+        for x in sl.get("slots") or []
+        if isinstance(x, dict)
+    }
+    sz = contract.get("slide_size_pt") or [960.0, 540.0]
+    sw, sh = (float(sz[0]), float(sz[1])) if isinstance(sz, (list, tuple)) and len(sz) >= 2 else (960.0, 540.0)
+
+    plan_titles = numbering.get("content_titles") if isinstance(numbering.get("content_titles"), dict) else None
+    plan_badges = numbering.get("badges") if isinstance(numbering.get("badges"), list) else None
+    listed = {_as_int(s) for s in (plan_titles or {})} | {
+        _as_int(b.get("slide")) for b in (plan_badges or []) if isinstance(b, dict)
+    }
+
+    def is_content(s: int) -> bool:
+        sc = scenes.get(s)
+        if sc is None:
+            return s in listed  # no scene known: only pages the plan itself lists as content pages
+        return sc not in STRUCTURAL_SCENES
+
+    twins: dict[tuple[int, str], list[str]] = {}
+    for grp in contract.get("sync_groups") or []:
+        if not isinstance(grp, dict) or grp.get("kind") != "layered_twin":
+            continue
+        occs = [(_as_int(o.get("slide")), str(o.get("slot_id"))) for o in grp.get("occurrences") or [] if isinstance(o, dict)]
+        for s, sid in occs:
+            if s is not None:
+                twins.setdefault((s, sid), []).extend(o_sid for o_s, o_sid in occs if o_s == s and o_sid != sid)
+
+    changes: list[dict[str, Any]] = []
+
+    def write(s: int, sid: str, new_text: str, kind: str, *, fill_missing: bool) -> None:
+        sl = per_slide_specs.setdefault(s, {})
+        hidden = {str(x) for x in sl.get("hide_slots") or []}
+        slots = sl.setdefault("slots", {})
+        for tid in [sid] + twins.get((s, sid), []):
+            if tid in hidden:
+                continue
+            cur = slots.get(tid)
+            if cur == "" or (isinstance(cur, dict) and cur.get("hide")):
+                continue
+            if cur is None and not fill_missing:
+                continue
+            old = _slot_text_of(cur) if cur is not None else None
+            if old is not None and strip_slot_template_prefix(old) == new_text:
+                continue
+            slots[tid] = _slot_with_text(cur, new_text) if cur is not None else new_text
+            changes.append({"slide": s, "slot_id": tid, "kind": kind, "old": old, "new": new_text})
+
+    # 1. Chapter badges on content-page headers: the chapter number in the badge's own style.
+    badges = plan_badges if plan_badges is not None else (detect_content_badges(contract) if c_slides else [])
+    for b in badges:
+        if not isinstance(b, dict):
+            continue
+        s, sid = _as_int(b.get("slide")), str(b.get("slot_id") or "")
+        k = chapter_by.get(s) if s is not None else None
+        if s is None or not sid or k is None or not is_content(s):
+            continue
+        tpl = str(b.get("text") or slot_text.get((s, sid)) or "")
+        new = renumber_label(tpl, k) if tpl else None
+        if new is None and b.get("style"):
+            new = format_number(k, b.get("style"))
+        if new is not None and new.strip():
+            write(s, sid, new.strip(), "badge", fill_missing=True)
+
+    # 2. Content-title prefixes: one policy for the whole deck.
+    policy = numbering.get("title_prefix_policy", numbering.get("title_prefix"))
+    tp_alias = numbering.get("title_prefix")
+    if tp_alias in TITLE_PREFIX_POLICIES and tp_alias != policy:
+        # spec_template writes both keys with one value and every fix says "title_prefix": an AI that edits only
+        # that one means it (r7_clinic: title_prefix "chapter" was ignored behind the prefilled policy "none")
+        policy = tp_alias
+    if policy not in TITLE_PREFIX_POLICIES:
+        return changes
+    titles: dict[int, str] = {}
+    if plan_titles is not None:
+        for s_key, sid in plan_titles.items():
+            s = _as_int(s_key)
+            if s is not None and sid:
+                titles[s] = str(sid)
+    else:
+        for s, sl in c_slides.items():
+            if s is not None and is_content(s):
+                t = content_title_slot(sl, sw, sh)
+                if t is not None and t.get("slot_id"):
+                    titles[s] = str(t["slot_id"])
+    n_chapters = _as_int(numbering.get("n_chapters")) or len(
+        [c for c in contract.get("chapters") or [] if isinstance(c, str) and c.strip()]
+    ) or max(chapter_by.values())
+    allow_bare = bool(numbering.get("allow_bare_prefix"))
+    style = _numbering_title_style(
+        numbering, str(policy), [slot_text.get((s, sid), "") for s, sid in sorted(titles.items())], n_chapters, allow_bare
+    )
+    sections: dict[int, int] = {}
+    raw_sec = numbering.get("section_by_slide")
+    if isinstance(raw_sec, dict):
+        for s_key, j in raw_sec.items():
+            s, jj = _as_int(s_key), _as_int(j)
+            if s is not None and jj:
+                sections[s] = jj
+    else:
+        seen: dict[int, int] = {}
+        for s in sorted(chapter_by):
+            if is_content(s):
+                seen[chapter_by[s]] = seen.get(chapter_by[s], 0) + 1
+                sections[s] = seen[chapter_by[s]]
+    for s, sid in sorted(titles.items()):
+        k = chapter_by.get(s)
+        if k is None or not is_content(s):
+            continue
+        cur = (per_slide_specs.get(s) or {}).get("slots", {}).get(sid)
+        text = _slot_text_of(cur)
+        if text is None:
+            continue  # unfilled: the template title stays and the audit reports it
+        text = strip_slot_template_prefix(text)
+        new = normalize_title_prefix(
+            text, k, j=sections.get(s), policy=str(policy), style=style,
+            template_text=slot_text.get((s, sid)), n_chapters=n_chapters, allow_bare=allow_bare,
+        )
+        if new.strip():
+            write(s, sid, new, "title_prefix", fill_missing=False)
+    return changes
+
+
 def rewrite_deck_in_place(
     src_pptx: str | Path,
     rewrite_spec: dict[str, Any] | str | Path,
@@ -5513,6 +6781,11 @@ def rewrite_deck_in_place(
 
     with zipfile.ZipFile(str(src_p), "r") as zin:
         zmap = {n: zin.read(n) for n in zin.namelist() if not n.endswith("/")}
+    # The text the filler starts from: the audit tells template leftovers from the filler's own words with it.
+    template_lines = deck_template_lines(zmap)
+    # Shape ids each connector-carrying part had before any removal: a connector glued to a shape this run deletes
+    # goes with it, a stale glue reference the template already had is only unglued (see ooxml.connectors).
+    prior_connector_ids = snapshot_shape_ids(zmap)
 
     _prune_embedded_fonts_in_zmap(zmap)
     embedded_fonts = _extract_embedded_fonts(zmap)
@@ -5548,9 +6821,36 @@ def rewrite_deck_in_place(
         merged_c_data["slides"] = base_c_data.get("slides", [])
         c_data = merged_c_data
 
+    # Every slide must be written into the page it was filled for (spec "_scene" stamp vs contract slide_scenes).
+    page_mismatch = spec_page_mismatches(spec, c_data if isinstance(c_data, dict) else None)
+    if page_mismatch:
+        raise OpenPPTError("SPEC_PAGE_MISMATCH", mismatch_message(page_mismatch), pages=page_mismatch)
+
     sync_map = spec.get("sync_groups", {})
     if sync_map and c_data:
         grp_lookup = {g["group_id"]: g for g in c_data.get("sync_groups", [])}
+        # Nav tabs left with the template's own labels ('背景意义 / 材料方法 …') take the TOC chapter names.
+        chapters_nav = [str(c) for c in (c_data.get("chapters") or []) if str(c or "").strip()]
+        for gid, new_val in list(sync_map.items()):
+            grp_n = grp_lookup.get(gid) or {}
+            k_n = _as_int(grp_n.get("nav_index")) if grp_n.get("kind") == "nav" else None
+            cur_n = _slot_text_of(new_val)
+            if k_n is None or not (1 <= k_n <= len(chapters_nav)) or not cur_n:
+                continue
+            norm_n = lambda t: re.sub(r"\s+", "", strip_slot_template_prefix(str(t or "")))  # noqa: E731
+            if norm_n(cur_n) != norm_n(grp_n.get("sample_text")) or norm_n(cur_n) == norm_n(chapters_nav[k_n - 1]):
+                continue
+            cap_n = float((grp_n.get("budget_u") or [0, 0])[1] or 0) or float(len(norm_n(cur_n)))
+            label_n = nav_short_label(chapters_nav[k_n - 1], cap_n)
+            if not label_n or norm_n(label_n) == norm_n(cur_n):
+                continue
+            sync_map = dict(sync_map) if sync_map is spec.get("sync_groups") else sync_map
+            sync_map[gid] = _slot_with_text(new_val, label_n)
+            spec_warnings.append(
+                f"sync_groups.{gid}: 导航第{k_n}项还是模板原文「{cur_n}」，已改成第{k_n}章「{chapters_nav[k_n - 1]}」"
+                + (f"的短名「{label_n}」（导航位≤{int(cap_n)}字）" if label_n != chapters_nav[k_n - 1] else "")
+                + f"；要别的写法就在 sync_groups.{gid} 写本章名或它的简称"
+            )
         for gid, new_val in sync_map.items():
             if gid not in grp_lookup:
                 continue
@@ -5559,12 +6859,42 @@ def rewrite_deck_in_place(
                 sl_dict = per_slide_specs.setdefault(s_num, {})
                 sl_slots = sl_dict.setdefault("slots", {})
                 sl_slots.setdefault(occ["slot_id"], new_val)
+    if c_data:
+        # Copies of one text box drawn twice at the same spot must carry one text, or two lines print on top of
+        # each other: the group value wins, else the first copy the spec filled.
+        for grp in c_data.get("sync_groups", []):
+            if grp.get("kind") != "layered_twin":
+                continue
+            occs = grp.get("occurrences") or []
+            if not occs:
+                continue
+            pick = (sync_map or {}).get(grp["group_id"])
+            styled_at = len(occs) - 1  # a style dict from the group value goes to the topmost copy
+            if pick is None:
+                for j, occ in enumerate(occs):
+                    cur = (per_slide_specs.get(int(occ["slide"])) or {}).get("slots", {}).get(occ["slot_id"])
+                    if cur is not None:
+                        pick, styled_at = cur, j
+                        break
+            if pick is None:
+                continue
+            # Other copies (often a shadow or outline behind the text) take the words only and keep their own look.
+            plain = pick
+            if isinstance(pick, dict):
+                plain = pick.get("t", pick.get("text", ""))
+            for j, occ in enumerate(occs):
+                per_slide_specs.setdefault(int(occ["slide"]), {}).setdefault("slots", {})[occ["slot_id"]] = (
+                    pick if j == styled_at else plain
+                )
 
+    # Per-slide title plans (header slot / wider headline slot) for slides whose filler wrote "headline".
+    default_tpl_slides: dict[str, Any] = {}
     # Inherit pre-computed default hide_slots (e.g. excess TOC chapters > K, excess closing cards)
     # and default hide_pics (brand badges, portraits, overlapping duplicate frames) when omitted by 1-pass LLMs
     if isinstance(c_data, dict) and c_data.get("slide_scenes") and c_data.get("slides"):
         try:
             default_tpl = build_spec_template(c_data)
+            default_tpl_slides = dict(default_tpl.get("slides") or {})
             for s_str_d, tpl_sl_d in (default_tpl.get("slides") or {}).items():
                 if not str(s_str_d).isdigit():
                     continue
@@ -5575,32 +6905,55 @@ def rewrite_deck_in_place(
                     sl_target_d["hide_slots"] = [
                         str(hid) for hid in tpl_sl_d["hide_slots"] if str(hid) not in explicit_slot_keys
                     ]
+                    # The elastic-TOC plan behind those hides (drop surplus entries' decorations, re-centre) comes
+                    # along, unless it would clone entries titled with unfilled "[第N章标题]" placeholders.
+                    drop_d = tpl_sl_d.get("drop_entries")
+                    if (
+                        "drop_entries" not in sl_target_d
+                        and isinstance(drop_d, dict)
+                        and not any(str(x).lstrip().startswith("[") for x in drop_d.get("extra") or [])
+                    ):
+                        sl_target_d["drop_entries"] = copy.deepcopy(drop_d)
                 explicit_pic_keys = {str(k) for k in (sl_target_d.get("pics") or {}).keys()}
                 if "hide_pics" not in sl_target_d and tpl_sl_d.get("hide_pics"):
                     sl_target_d["hide_pics"] = [
                         int(pid) for pid in tpl_sl_d["hide_pics"] if str(pid) not in explicit_pic_keys
                     ]
+                # The anchor's off-topic subject photos (pool imagery_slots): hidden unless the filler gave a picture.
+                stock_d = {int(pid) for pid in tpl_sl_d.get("_auto_hide_stock_pics") or [] if str(pid) not in explicit_pic_keys}
+                if stock_d:
+                    sl_target_d["hide_pics"] = sorted({int(x) for x in sl_target_d.get("hide_pics") or []} | stock_d)
         except Exception:
             pass
 
+    # Picture slots still carrying a <FILL_IMAGE_PATH_…> placeholder are hidden (spec_warning already written); merged
+    # after the template defaults so an explicit hide_pics does not block their inheritance.
+    for s_ph, sl_ph in per_slide_specs.items():
+        ph_hide = sl_ph.pop("_placeholder_hide_pics", None) if isinstance(sl_ph, dict) else None
+        if ph_hide:
+            hp_cur = [int(x) for x in sl_ph.get("hide_pics") or []]
+            sl_ph["hide_pics"] = hp_cur + [int(i) for i in ph_hide if int(i) not in hp_cur]
+            # The visual audit reads the spec itself: it must see these slots as hidden, not omitted.
+            spec_sl_ph = (spec.get("slides") or {}).get(str(s_ph)) if isinstance(spec.get("slides"), dict) else None
+            if isinstance(spec_sl_ph, dict):
+                spec_sl_ph.pop("_placeholder_hide_pics", None)
+                hp_spec = [int(x) for x in spec_sl_ph.get("hide_pics") or []]
+                spec_sl_ph["hide_pics"] = hp_spec + [int(i) for i in sl_ph["hide_pics"] if int(i) not in hp_spec]
+
+    # TOC / divider ordinals and divider titles follow the chapter sequence (the TOC is the source).
     seq_heal_stats = _heal_chapter_sequence_and_dividers(per_slide_specs, c_data, slide_size_pt)
 
-    merged_extra_forbidden = [str(x) for x in (spec.get("extra_forbidden") or []) if str(x).strip()]
-    if isinstance(c_data, dict):
-        user_written_texts: list[str] = [str(v) for v in (sync_map or {}).values()]
-        for sv in per_slide_specs.values():
-            for sl_val in (sv.get("slots") or {}).values():
-                if isinstance(sl_val, dict):
-                    user_written_texts.append(str(sl_val.get("text") or ""))
-                else:
-                    user_written_texts.append(str(sl_val or ""))
-        joined_user_texts = "\n".join(user_written_texts)
-        for brand in c_data.get("detected_donor_brands") or []:
-            b_str = str(brand).strip()
-            if not b_str or b_str.startswith("logo:") or len(b_str) < 3:
-                continue
-            if b_str not in joined_user_texts and b_str not in merged_extra_forbidden:
-                merged_extra_forbidden.append(b_str)
+    # Chapter badges and content-title prefixes are engine-owned: written from spec["numbering"] (spec builder) after
+    # sync expansion, so a filler's stale '二' or '02.' never reaches the deck. TOC/divider numbers are not touched.
+    numbering_changes = enforce_numbering_in_specs(
+        per_slide_specs, spec.get("numbering"), c_data if isinstance(c_data, dict) else None
+    )
+
+    # The one template-word list `rewrite`, `score` and `audit` share (critic.forbidden_words): the spec's
+    # extra_forbidden plus every brand the template carried, however short (慧灵), minus words the user's own outline /
+    # topic contains (a user from the template's school writes its name legitimately). The audit judges these words by
+    # origin: kept from the template is a leak, the filler's own is a warning.
+    merged_extra_forbidden = forbidden_template_words(spec, c_data if isinstance(c_data, dict) else None)
 
     # Track [Content_Types].xml extensions
     ct_root = ET.fromstring(zmap["[Content_Types].xml"])
@@ -5612,9 +6965,10 @@ def rewrite_deck_in_place(
     resolved_style_hint = (
         spec.get("style")
         or spec.get("palette")
+        or (c_data.get("palette_style") if isinstance(c_data, dict) else None)
         or (c_data.get("resolved_style") if isinstance(c_data, dict) else None)
     )
-    eff_visual_mode = str(spec.get("mode") or "")
+    eff_visual_mode = str(spec.get("mode") or (c_data.get("mode") if isinstance(c_data, dict) else "") or "")
     if eff_visual_mode not in ("flagship_3d", "scientific"):
         rs_low = str(resolved_style_hint or "").lower()
         if any(k in rs_low for k in ("nsfc", "scientific", "academic", "crimson_award", "teal_lab")):
@@ -5666,6 +7020,67 @@ def rewrite_deck_in_place(
             emblem_media_part = "ppt/media/user_emblem_main.png"
             zmap[emblem_media_part] = emb_buf.getvalue()
 
+    try:  # read before the layout scrub below removes them: the template's running corner logo images
+        running_logo_marks = running_corner_marks(zmap, slide_size_pt)
+    except Exception:  # noqa: BLE001 - advisory
+        running_logo_marks = set()
+    try:  # a brand wordmark the slides themselves repeat in a top corner (17-净水 'Q青山水务' on every page)
+        running_page_logos = running_slide_marks(zmap, slide_size_pt)
+    except Exception:  # noqa: BLE001 - advisory
+        running_page_logos = set()
+    running_logo_aspects: list[float] = []  # image w/h of those wordmarks: a recoloured copy (white on a dark panel)
+    if running_page_logos or running_logo_marks:
+        try:
+            from PIL import Image as _PILImage
+
+            for mp_l, blob_l in list(zmap.items()):
+                if mp_l.startswith("ppt/media/") and blob_digest(blob_l) in (set(running_page_logos) | set(running_logo_marks)):
+                    with _PILImage.open(io.BytesIO(blob_l)) as im_l:
+                        if im_l.height:
+                            running_logo_aspects.append(im_l.width / float(im_l.height))
+        except Exception:  # noqa: BLE001 - advisory
+            running_logo_aspects = []
+    if not is_custom_user_template and (emblem_mode(spec.get("emblem")) == EMBLEM_HIDE or emblem_media_part is not None):
+        try:  # the layouts' running logo on every content page goes with the cover's (emblem hide / own emblem)
+            n_layout_logos = strip_layout_marks(
+                zmap, slide_size_pt, set(running_logo_marks),
+                emblem_part=emblem_media_part if emblem_mode(spec.get("emblem")) != EMBLEM_HIDE else None,
+                emblem_aspect=emblem_aspect,
+            )
+        except Exception:  # noqa: BLE001 - advisory
+            n_layout_logos = 0
+        if n_layout_logos and emblem_media_part is not None:
+            ct_defaults.setdefault("png", "image/png")
+    else:
+        n_layout_logos = 0
+    n_layout_nav = 0
+    if not is_custom_user_template:
+        try:  # the template's own nav tabs on its layouts ("调研背景 | 调研对象 | …"): no spec can rewrite them
+            from .layout_nav import strip_layout_nav
+
+            def _spec_strings(v: Any) -> Any:
+                if isinstance(v, str):
+                    yield v
+                elif isinstance(v, dict):
+                    for vv in v.values():
+                        yield from _spec_strings(vv)
+                elif isinstance(v, (list, tuple)):
+                    for vv in v:
+                        yield from _spec_strings(vv)
+
+            n_layout_nav = strip_layout_nav(
+                zmap, slide_size_pt,
+                list(_spec_strings([
+                    sl.get("slots") for sl in (
+                        (spec.get("slides") or {}).values() if isinstance(spec.get("slides"), dict)
+                        else (spec.get("slides") or [])
+                    ) if isinstance(sl, dict)
+                ]))
+                + list(_spec_strings(spec.get("numbering") or {})),
+            )
+        except Exception:  # noqa: BLE001 - advisory
+            n_layout_nav = 0
+    running_logo_marks = set(running_logo_marks) | running_page_logos
     if spec.get("scrub_master_watermarks", True):
         _scrub_master_watermarks(
             zmap,
@@ -5732,9 +7147,13 @@ def rewrite_deck_in_place(
         "pics_replaced": 0,
         "pics_hidden": 0,
         "emblems_placed": 0,
+        "template_layout_logos": n_layout_logos,
+        "template_layout_nav_labels_removed": n_layout_nav,
         "eva_theme_slots_synced": eva_theme_slots_synced,
         **seq_heal_stats,
     }
+    if numbering_changes:
+        stats["numbering_enforced"] = numbering_changes
     chart_data_errors: list[dict[str, Any]] = []
     cluster_char_errors: list[dict[str, Any]] = []
     c_slides_by_no = {
@@ -5749,6 +7168,7 @@ def rewrite_deck_in_place(
     }
     fp_coerced = _coerce_font_profile(font_profile)
     callout_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC Medium")
+    deck_chart_kinds: list[Any] = []  # this run's data-chart kinds (column / bar alternation), never shared across runs
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
         sl_spec = per_slide_specs.get(s_idx)
@@ -5787,8 +7207,10 @@ def rewrite_deck_in_place(
         chart_boxes: list[tuple[float, float, float, float]] = []
         table_items: list[ET._Element] = []
         table_boxes: list[tuple[float, float, float, float]] = []
+        # Placeholders without their own xfrm: the box inherited from the layout / master (same as the contract).
+        ph_boxes_s = placeholder_boxes_for_slide(zmap, sp_part)
 
-        for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree)):
+        for dom_idx, (ln, el, box) in enumerate(_iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)):
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
                 txt = "".join(t.text or "" for t in tx_body.findall(f".//{{{A_NS}}}t")).strip() if tx_body is not None else ""
@@ -5867,9 +7289,162 @@ def rewrite_deck_in_place(
         hidden_slot_boxes: list[tuple[float, float, float, float]] = []
         kept_slot_items: list[tuple[str, ET._Element, tuple[float, float, float, float]]] = []
         rewritten_slot_ids: set[str] = set()
+        orig_slot_texts: dict[str, str] = {}
 
         slot_specs_raw = sl_spec.get("slots", {})
         by_key: dict[str, Any] = {str(k): v for k, v in slot_specs_raw.items()}
+        # "headline": the full conclusion goes into the page's wider headline slot when the filler left it free;
+        # otherwise it is placed as a strip under the header after removals (see the end of this slide's pass).
+        headline_txt = str(sl_spec.get("headline") or "").strip()
+        headline_pending = bool(headline_txt)
+        title_plan_s = (default_tpl_slides.get(str(s_idx)) or {}).get("_title_plan") or {}
+        # Cover art title (2-4 huge brush characters): a whole short name there, the rest of the title on the line
+        # below; the short-title advice below must not then tell the filler to cut the name to the template's 2.
+        try:
+            if s_idx == 1 or c_scenes_by_no.get(s_idx, "") == "cover":
+                outline_s = sl_spec.get("_outline") if isinstance(sl_spec.get("_outline"), dict) else {}
+                deck_title_s = str(outline_s.get("title") or "").strip() or None
+                if deck_title_s is None and isinstance(c_data, dict) and isinstance(c_data.get("outline"), dict):
+                    pages_o = c_data["outline"].get("slides") or c_data["outline"].get("pages") or []
+                    if pages_o and isinstance(pages_o[0], dict):
+                        deck_title_s = str(pages_o[0].get("title") or "").strip() or None
+                art_r = route_cover_art_title(
+                    s_idx, list((c_slides_by_no.get(s_idx) or {}).get("slots") or []), by_key, hide_slot_ids,
+                    _slot_text_of, _slot_with_text, deck_title=deck_title_s,
+                )
+                if art_r is not None:
+                    spec_warnings.append(art_r["warning"])
+                    stats.setdefault("cover_art_title_routed", []).append({k: v for k, v in art_r.items() if k != "warning"})
+                    if str(title_plan_s.get("title_slot") or "") == art_r.get("art_slot"):
+                        title_plan_s = {**title_plan_s, "title_cap": max(int(title_plan_s.get("title_cap") or 0), int(art_r["cap"]))}
+                elif str(title_plan_s.get("title_slot") or ""):
+                    # an art slot already holding a whole name of up to 4 characters is fine as written
+                    art_sl_c = next(
+                        (g for g in (c_slides_by_no.get(s_idx) or {}).get("slots") or []
+                         if isinstance(g, dict) and str(g.get("slot_id")) == str(title_plan_s.get("title_slot"))
+                         and float(g.get("max_pt") or 0.0) >= 60.0 and float(g.get("orig_u") or 99) <= 4),
+                        None,
+                    )
+                    if art_sl_c is not None:
+                        title_plan_s = {**title_plan_s, "title_cap": max(int(title_plan_s.get("title_cap") or 0), 4)}
+        except Exception:  # advisory: never break the rewrite
+            pass
+        # A sentence written into a short title slot: moved to the headline slot when it is free, else an exact fix.
+        try:
+            k_tr = _slide_chapter_no(s_idx, sl_spec, spec)
+            chs_tr = [str(c) for c in ((c_data.get("chapters") if isinstance(c_data, dict) else None) or [])]
+            tr = route_long_title(
+                s_idx, title_plan_s, by_key, hide_slot_ids, _slot_text_of, _slot_with_text,
+                chapter=chs_tr[k_tr - 1] if k_tr is not None and 1 <= k_tr <= len(chs_tr) else None,
+                has_headline=bool(headline_txt),
+            )
+            if tr is not None:
+                spec_warnings.append(tr["warning"])
+                stats.setdefault("titles_routed" if tr["routed"] else "titles_too_long", []).append(
+                    {k: v for k, v in tr.items() if k != "warning"}
+                )
+        except Exception:  # advisory: never break the rewrite
+            pass
+        if headline_txt and title_plan_s.get("headline_slot"):
+            hl_sid = str(title_plan_s["headline_slot"])
+            hl_cur = by_key.get(hl_sid)
+            hl_cur_txt = hl_cur.get("t", hl_cur.get("text")) if isinstance(hl_cur, dict) else hl_cur
+            if hl_cur is None or (isinstance(hl_cur_txt, str) and hl_cur_txt.lstrip().startswith("[")):
+                by_key[hl_sid] = headline_txt
+                hide_slot_ids.discard(hl_sid)
+                headline_pending = False
+                stats.setdefault("headlines_placed", []).append({"slide": s_idx, "slot": hl_sid})
+            elif isinstance(hl_cur_txt, str) and re.sub(r"\s+", "", hl_cur_txt) == re.sub(r"\s+", "", headline_txt):
+                headline_pending = False  # already written into the headline slot: no second copy in a strip
+        if headline_pending and any(
+            isinstance(v, (str, dict)) and re.sub(r"\s+", "", str(v.get("t", v.get("text", "")) if isinstance(v, dict) else v))
+            == re.sub(r"\s+", "", headline_txt)
+            for v in by_key.values()
+        ):
+            headline_pending = False  # the filler already put the same sentence in a slot
+        if headline_pending and not title_plan_s.get("headline_slot"):
+            # No planned headline slot: a free kicker / subtitle line of the page that holds the sentence takes it
+            # (left empty, hidden or still a template placeholder) before a strip is squeezed under the header.
+            try:
+                hl_u = cjk_units(headline_txt)
+                for g in (c_slides_by_no.get(s_idx) or {}).get("slots") or []:
+                    if not isinstance(g, dict) or str(g.get("role_hint") or "") not in ("slide_kicker", "cover_subtitle", "subtitle"):
+                        continue
+                    g_sid = str(g.get("slot_id"))
+                    g_cur = _slot_text_of(by_key.get(g_sid))
+                    free_g = g_sid in hide_slot_ids or g_cur is None or not g_cur.strip() or g_cur.lstrip().startswith("[")
+                    if free_g and float((g.get("budget_u") or [0, 0])[1] or 0) >= 0.9 * hl_u:
+                        by_key[g_sid] = headline_txt
+                        hide_slot_ids.discard(g_sid)
+                        headline_pending = False
+                        stats.setdefault("headlines_placed", []).append({"slide": s_idx, "slot": g_sid, "via": "kicker"})
+                        break
+            except Exception:  # advisory: the strip below still tries
+                pass
+        # Ghost words behind a title (fading echo such as 'MING JIAOO'): CJK text written into one would print as a
+        # second title line over the real one, so it folds into the title it sits on and the ghost is hidden.
+        try:
+            ghost_slots = [
+                g for g in (c_slides_by_no.get(s_idx) or {}).get("slots") or []
+                if isinstance(g, dict) and g.get("fade_ghost")
+                # a contract from before the label rule may mark a divider's stacked 'Part 1' as a ghost
+                and not is_section_label(g.get("text"), g.get("role_hint"))
+            ]
+            if not ghost_slots:
+                # A contract written before ghosts were marked: find them on the page itself.
+                live_g: list[dict[str, Any]] = []
+                for sid_g, el_g in sp_items:
+                    tb_g = el_g.find(f"{{{P_NS}}}txBody")
+                    if tb_g is None:
+                        continue
+                    inf_g = _extract_txbody_info(tb_g)
+                    live_g.append({
+                        "slot_id": sid_g, "text": inf_g.get("text") or "", "box_pt": list(sp_boxes[sid_g]),
+                        "max_pt": inf_g.get("max_pt") or 0.0, "fade_fill": bool(inf_g.get("fade_fill")),
+                    })
+                mark_fade_ghost_slots(live_g)
+                ghost_slots = [g for g in live_g if g.get("fade_ghost")]
+            for g_slot in ghost_slots:
+                g_sid, host_sid = str(g_slot.get("slot_id")), str(g_slot.get("ghost_of") or "")
+                g_txt = _slot_text_of(by_key.get(g_sid))
+                if g_sid in hide_slot_ids or not g_txt or not g_txt.strip() or not has_cjk(g_txt):
+                    continue
+                host_val = by_key.get(host_sid) if host_sid and host_sid not in hide_slot_ids else None
+                host_txt = _slot_text_of(host_val) if host_val is not None else None
+                if not host_sid or host_sid in hide_slot_ids:
+                    merged_txt = None
+                else:
+                    merged_txt = join_title_parts(g_txt, host_txt or "")
+                    by_key[host_sid] = _slot_with_text(host_val, merged_txt) if host_val is not None else merged_txt
+                    # The longer line must not run under the picture the filler put on its right: narrow the box
+                    # to the picture's visible edge so the fit sizes the title for the room it really has.
+                    host_el_g = dict(sp_items).get(host_sid)
+                    if host_el_g is not None and host_sid in sp_boxes:
+                        hide_p_g = {int(x) for x in sl_spec.get("hide_pics") or [] if str(x).lstrip("-").isdigit()}
+                        vis_g = []
+                        for pk_g, pv_g in (sl_spec.get("pics") or {}).items():
+                            pi_g = _as_int(pk_g)
+                            if pi_g is None or pi_g in hide_p_g or not (0 <= pi_g < len(pic_items)) or not isinstance(pv_g, dict) or pv_g.get("hide"):
+                                continue
+                            vb_g = visible_picture_box(pv_g.get("src"), str(pv_g.get("fit") or "cover"), pic_items[pi_g][1])
+                            if vb_g is not None:
+                                vis_g.append(vb_g)
+                        new_right_g = title_room_right(sp_boxes[host_sid], vis_g)
+                        if new_right_g is not None:
+                            hb_g = sp_boxes[host_sid]
+                            _shift_shape_world_pt(host_el_g, dw=new_right_g - (hb_g[0] + hb_g[2]))
+                            sp_boxes[host_sid] = (hb_g[0], hb_g[1], new_right_g - hb_g[0], hb_g[3])
+                by_key.pop(g_sid, None)
+                hide_slot_ids.add(g_sid)
+                spec_warnings.append(
+                    f"Slide {s_idx}: {g_sid} 是主标题 {host_sid or '?'} 背后半透明渐隐的装饰字（模板原文「{g_slot.get('text')}」），"
+                    f"写中文会和主标题叠印成重影：已隐藏 {g_sid}"
+                    + (f"，把「{g_txt.strip()}」并进 {host_sid}（现为「{merged_txt}」）" if merged_txt else "")
+                    + f"。以后整句标题只写 {host_sid or '主标题位'}；要留装饰字就只写同一标题的英文或拼音"
+                )
+                stats.setdefault("ghost_text_folded", []).append({"slide": s_idx, "slot": g_sid, "into": host_sid})
+        except Exception:  # advisory: never break the rewrite
+            pass
         # Resolve split single-character clusters (e.g. 4-box cover calligraphy titles & TOC [目][录]) automatically
         c_sl_entry = c_slides_by_no.get(s_idx) or {}
         slide_clusters = list(c_sl_entry.get("char_clusters") or [])
@@ -5955,6 +7530,7 @@ def rewrite_deck_in_place(
                 continue
             orig_tx_b = sp_el.find(f"{{{P_NS}}}txBody")
             orig_sp_txt = "".join(t.text or "" for t in orig_tx_b.findall(f".//{{{A_NS}}}t")).strip() if orig_tx_b is not None else ""
+            orig_slot_texts[sid] = orig_sp_txt
             if (
                 len(orig_sp_txt) == 1
                 and not orig_sp_txt.isalnum()
@@ -6062,6 +7638,108 @@ def rewrite_deck_in_place(
                     )
                     if is_backing_capsule or is_left_bullet_icon:
                         to_remove_els.append(d_el)
+
+        # Surplus TOC entries: drop each one's own decoration (ring/icon/pedestal) and re-centre a one-row TOC.
+        drop_cfg = sl_spec.get("drop_entries")
+        if isinstance(drop_cfg, dict):
+            el_by_sid = dict(sp_items)
+            listed = [str(x) for x in list(drop_cfg.get("keep") or []) + list(drop_cfg.get("drop") or []) if str(x) in el_by_sid]
+            # Only entries really hidden on this page are dropped: an entry the author chose to fill again stays.
+            drop_e = [x for x in dict.fromkeys(listed) if el_by_sid[x] in to_remove_els]
+            keep_e = [x for x in dict.fromkeys(listed) if el_by_sid[x] not in to_remove_els]
+            extra_txt = [str(x).strip() for x in drop_cfg.get("extra") or [] if str(x).strip()] if not drop_e else []
+            if keep_e and (drop_e or extra_txt):
+                entries_d = [(el_by_sid[s_e], sp_boxes[s_e], s_e in drop_e) for s_e in keep_e + drop_e]
+                entry_els = {e_d[0] for e_d in entries_d}
+                slide_area_pt2 = max(1.0, float(slide_size_pt[0]) * float(slide_size_pt[1]))
+                cand_shapes = [
+                    (d_el, dbx) for _d_ln, d_el, dbx in nontext_decor_nodes if dbx[2] * dbx[3] <= 0.2 * slide_area_pt2
+                ]
+                # Hidden numbers/subtitles of dropped entries still count: they prove the per-entry repetition.
+                cand_shapes += [(el_t, sp_boxes[sid_t]) for sid_t, el_t in sp_items if el_t not in entry_els]
+                # Connector lines (entry underlines / leader lines) are not collected as decoration elsewhere.
+                cand_shapes += [(el_c, bx_c) for ln_c, el_c, bx_c in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s) if ln_c == "cxnSp"]
+                frames_pt = [
+                    dbx for _d_ln, _d_el, dbx in nontext_decor_nodes
+                    if 0.04 * slide_area_pt2 <= dbx[2] * dbx[3] <= 0.9 * slide_area_pt2
+                ]
+                # Panels and bars drawn on the slide's layout bound the list as well.
+                for lay_part in [t_p for t_p in r_map.values() if t_p.startswith("ppt/slideLayouts/")][:1]:
+                    try:
+                        lay_tree = ET.fromstring(zmap[lay_part]).find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+                    except (KeyError, ET.XMLSyntaxError):
+                        lay_tree = None
+                    if lay_tree is not None:
+                        frames_pt += [
+                            lbx for _l_ln, l_el, lbx in _iter_tree_world(lay_tree)
+                            if l_el.find(f".//{{{P_NS}}}nvPr/{{{P_NS}}}ph") is None and lbx[2] * lbx[3] <= 0.9 * slide_area_pt2
+                        ]
+                fit = plan_toc_fit(
+                    entries_d, cand_shapes, n_extra=len(extra_txt),
+                    slide_size=(float(slide_size_pt[0]), float(slide_size_pt[1])), frames=frames_pt,
+                )
+                for el_r in fit["remove"]:
+                    if el_r not in to_remove_els:
+                        to_remove_els.append(el_r)
+                stats["toc_entry_shapes_removed"] = stats.get("toc_entry_shapes_removed", 0) + len(fit["remove"])
+                if extra_txt and not fit["clones"]:
+                    stats.setdefault("toc_clone_skipped", []).append({"slide": s_idx, "reason": fit["note"] or "no_plan"})
+                sid_by_el = {el_x: sid_x for sid_x, el_x in sp_items}
+                num_rank = {str(k): int(v) for k, v in (drop_cfg.get("numbers") or {}).items() if str(v).isdigit()}
+                n_cloned = 0
+                for c_i, cl in enumerate(fit["clones"]):
+                    if c_i >= len(extra_txt):
+                        break
+                    leaf_map = clone_entry_shapes(
+                        [k for k in cl["keys"] if k not in to_remove_els], cl["dx"], cl["dy"], sp_tree, sl_root
+                    )
+                    if not leaf_map:
+                        stats.setdefault("toc_clone_skipped", []).append({"slide": s_idx, "reason": "inherited_position"})
+                        break
+                    for src_el, dup_el in leaf_map.items():
+                        src_sid = sid_by_el.get(src_el)
+                        if src_el is cl["keys"][0]:
+                            set_plain_text(dup_el, extra_txt[c_i])
+                        elif src_sid is not None and src_sid in num_rank:
+                            src_txt = "".join(t.text or "" for t in src_el.iter(f"{{{A_NS}}}t"))
+                            set_plain_text(dup_el, renumber_chapter_token(src_txt, int(cl["rank"])))
+                        elif src_sid is not None:
+                            set_plain_text(dup_el, "")  # a copied subtitle would repeat the previous entry's words
+                    n_cloned += 1
+                stats["toc_entries_cloned"] = stats.get("toc_entries_cloned", 0) + n_cloned
+                stats["toc_entry_shapes_moved"] = stats.get("toc_entry_shapes_moved", 0) + shift_shapes(
+                    [(el_s, dx_s, dy_s) for el_s, dx_s, dy_s in fit["shifts"] if el_s not in to_remove_els], sp_tree
+                )
+        else:
+            # Elastic cards: cards the author left empty (head and body hidden) lose their frame, banner and icon,
+            # and the kept cards close up around the row's centre (never an empty box mid-row).
+            try:
+                el_by_sid_c = dict(sp_items)
+                card_ids = [x for x in card_entries(list(c_sl_entry.get("slots") or [])) if x in el_by_sid_c]
+                entries_c = [(el_by_sid_c[x], sp_boxes[x], el_by_sid_c[x] in to_remove_els) for x in card_ids]
+                if len(entries_c) >= 3 and any(e_c[2] for e_c in entries_c) and not all(e_c[2] for e_c in entries_c):
+                    area_c = max(1.0, float(slide_size_pt[0]) * float(slide_size_pt[1]))
+                    entry_els_c = {e_c[0] for e_c in entries_c}
+                    cand_c = [(d_el, dbx) for _d_ln, d_el, dbx in nontext_decor_nodes if dbx[2] * dbx[3] <= 0.2 * area_c]
+                    cand_c += [(el_t, sp_boxes[sid_t]) for sid_t, el_t in sp_items if el_t not in entry_els_c]
+                    plan_c = plan_card_drop(entries_c, cand_c)
+                    text_els_c = {el_t for _sid_t, el_t in sp_items}
+                    # A dropped card still holding words (its body was filled) is not empty: leave the row alone.
+                    if plan_c["remove"] and not any(k in text_els_c and k not in to_remove_els for k in plan_c["remove"]):
+                        removed_c = [k for k in plan_c["remove"] if k not in to_remove_els]
+                        moved_c = shift_shapes(
+                            [(el_s, dx_s, dy_s) for el_s, dx_s, dy_s in plan_c["shifts"] if el_s not in to_remove_els],
+                            sp_tree,
+                        )
+                        to_remove_els.extend(removed_c)
+                        stats.setdefault("cards_dropped", []).append({
+                            "slide": s_idx,
+                            "cards": [x for x, e_c in zip(card_ids, entries_c) if e_c[2]],
+                            "shapes_removed": len(removed_c),
+                            "shapes_moved": moved_c,
+                        })
+            except Exception:  # noqa: BLE001 - an unplannable row stays as the template drew it
+                pass
 
         # 2. Pictures replace & hide (+ de-semanticize donor backdrop layers & track hidden card frames)
         hide_pic_ids = {int(x) for x in sl_spec.get("hide_pics", [])}
@@ -6237,6 +7915,32 @@ def rewrite_deck_in_place(
                     if pic_el_j not in to_remove_els:
                         to_remove_els.append(pic_el_j)
                         stats["pics_hidden"] += 1
+            # Borders, shadow plates, corner brackets and decoration-only groups around the hidden photo go too:
+            # a hidden picture must not leave an empty frame (t1 slide 6 black empty photo frames).
+            if not (0 <= hidden_pi < len(pic_items)):
+                return
+            if not frame_world_boxes:
+                frame_world_boxes.update(pic_world_boxes(sp_tree))
+            hidden_now = set(hide_pic_ids) | coext_removed_pic_ids | {hidden_pi}
+            keep_bx: list[tuple[float, float, float, float]] = [
+                kb for _ks, kel, kb in kept_slot_items if kel not in to_remove_els
+            ]
+            keep_bx += [cb for c_i, cb in enumerate(chart_boxes) if c_i not in {int(x) for x in sl_spec.get("hide_charts", [])}]
+            keep_bx += [tb for t_i, tb in enumerate(table_boxes) if t_i not in {int(x) for x in sl_spec.get("hide_tables", [])}]
+            keep_bx += [
+                pb_k for pk, (pel_k, pb_k) in enumerate(pic_items)
+                if pk not in hidden_now and pel_k not in to_remove_els
+                and not pic_layer_meta[pk]["is_primary_bg"] and (pb_k[2] * pb_k[3]) < 0.45 * s_area_total
+            ]
+            for fr_el in picture_frame_shapes(
+                pic_items[hidden_pi][0], pbx, sp_tree,
+                slide_area=s_area_total, removed=to_remove_els, keep_boxes=keep_bx, boxes=frame_world_boxes,
+            ):
+                if fr_el not in to_remove_els:
+                    to_remove_els.append(fr_el)
+                    stats["pic_frames_removed"] = stats.get("pic_frames_removed", 0) + 1
+
+        frame_world_boxes: dict[ET._Element, tuple[float, float, float, float]] = {}
 
         def _dim_demoted_picture_for_contrast(
             pic_node: ET._Element,
@@ -6600,7 +8304,7 @@ def rewrite_deck_in_place(
         #     or complex outlined-curve <a:custGeom> ghosts overlapping >= 25% with rewritten main title slots (Case 03/04/10).
         is_bookend_slide = (s_idx == 1) or (len(slide_parts) >= 2 and s_idx == len(slide_parts))
         if is_bookend_slide and rewritten_slot_ids:
-            live_boxes_pre = {el_lb: bx_lb for _ln_lb, el_lb, bx_lb in _iter_tree_world(sp_tree)}
+            live_boxes_pre = {el_lb: bx_lb for _ln_lb, el_lb, bx_lb in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)}
             rewritten_candidates: list[tuple[float, tuple[float, float, float, float]]] = []
             for ksid_b, kel_b, kbx_b in kept_slot_items:
                 if ksid_b not in rewritten_slot_ids:
@@ -6738,6 +8442,92 @@ def rewrite_deck_in_place(
                                 _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, bx_e, max_sp_id)
                                 stats["emblems_placed"] += 1
                                 stamped_emblem_on_slide = True
+        # Template logos / seals on cover, TOC and closing pages: spec "emblem" = keep (default) | hide | <image path>.
+        try:
+            emb_mode = emblem_mode(spec.get("emblem"))
+            scene_e = c_scenes_by_no.get(s_idx, "")
+            is_bookend_e = s_idx == 1 or s_idx == len(slide_parts) or scene_e in ("cover", "toc", "closing")
+            # A user's own template keeps its logo by default; "hide" / a path still applies to it (SKILL: keep is
+            # only written for the user's own logo).
+            if is_bookend_e and (not is_custom_user_template or emb_mode != EMBLEM_KEEP):
+                used_pic_ids = {id(pic_items[i][0]) for i in pic_specs if isinstance(i, int) and 0 <= i < len(pic_items)}
+                rm_ids_e = {id(e) for e in to_remove_els}
+
+                def _gone_e(el_g: ET._Element) -> bool:
+                    while el_g is not None and el_g is not sp_tree:
+                        if id(el_g) in rm_ids_e:
+                            return True
+                        el_g = el_g.getparent()
+                    return False
+
+                # Same rule as the delivery gate (template_emblem_kept): logo role / logo-named picture, or a vector
+                # seal; never just any text-less square picture (TOC icons, card pictures).
+                leaves_e = [lf for lf in world_leaves(zmap, sp_part, sl_root) if not _gone_e(lf[1])]
+
+                def _blob_e(el_b: ET._Element) -> Optional[bytes]:
+                    blip_b = el_b.find(f".//{{{A_NS}}}blip")
+                    part_b = r_map.get(blip_b.get(f"{{{R_NS}}}embed") or "") if blip_b is not None else None
+                    return zmap.get(part_b) if part_b else None
+
+                logos_e = find_logo_marks(
+                    leaves_e, slide_size_pt, c_slides_by_no.get(s_idx), exclude=used_pic_ids,
+                    blob_of=_blob_e, running_marks=running_logo_marks,
+                )
+                if logos_e and emb_mode == EMBLEM_KEEP:
+                    spec_warnings.append(
+                        f"Slide {s_idx}: 有 {len(logos_e)} 个模板自带的校徽/徽标（{scene_e or '封面/封底'}页，位置 "
+                        + "、".join(f"({lg['box'][0]:.0f},{lg['box'][1]:.0f}) {lg['box'][2]:.0f}x{lg['box'][3]:.0f}pt" for lg in logos_e)
+                        + "）原样保留：不是你的学校/单位就在 rewrite_spec 顶层写 \"emblem\": \"hide\"，"
+                        "或 \"emblem\": \"<自己的校徽图片路径>\" 换掉（封面、目录、封底一起换）"
+                    )
+                elif logos_e and (emb_mode == EMBLEM_HIDE or emblem_media_part is not None):
+                    for lg in logos_e:  # one entry per logo position: one user emblem each, never one per piece
+                        to_remove_els.extend(e for e in lg["els"] if e not in to_remove_els)
+                        if emb_mode == EMBLEM_HIDE:
+                            to_remove_els.extend(b for b in lg["backing"] if b not in to_remove_els)
+                        elif emblem_media_part is not None:
+                            max_sp_id += 1
+                            _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, tuple(lg["box"]), max_sp_id)
+                            stats["emblems_placed"] += 1
+                            stamped_emblem_on_slide = True
+                    stats.setdefault("template_logos_" + ("hidden" if emb_mode == EMBLEM_HIDE else "replaced"), []).append(
+                        {"slide": s_idx, "count": len(logos_e)}
+                    )
+                elif emb_mode == "path" and emblem_media_part is None and s_idx == 1:
+                    spec_warnings.append(
+                        f"emblem: 找不到图片「{spec.get('emblem')}」，校徽没有替换：写存在的图片路径，或写 \"hide\" / \"keep\""
+                    )
+            elif (
+                (running_page_logos or running_logo_aspects) and not is_custom_user_template
+                and (emb_mode == EMBLEM_HIDE or emblem_media_part is not None)
+            ):
+                # Content pages carry the template's brand wordmark too: hide it, or put the user's emblem there.
+                rm_ids_r = {id(e) for e in to_remove_els}
+                for pic_r in sp_tree.findall(f"{{{P_NS}}}pic"):
+                    if id(pic_r) in rm_ids_r:
+                        continue
+                    blip_r = pic_r.find(f".//{{{A_NS}}}blip")
+                    part_r = r_map.get(blip_r.get(f"{{{R_NS}}}embed") or "") if blip_r is not None else None
+                    if not part_r:
+                        continue
+                    if blob_digest(zmap.get(part_r)) not in running_page_logos and not _sister_wordmark(
+                        pic_r, zmap.get(part_r), running_logo_aspects, slide_size_pt
+                    ):
+                        continue
+                    to_remove_els.append(pic_r)
+                    stats.setdefault("template_page_logos_" + ("hidden" if emb_mode == EMBLEM_HIDE else "replaced"), []).append(s_idx)
+                    if emblem_media_part is not None and emb_mode != EMBLEM_HIDE:
+                        off_r = pic_r.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}off")
+                        ext_r = pic_r.find(f"{{{P_NS}}}spPr/{{{A_NS}}}xfrm/{{{A_NS}}}ext")
+                        if off_r is not None and ext_r is not None:
+                            max_sp_id += 1
+                            _stamp_user_emblem_on_slide(sp_tree, sl_rels, sp_part, (
+                                int(off_r.get("x", "0")) / EMU_PER_PT, int(off_r.get("y", "0")) / EMU_PER_PT,
+                                int(ext_r.get("cx", "0")) / EMU_PER_PT, int(ext_r.get("cy", "0")) / EMU_PER_PT,
+                            ), max_sp_id)
+                            stats["emblems_placed"] += 1
+        except Exception:  # advisory: never break the rewrite
+            pass
         if emblem_media_part is not None and s_idx == 1 and not stamped_emblem_on_slide:
             # Stamp crisp user university emblem in a non-overlapping top header corner on cover slide
             emb_h = 46.0
@@ -6762,8 +8552,16 @@ def rewrite_deck_in_place(
 
         hidden_charts = {int(i) for i in sl_spec.get("hide_charts", [])}
         hidden_tables = {int(i) for i in sl_spec.get("hide_tables", [])}
-        to_remove_els.extend(chart_frames[i] for i in hidden_charts)
-        to_remove_els.extend(table_items[i] for i in hidden_tables)
+        bad_hide = sorted(i for i in hidden_charts if not 0 <= i < len(chart_frames)) + sorted(
+            i for i in hidden_tables if not 0 <= i < len(table_items)
+        )
+        if bad_hide:
+            spec_warnings.append(
+                f"Slide {s_idx}: hide_charts / hide_tables 序号 {bad_hide} 超出本页（图表 {len(chart_frames)} 个、"
+                f"表格 {len(table_items)} 个），已忽略"
+            )
+        to_remove_els.extend(chart_frames[i] for i in hidden_charts if 0 <= i < len(chart_frames))
+        to_remove_els.extend(table_items[i] for i in hidden_tables if 0 <= i < len(table_items))
         # Release only relationships owned exclusively by deleted shapes. The
         # package reachability pass then prunes their charts, XLSX and images.
         removed_ids = {v for shape in to_remove_els for node in shape.iter()
@@ -6789,7 +8587,7 @@ def rewrite_deck_in_place(
             and 6000.0 <= (p_box_rm[2] * p_box_rm[3]) <= 0.25 * s_area_total
         ]
         # Refresh kept_slot_items boxes from live world coordinates (after badge widening)
-        live_world_by_el = {el_w: bx_w for _ln_w, el_w, bx_w in _iter_tree_world(sp_tree)}
+        live_world_by_el = {el_w: bx_w for _ln_w, el_w, bx_w in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)}
         kept_slot_items = [
             (ksid_r, kel_r, live_world_by_el.get(kel_r, sp_boxes.get(ksid_r, kbx_r)))
             for ksid_r, kel_r, kbx_r in kept_slot_items
@@ -6799,7 +8597,7 @@ def rewrite_deck_in_place(
             sp_boxes[ksid_r] = kbx_r
 
         # (i) Vertically & horizontally center single badge label inside a <p:grpSp> medallion after its icon pic was removed
-        for _ln_g, grp_el, gbx in list(_iter_tree_world(sp_tree)):
+        for _ln_g, grp_el, gbx in list(_iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)):
             if _ln_g != "grpSp" or not (80.0 <= gbx[2] <= 230.0 and 80.0 <= gbx[3] <= 230.0):
                 continue
             if len(grp_el.findall(f".//{{{P_NS}}}pic")) > 0:
@@ -6928,6 +8726,32 @@ def rewrite_deck_in_place(
                 )
             ]
             moved_sids: set[str] = set()
+
+            def _seated(kel_s: ET._Element, kbx_s: tuple[float, float, float, float]) -> bool:
+                """The text sits on its own filled bar / chip in the same group: it moves with it or not at all
+                (r7_clinic S07: six step labels lifted off their blue bars into a hidden collage's space)."""
+                par_s = kel_s.getparent()
+                if par_s is None or par_s.tag.split("}")[-1] != "grpSp":
+                    return False
+                cx_s, cy_s = kbx_s[0] + kbx_s[2] * 0.5, kbx_s[1] + kbx_s[3] * 0.5
+                for sib in par_s.iter(f"{{{P_NS}}}sp"):
+                    if sib is kel_s or any((t.text or "").strip() for t in sib.iter(f"{{{A_NS}}}t")):
+                        continue
+                    sppr_s = sib.find(f"{{{P_NS}}}spPr")
+                    if sppr_s is None or (
+                        sppr_s.find(f"{{{A_NS}}}solidFill") is None and sppr_s.find(f"{{{A_NS}}}gradFill") is None
+                    ):
+                        continue
+                    sb = live_world_by_el.get(sib)
+                    if (
+                        sb is not None
+                        and sb[0] - 2.0 <= cx_s <= sb[0] + sb[2] + 2.0
+                        and sb[1] - 2.0 <= cy_s <= sb[1] + sb[3] + 2.0
+                        and sb[2] * sb[3] <= 8.0 * max(1.0, kbx_s[2] * kbx_s[3])
+                    ):
+                        return True
+                return False
+
             # Mode A: Directly horizontally-aligned vertical stack beneath OR above each hidden photo
             for px0, py0, pw_p, ph_p in sorted(unfilled_pics, key=lambda b: b[0]):
                 py1 = py0 + ph_p
@@ -6936,6 +8760,7 @@ def rewrite_deck_in_place(
                     for ksid, kel, kbx in kept_slot_items
                     if ksid not in moved_sids
                     and kbx[2] < 400.0
+                    and not _seated(kel, kbx)
                     and (px0 - 18.0 <= (kbx[0] + kbx[2] * 0.5) <= px0 + pw_p + 18.0)
                     and (
                         (py1 - 22.0 <= kbx[1] <= py1 + 175.0)
@@ -7032,8 +8857,46 @@ def rewrite_deck_in_place(
         tbl_specs = {int(k): v for k, v in sl_spec.get("tables", {}).items()}
         tbl_hdr_hex = None if slide_is_dark else str(pal_for_slide.primary)
         for ti, tbl_el in enumerate(table_items):
-            if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(tbl_el, tbl_specs[ti], font_profile, header_bg_hex=tbl_hdr_hex):
+            # Room the table may grow into: down to the first kept text / chart / table / picture under it.
+            tbl_room_h: Optional[float] = None
+            if ti < len(table_boxes):
+                tbx_r = table_boxes[ti]
+                below_tops = [
+                    ob[1]
+                    for ob in (
+                        [kb for _ks, kel_r, kb in kept_slot_items if kel_r.getparent() is not None
+                         and "".join(t.text or "" for t in kel_r.findall(f".//{{{A_NS}}}t")).strip()]
+                        + [cb for c_i, cb in enumerate(chart_boxes) if c_i not in hidden_charts]
+                        + [tb for t_i, tb in enumerate(table_boxes) if t_i != ti and t_i not in hidden_tables]
+                        + [pb for pel_r, pb in pic_items if pel_r.getparent() is not None and pb[2] * pb[3] < 0.6 * s_area_total]
+                    )
+                    if ob[1] >= tbx_r[1] + tbx_r[3] - 4.0
+                    and min(ob[0] + ob[2], tbx_r[0] + tbx_r[2]) - max(ob[0], tbx_r[0]) > 0.2 * min(ob[2], tbx_r[2])
+                ]
+                floor_y = min(below_tops) - 6.0 if below_tops else slide_size_pt[1] - 24.0
+                tbl_room_h = max(tbx_r[3], floor_y - tbx_r[1])
+            tbl_report: dict[str, Any] = {}
+            if ti not in hidden_tables and ti in tbl_specs and update_table_in_place(
+                tbl_el, tbl_specs[ti], font_profile, header_bg_hex=tbl_hdr_hex,
+                max_frame_h_pt=tbl_room_h, report=tbl_report,
+            ):
                 stats["tables_updated"] += 1
+                if tbl_report.get("rows_added"):
+                    stats["table_rows_added"] = stats.get("table_rows_added", 0) + int(tbl_report["rows_added"])
+                if tbl_report.get("rows_dropped"):
+                    n_fit_t = int(tbl_report.get("rows_fit") or 0)
+                    spec_warnings.append(
+                        f"Slide {s_idx} table {ti}: 只放得下 {n_fit_t} 行（含表头，行高≥{_TABLE_MIN_ROW_PT:.0f}pt 才看得清），"
+                        f"多出的 {tbl_report['rows_dropped']} 行没有放：拆成两页（第二页同表头接着写）或合并行"
+                    )
+                    stats.setdefault("table_rows_unplaced", []).append(
+                        {"slide": s_idx, "table_idx": ti, "rows_fit": n_fit_t, "rows_dropped": int(tbl_report["rows_dropped"])}
+                    )
+                if ti < len(table_boxes) and tbl_report.get("rows_added"):
+                    ext_t = tbl_el.find(f"{{{P_NS}}}xfrm/{{{A_NS}}}ext")
+                    if ext_t is not None:
+                        tb_old = table_boxes[ti]
+                        table_boxes[ti] = (tb_old[0], tb_old[1], tb_old[2], int(ext_t.get("cy", "0") or 0) / EMU_PER_PT)
                 if ti < len(table_boxes):
                     tx0, ty0, tw_b, th_b = table_boxes[ti]
                     tbl_node = tbl_el.find(f".//{{{A_NS}}}tbl")
@@ -7072,8 +8935,8 @@ def rewrite_deck_in_place(
                     )
                     if 12.0 <= new_th_b < th_b - 4.0:
                         table_boxes[ti] = (tx0, ty0, tw_b, new_th_b)
-                        live_tbl_world = {el_tw: bx_tw for _ln_tw, el_tw, bx_tw in _iter_tree_world(sp_tree)}
-                        for ln_hl, el_hl, bx_hl in list(_iter_tree_world(sp_tree)):
+                        live_tbl_world = {el_tw: bx_tw for _ln_tw, el_tw, bx_tw in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)}
+                        for ln_hl, el_hl, bx_hl in list(_iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)):
                             if ln_hl != "sp" or el_hl.getparent() is None:
                                 continue
                             sx0, sy0, sw0, sh0 = live_tbl_world.get(el_hl, bx_hl)
@@ -7094,13 +8957,16 @@ def rewrite_deck_in_place(
                                 _shift_shape_world_pt(el_hl, dh=round(target_sh - sh0, 1))
 
         # 4. Native Excel charts (+ chart-over-title collision clearance, 3D pedestal & peak callout badge)
-        live_pre_chart_world = {el_pc: bx_pc for _ln_pc, el_pc, bx_pc in _iter_tree_world(sp_tree)}
+        live_pre_chart_world = {el_pc: bx_pc for _ln_pc, el_pc, bx_pc in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)}
         kept_slot_items = [
             (ks_pc, ke_pc, live_pre_chart_world.get(ke_pc, sp_boxes.get(ks_pc, kb_pc)))
             for ks_pc, ke_pc, kb_pc in kept_slot_items
             if ke_pc.getparent() is not None
         ]
-        ch_specs = {int(k): v for k, v in sl_spec.get("charts", {}).items()}
+        ch_raw = sl_spec.get("charts") or {}
+        # A list ("charts": [...]) addresses the slide's charts in order, like keys "0", "1", ...
+        ch_items = enumerate(ch_raw) if isinstance(ch_raw, list) else (ch_raw.items() if isinstance(ch_raw, dict) else [])
+        ch_specs = {int(k): v for k, v in ch_items if str(k).lstrip("-").isdigit() and isinstance(v, dict)}
         for ci, (c_part, x_part) in enumerate(chart_items):
             if ci in hidden_charts:
                 continue
@@ -7175,11 +9041,25 @@ def rewrite_deck_in_place(
                 or c_spec_i.get("series") is not None
             ):
                 if c_spec_i.get("categories") is not None or c_spec_i.get("series") is not None:
-                    c_issues = validate_chart_data(c_spec_i)
+                    c_issues = validate_chart_data(c_spec_i, reject_all_zero=True)
                     if c_issues:
                         chart_data_errors.append({"slide": s_idx, "chart_idx": ci, "issues": c_issues})
                         continue
-            if update_chart_in_place(
+            chart_notes: list[str] = []
+            chart_bd = None
+            try:  # what the page shows behind the frame (the gate's own resolver), for line width / series contrast
+                if ci < len(chart_frames):
+                    chart_bd = _chart_fit.frame_backdrop(zmap, sp_part, sl_root, chart_frames[ci])
+            except Exception:  # noqa: BLE001  (advisory: no backdrop, no contrast fix)
+                chart_bd = None
+            try:  # how many categories the template chart drew (a one-bar chart leaves room beside its bar)
+                n_cat_tpl = max(
+                    (len(i.get("old_vals") or []) for i in _chart_fit.series_infos(ET.fromstring(zmap[c_part]))),
+                    default=0,
+                )
+            except Exception:  # noqa: BLE001
+                n_cat_tpl = 0
+            chart_ok = update_chart_in_place(
                 zmap,
                 c_part,
                 x_part,
@@ -7190,8 +9070,31 @@ def rewrite_deck_in_place(
                 ct_defaults=ct_defaults,
                 chart_box_pt=c_box_i,
                 suppress_internal_title=has_overlapping_header_slot,
-            ):
+                notes=chart_notes,
+                slide_w_pt=slide_size_pt[0],
+                deck_state=deck_chart_kinds,
+                page=s_idx,
+                backdrop=chart_bd,
+            )
+            for c_note in chart_notes:
+                spec_warnings.append(f"Slide {s_idx} chart {ci}: {c_note}")
+                stats.setdefault("chart_text_unplaced", []).append({"slide": s_idx, "chart_idx": ci, "note": c_note})
+            if chart_ok:
                 stats["charts_updated"] += 1
+                if (
+                    ci < len(chart_frames) and c_box_i is not None
+                    and any(str(n).startswith("chart_type auto：") for n in chart_notes)
+                ):
+                    n_left = _drop_retyped_chart_leftovers(sl_root, chart_frames[ci], c_box_i)
+                    if n_left:
+                        stats["chart_leftovers_removed"] = stats.get("chart_leftovers_removed", 0) + n_left
+                n_cat_new = len(c_spec_i.get("categories") or []) if isinstance(c_spec_i, dict) else 0
+                if c_box_i is not None and n_cat_tpl and n_cat_new > n_cat_tpl:
+                    try:
+                        if _clear_plot_for_side_labels(zmap, c_part, c_box_i, kept_slot_items):
+                            stats["chart_plots_narrowed"] = stats.get("chart_plots_narrowed", 0) + 1
+                    except Exception:  # noqa: BLE001 - advisory
+                        pass
                 # Auto-remove floating donor pie-callout text boxes colliding inside rewritten standalone chart plot box
                 if isinstance(c_spec_i, dict) and c_spec_i.get("chart_type") not in (None, "", "auto") and c_box_i is not None:
                     cx0_o, cy0_o, cw_o, ch_o = c_box_i
@@ -7200,6 +9103,16 @@ def rewrite_deck_in_place(
                             continue
                         raw_cv = by_key.get(sid_co)
                         if isinstance(raw_cv, dict) and raw_cv.get("keep_over_chart"):
+                            continue
+                        cv_txt = raw_cv.get("t") if isinstance(raw_cv, dict) else raw_cv
+                        if isinstance(cv_txt, list):
+                            cv_txt = "".join(str(x) for x in cv_txt)
+                        if cv_txt and (
+                            (isinstance(raw_cv, dict) and len(raw_cv) > 1)
+                            or re.sub(r"\s+", "", str(cv_txt)) != re.sub(r"\s+", "", orig_slot_texts.get(sid_co, ""))
+                        ):
+                            # the spec wrote this callout itself (r7_clinic S06: "58% 非常满意" beside the donut);
+                            # only the template's own leftover callouts go
                             continue
                         bx_co = sp_boxes.get(sid_co)
                         if bx_co and bx_co[2] < cw_o * 0.62 and bx_co[3] < ch_o * 0.48:
@@ -7314,6 +9227,73 @@ def rewrite_deck_in_place(
                             )
                             sp_tree.append(badge_sp)
 
+        if headline_pending:
+            t_sid_hl = str(title_plan_s.get("title_slot") or "")
+            t_box_hl = sp_boxes.get(t_sid_hl) if t_sid_hl else None
+            max_sp_id += 1
+            hl_box = place_headline_strip(
+                sp_tree,
+                headline_txt,
+                slide_size_pt,
+                shape_id=max_sp_id,
+                font_family=str(fp_coerced.get("heading_ea") or fp_coerced.get("body_bold_ea") or "HarmonyOS Sans SC Bold"),
+                color_hex="F8FAFC" if slide_is_dark else "1F2937",
+                anchor_x=t_box_hl[0] if t_box_hl else None,
+                ph_boxes=ph_boxes_s,
+            )
+            if hl_box is not None:
+                stats.setdefault("headlines_placed", []).append({"slide": s_idx, "strip_box": list(hl_box)})
+            else:
+                spec_warnings.append(headline_unplaced_fix(
+                    s_idx, headline_txt, list(c_sl_entry.get("slots") or []), by_key, hide_slot_ids,
+                    title_plan_s, c_scenes_by_no.get(s_idx, "") or "",
+                ))
+                stats.setdefault("headlines_unplaced", []).append(s_idx)
+
+        # Text the fit shrank below the gate's readability floor: say so now, with the character count that fits the
+        # frame at the readable size (a one-pass filler shortens it instead of meeting small_body_text at the gate).
+        try:
+            roles_sw = {
+                str(sm.get("slot_id")): str(sm.get("role_hint") or "")
+                for sm in (c_sl_entry.get("slots") or []) if isinstance(sm, dict)
+            }
+            live_sw = {el_w: bx_w for _l_w, el_w, bx_w in _iter_tree_world(sp_tree, ph_boxes=ph_boxes_s)}
+            written_sw = [
+                (k_sid, k_el, live_sw.get(k_el, k_bx)) for k_sid, k_el, k_bx in kept_slot_items
+                if k_sid in rewritten_slot_ids and k_el.getparent() is not None
+            ]
+            tables_sw = [
+                (t_i, t_el, live_sw.get(t_el, table_boxes[t_i] if t_i < len(table_boxes) else (0.0, 0.0, 0.0, 0.0)))
+                for t_i, t_el in enumerate(table_items) if t_i in tbl_specs and t_i not in hidden_tables
+            ]
+            for rec_sw in slide_shrink_records(
+                s_idx, c_scenes_by_no.get(s_idx, ""), written_sw, roles_sw, slide_size_pt, tables_sw,
+                n_slides=len(slide_parts), spec_vals=by_key,
+            ):
+                spec_warnings.append(rec_sw["msg"])
+                stats.setdefault("text_below_gate", []).append(shrink_stat(rec_sw))
+        except Exception:  # advisory: never break the rewrite
+            pass
+
+        # Nav bar: the template's highlighted tab (pill / arrow / white bold text) moves to this page's chapter.
+        try:
+            nav_rec = _move_nav_highlight_on_slide(
+                s_idx, sl_spec, spec, c_data, sp_tree, kept_slot_items, ph_boxes_s,
+            )
+            if nav_rec is not None:
+                stats.setdefault("nav_highlight", []).append(nav_rec)
+        except Exception:  # advisory: never break the rewrite
+            pass
+
+        nowrap_number_badges(sl_root)
+        try:  # template animations (also mc:AlternateContent-wrapped) go: they may point at shapes hidden above
+            from ..assembler.ooxml_splicer import strip_slide_timing
+
+            n_tm = strip_slide_timing(sl_root)
+            if n_tm:
+                stats["timing_stripped"] = int(stats.get("timing_stripped", 0)) + n_tm
+        except Exception:  # noqa: BLE001 - advisory
+            pass
         zmap[sp_part] = ET.tostring(sl_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
         zmap[rels_p] = ET.tostring(sl_rels, xml_declaration=True, encoding="UTF-8", standalone="yes")
 
@@ -7386,6 +9366,20 @@ def rewrite_deck_in_place(
             sl_rels_g,
             slide_size_pt,
         )
+        try:
+            relieved_g = _relieve_header_collisions(sl_root_g)
+        except Exception:  # noqa: BLE001 - advisory
+            relieved_g = 0
+        if relieved_g:
+            stats["header_titles_shrunk"] = stats.get("header_titles_shrunk", 0) + relieved_g
+            autofit_cnt_g += relieved_g
+        try:
+            twins_g = _sync_twin_text_layers(sl_root_g)
+        except Exception:  # noqa: BLE001 - advisory
+            twins_g = 0
+        if twins_g:
+            stats["twin_text_layers_synced"] = stats.get("twin_text_layers_synced", 0) + twins_g
+            autofit_cnt_g += twins_g
         healed_cnt_g = _heal_slide_local_text_contrast(
             zmap,
             sp_part_g,
@@ -7408,7 +9402,16 @@ def rewrite_deck_in_place(
     slim_stats = _slim_oversized_package_media(zmap)
     stats["media_slimmed"] = slim_stats["media_slimmed"]
     stats["media_bytes_saved"] = slim_stats["media_bytes_saved"]
+    vendor_scrub = _run_vendor_scrub(zmap)
+    if vendor_scrub is not None:
+        stats["vendor_scrub"] = vendor_scrub
 
+    # Last structural pass: every removal above (hide_pics / hide_slots, scrubs, TOC drops, sanitizer logos) may have
+    # left a connector glued to a deleted shape, which PowerPoint refuses to open (MISSING_CONNECTOR_TARGET).
+    stats["connector_heal"] = heal_package_connectors(zmap, prior_connector_ids)
+    pp_heal = heal_powerpoint_blockers(zmap)
+    if any(pp_heal.values()):
+        stats["powerpoint_blocker_heal"] = pp_heal
     stats.pop("_defocused_bg_parts", None)
     dest_p.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(dest_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
@@ -7416,7 +9419,9 @@ def rewrite_deck_in_place(
             zout.writestr(k, v)
 
     c_for_visual = c_data if isinstance(c_data, dict) else extract_slot_contract(src_p)
-    audit = audit_faithful_pptx(dest_p, extra_forbidden=merged_extra_forbidden, contract=c_for_visual)
+    audit = audit_faithful_pptx(
+        dest_p, extra_forbidden=merged_extra_forbidden, contract=c_for_visual, template_texts=template_lines
+    )
     visual_audit = verify_visual_assets(spec, c_for_visual, mode=eff_visual_mode)
     audit["visual_audit"] = visual_audit
     audit["visual_issues"] = int(visual_audit.get("visual_issues", 0))
@@ -7439,16 +9444,472 @@ def rewrite_deck_in_place(
 rewrite_assembled_deck = rewrite_deck_in_place
 
 
+# ---- template leak audit (vendor marks, placeholder phrases, template brands) -------------------------------------
+
+def _paragraph_texts(el: ET._Element) -> list[str]:
+    out: list[str] = []
+    for p_el in el.findall(f".//{{{A_NS}}}p"):
+        t = "".join(t.text or "" for t in p_el.findall(f".//{{{A_NS}}}t")).strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def _leak(slide: Optional[int], where: str, token: str, sample: str, part: str, **extra: Any) -> dict[str, Any]:
+    sample_c = _clip(sample)
+    rec: dict[str, Any] = {
+        "slide": slide,
+        "pattern": token,
+        "token": token,
+        "where": where,
+        "part": part,
+        "sample": sample_c,
+        "fix": _leak_fix(where, slide, sample_c, token, part),
+    }
+    rec.update(extra)
+    return rec
+
+
+def _window(text: str, needle: str, pad: int = 8) -> str:
+    i = text.lower().find(needle.lower())
+    if i < 0:
+        return text
+    return text[max(0, i - pad): i + len(needle) + pad]
+
+
+def _template_signature_lines(contract: Optional[dict[str, Any]]) -> list[str]:
+    """Vendor advert lines the template itself carried ('制作PPT就找X', 'X团队PPT比赛设计案例'): forbidden in the output.
+    A custom user template's own lines are the user's, so they are not collected."""
+    if not isinstance(contract, dict) or contract.get("custom_user_template"):
+        return []
+    out: list[str] = []
+    for sl in contract.get("slides") or []:
+        for slot in (sl.get("slots") or []) if isinstance(sl, dict) else []:
+            if not isinstance(slot, dict):
+                continue
+            for ln in re.split(r"[\r\n\v]+", str(slot.get("text") or "")):
+                ln = ln.strip()
+                if len(ln) >= 4 and is_signature_line(ln) and ln not in out:
+                    out.append(ln)
+    return out
+
+
+# ---- template-origin evidence: was a word in the finished deck already in the template, or did the filler write it?
+
+def _norm_line(text: Any) -> str:
+    return re.sub(r"\s+", "", str(text or "")).lower()
+
+
+class TemplateText:
+    """The template's own visible text (the deck before the filler wrote anything).
+
+    Vendor marks and the scrubber's fictional stand-ins are only defects when they came from the template; the same
+    word in text the filler wrote is the user's content (a real name 陈慧灵, a credit 图片来源：视觉中国)."""
+
+    def __init__(self, lines: Any) -> None:
+        self.lines = {n for n in (_norm_line(x) for x in (lines or [])) if n}
+        self.blob = "\n".join(sorted(self.lines))
+
+    def __bool__(self) -> bool:
+        return bool(self.lines)
+
+    def carries(self, text: str, token: str, pad: int = 2) -> bool:
+        """``token`` inside ``text`` came from the template: the whole line is template text, or the token with up to
+        ``pad`` characters of its own context on each side is (a filler who rewrote the rest of a template line kept
+        that part). A token that is the whole line must be a whole template line."""
+        nt, tok = _norm_line(text), _norm_line(token)
+        if not tok or tok not in self.blob:
+            return False
+        if nt in self.lines:
+            return True
+        i = nt.find(tok)
+        while i >= 0:
+            lo, hi = max(0, i - pad), min(len(nt), i + len(tok) + pad)
+            if (lo, hi) == (i, i + len(tok)):
+                if tok in self.lines:
+                    return True
+            elif nt[lo:hi] in self.blob:
+                return True
+            i = nt.find(tok, i + 1)
+        return False
+
+
+def _slide_visible_texts(root: ET._Element, zmap: dict[str, bytes], r_map: dict[str, str]) -> list[tuple[str, str]]:
+    """(where, paragraph text) for every text paragraph of a slide: shapes, table cells and chart text."""
+    visible: list[tuple[str, str]] = []
+    for sp in root.findall(f".//{{{P_NS}}}sp"):
+        visible += [("text", t) for t in _paragraph_texts(sp)]
+    for tc in root.findall(f".//{{{A_NS}}}tc"):
+        visible += [("table", t) for t in _paragraph_texts(tc)]
+    for ch_ref in root.findall(f".//{{{C_NS}}}chart"):
+        cp = r_map.get(ch_ref.get(f"{{{R_NS}}}id", ""), "")
+        if cp and cp in zmap:
+            try:
+                ch_root = ET.fromstring(zmap[cp])
+            except ET.XMLSyntaxError:
+                continue
+            for node in ch_root.iter(f"{{{A_NS}}}t", f"{{{C_NS}}}v"):
+                if node.text and node.text.strip():
+                    visible.append(("chart", node.text.strip()))
+    return visible
+
+
+def deck_template_lines(zmap: dict[str, bytes]) -> list[str]:
+    """Every visible text paragraph of a deck's slides (shapes, tables, charts): the template text a filler starts
+    from when this is the assembled deck."""
+    out: list[str] = []
+    slide_parts, _size = _slide_paths_and_size(zmap)
+    for sp_part in slide_parts:
+        try:
+            root = ET.fromstring(zmap[sp_part])
+        except ET.XMLSyntaxError:
+            continue
+        r_map: dict[str, str] = {}
+        rels_p = _rels_path(sp_part)
+        if rels_p in zmap:
+            for r_el in ET.fromstring(zmap[rels_p]):
+                if r_el.get("TargetMode") != "External":
+                    r_map[r_el.get("Id") or ""] = _resolve_rel(sp_part, r_el.get("Target", ""))
+        out += [t for _w, t in _slide_visible_texts(root, zmap, r_map)]
+    return out
+
+
+def _contract_template_lines(contract: Optional[dict[str, Any]]) -> list[str]:
+    """Template text recorded in a slot contract: slot text, table cells, chart titles / categories / series."""
+    if not isinstance(contract, dict):
+        return []
+    out: list[str] = []
+    for sl in contract.get("slides") or []:
+        if not isinstance(sl, dict):
+            continue
+        for slot in sl.get("slots") or []:
+            if isinstance(slot, dict):
+                out += re.split(r"[\r\n\v]+", str(slot.get("text") or ""))
+                out += [str(p) for p in slot.get("paragraphs") or []]
+        for tb in sl.get("tables") or []:
+            for row in (tb.get("preview") or []) if isinstance(tb, dict) else []:
+                out += [str(c) for c in row or []]
+        for ch in sl.get("charts") or []:
+            if isinstance(ch, dict):
+                out += [str(ch.get("title") or "")] + [str(c) for c in ch.get("categories") or []]
+                out += [str(se.get("name") or "") for se in ch.get("series") or [] if isinstance(se, dict)]
+    return out
+
+
+def template_text_for_audit(
+    pptx_path: Optional[str | Path], contract: Optional[dict[str, Any]], template_texts: Optional[Any] = None
+) -> Optional[TemplateText]:
+    """The template text the audited deck was filled from: lines given by the caller (rewrite reads them from the
+    assembled deck before filling), the contract's slot text, and the contract's source deck when it is another file
+    than ``pptx_path``. None when nothing is known (every vendor mark then counts as the template's).
+
+    Other audits use it the same way: ``tmpl.carries(line, token)`` is True when ``token`` in ``line`` came from the
+    template (a leak); False means the filler wrote it (a warning at most)."""
+    lines: list[str] = [str(x) for x in (template_texts or [])]
+    lines += _contract_template_lines(contract)
+    src = str((contract or {}).get("source_pptx") or "") if isinstance(contract, dict) else ""
+    if src and template_texts is None and pptx_path is not None:
+        try:
+            src_p = Path(src).resolve()
+            if src_p.is_file() and src_p != Path(pptx_path).resolve():
+                with zipfile.ZipFile(str(src_p), "r") as z_src:
+                    src_map = {n: z_src.read(n) for n in z_src.namelist() if n.endswith((".xml", ".rels"))}
+                lines += deck_template_lines(src_map)
+        except (OSError, zipfile.BadZipFile, KeyError, ET.XMLSyntaxError):
+            pass
+    tmpl = TemplateText(lines)
+    return tmpl if tmpl else None
+
+
+# The agreed fictional stand-ins (privacy.vendor_lexicon: 张三 / 示例大学 / 示例团队, 示例设计, 李四 ...): left in
+# template text they are fields the filler has not filled yet.
+_FICTION_VALUE_RE = FICTIONAL_VALUE_RE
+# The whole word a stand-in starts (up to the next space / punctuation, at most 16 characters).
+_FICTION_WORD_RE = re.compile(r"[^\s，。；、,.;:：()（）「」“”\"'|/]{1,16}")
+# Template brand words that are also real names a user may write (the template's school): judged by origin like
+# vendor marks.
+_REAL_NAME_PATTERNS: frozenset[str] = frozenset({"广西民族大学"})
+
+
+def _must_fill_fix(slide: int, sample: str) -> str:
+    return (
+        f"第{slide}页「{sample}」还没填，换成你的内容（在 rewrite_spec 第{slide}页找到这个槽位写真实内容；"
+        f"用不上就写空字符串或加入 hide_slots）"
+    )
+
+
+def _outline_user_text(contract: Optional[dict[str, Any]]) -> str:
+    """Every text value of the outline embedded in the contract: what the user wrote (their own '汇报人：张三')."""
+    ob = contract.get("outline") if isinstance(contract, dict) else None
+    out: list[str] = []
+
+    def walk(v: Any, key: str = "") -> None:
+        if key in ("path", "scene", "mode", "genre", "page_map", "layout", "src"):
+            return
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                walk(x, str(k))
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, key)
+
+    if isinstance(ob, dict):
+        walk(ob)
+    return _norm_line("\n".join(out))
+
+
+def _must_fill_records(
+    s_idx: int, sp_part: str, root: ET._Element, tmpl: Optional[TemplateText], user_text: str = ""
+) -> list[dict[str, Any]]:
+    """Fields still holding a must-fill marker ('<必填：汇报人>', always) or a fictional stand-in the template carried
+    ('主讲人：张三' / '公司名称：示例团队' left as assembled; only judged when the template text is known).
+
+    A stand-in the user's own outline also writes (``user_text``: an outline whose cover says '汇报人：张三') is the
+    user's value, filled as intended, even where the template's sample happened to carry the same name."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cands: list[tuple[str, str]] = []
+    for sp in root.findall(f".//{{{P_NS}}}sp"):
+        nv = sp.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+        if nv is not None and nv.get("hidden") in ("1", "true"):
+            continue
+        cands += [("text", t) for t in _paragraph_texts(sp)]
+    for tc in root.findall(f".//{{{A_NS}}}tc"):
+        cands += [("table", t) for t in _paragraph_texts(tc)]
+    for where, txt in cands:
+        if MUST_FILL_MARK in txt:
+            token = MUST_FILL_MARK
+        elif tmpl is not None:
+            token = next(
+                (
+                    m.group(0) for m in _FICTION_VALUE_RE.finditer(txt)
+                    # The user check compares the whole stand-in word ('示例科技有限公司'), not just a lookahead
+                    # match such as '示例': an outline that says '示例数据' does not fill a template company name.
+                    if tmpl.carries(txt, m.group(0))
+                    and not (user_text and _norm_line((_FICTION_WORD_RE.match(txt, m.start()) or m).group(0)) in user_text)
+                ),
+                "",
+            )
+        else:
+            token = ""
+        if not token or txt in seen:
+            continue
+        seen.add(txt)
+        sample = _clip(txt)
+        out.append({
+            "slide": s_idx, "code": "must_fill_unfilled", "where": where, "token": token, "sample": sample,
+            "part": sp_part, "fix": _must_fill_fix(s_idx, sample),
+        })
+    return out
+
+
+def _vendor_warning(slide: int, where: str, token: str, sample: str, part: str) -> dict[str, Any]:
+    sample_c = _clip(sample)
+    return {
+        "slide": slide, "type": "vendor_like_text", "severity": "warning", "where": where, "token": token,
+        "sample": sample_c, "part": part,
+        "detail": f"第{slide}页「{sample_c}」含有模板店铺也用过的词「{token}」，模板原文里没有这段，按你写的内容处理",
+        "fix": f"如果「{token}」是你自己的内容（人名、署名、引用）就保留；如果是从模板抄来的，把第{slide}页这段改成你的内容",
+    }
+
+
+def _vendor_names(root: ET._Element) -> list[str]:
+    """Shape names / alt text / titles (``p:cNvPr``) that carry a vendor mark."""
+    names: list[str] = []
+    for nv in root.iter(f"{{{P_NS}}}cNvPr"):
+        for attr in ("name", "descr", "title"):
+            v = (nv.get(attr) or "").strip()
+            if v and find_vendor_hits(v, where="name") and v not in names:
+                names.append(v)
+    return names
+
+
+def _slide_template_leaks(
+    s_idx: int,
+    sp_part: str,
+    root: ET._Element,
+    zmap: dict[str, bytes],
+    r_map: dict[str, str],
+    patterns: list[str],
+    *,
+    texts: list[str],
+    tbl_texts: list[str],
+    chart_texts: list[str],
+    tmpl: Optional[TemplateText] = None,
+    origin_patterns: frozenset[str] | set[str] = frozenset(),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every template leak on one slide, each with the page, where it is, the token and a fix line; plus warnings.
+
+    Vendor marks (privacy.vendor_lexicon) in shape text, table cells and chart text are leaks when they came from the
+    template (``tmpl.carries``; every mark counts when the template text is unknown). The same word in text the
+    filler wrote is the user's content: a warning (``vendor_like_text``), never a leak. Shape names / alt text are
+    always the template's (one aggregated record per slide). Forbidden placeholder phrases and the template's vendor
+    advert lines keep the one-record-per-pattern-per-slide rule; patterns in ``origin_patterns`` (the template's
+    detected brands, its school) are judged by origin like vendor marks. The must-fill marker is reported by
+    `_must_fill_records`, not here.
+    """
+    out: list[dict[str, Any]] = []
+    warns: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    visible = _slide_visible_texts(root, zmap, r_map)
+    hard_tokens: list[str] = []
+    warn_tokens: list[str] = []
+    for where, txt in visible:
+        hits = find_vendor_hits(txt)
+        if not hits:
+            continue
+        key = (where, txt.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        if tmpl is None or any(tmpl.carries(txt, h) for h in hits):
+            hard_tokens += hits
+            out.append(_leak(s_idx, where, hits[0], txt, sp_part, tokens=sorted(set(hits))))
+        else:
+            warn_tokens += hits
+            warns.append(_vendor_warning(s_idx, where, hits[0], txt, sp_part))
+
+    sources = (("text", texts), ("table", tbl_texts), ("chart", chart_texts))
+    for pat in patterns:
+        pl = pat.lower()
+        if pat == MUST_FILL_MARK:
+            continue  # reported as must_fill_unfilled
+        by_origin = tmpl is not None and pat in origin_patterns
+        if any(pl in v.lower() or v.lower() in pl for v in hard_tokens + (warn_tokens if by_origin else [])):
+            continue  # already reported as a vendor mark on this page
+        if by_origin:
+            # Every line holding the word is judged: one the template carried is a leak, even when the filler also
+            # wrote the word elsewhere on the page; only when none did is it the filler's (one warning).
+            paras = [(w, t) for w, t in visible if pl in t.lower()]
+            carried = next(((w, t) for w, t in paras if tmpl.carries(t, pat)), None)
+            if carried is not None:
+                out.append(_leak(s_idx, carried[0], pat, _window(carried[1], pat), sp_part))
+            elif paras:
+                warns.append(_vendor_warning(s_idx, paras[0][0], pat, paras[0][1], sp_part))
+            else:
+                hit_src = next(((w, s) for w, strs in sources for s in strs if pl in s.lower()), None)
+                if hit_src is not None and not tmpl.carries(hit_src[1], pat):
+                    warns.append(_vendor_warning(s_idx, hit_src[0], pat, hit_src[1], sp_part))
+                elif hit_src is not None:
+                    out.append(_leak(s_idx, hit_src[0], pat, _window(hit_src[1], pat), sp_part))
+            continue
+        for where, strs in sources:
+            hit = next((s for s in strs if pl in s.lower()), None)
+            if hit is None:
+                continue
+            out.append(_leak(s_idx, where, pat, _window(hit, pat), sp_part))
+            break
+
+    names = _vendor_names(root)
+    if names:
+        tok = find_vendor_hits(names[0], where="name")[0]
+        out.append(_leak(s_idx, "shape_name", tok, names[0], sp_part, count=len(names), samples=[_clip(n) for n in names[:3]]))
+    return out, warns
+
+
+def _package_vendor_leaks(zmap: dict[str, bytes], slide_parts: list[str]) -> list[dict[str, Any]]:
+    """Vendor marks outside the slides: layout / master decoration text and names, and theme names.
+
+    Each layout/master record names the first slide that uses it, so the filler knows which page shows it.
+    Placeholder prompt text on layouts is not visible on slides and is not checked.
+    """
+    layout_master: dict[str, str] = {}
+    for part in zmap:
+        if part.startswith("ppt/slideLayouts/slideLayout") and part.endswith(".xml") and _rels_path(part) in zmap:
+            for r_el in ET.fromstring(zmap[_rels_path(part)]):
+                if (r_el.get("Type") or "").endswith("/slideMaster"):
+                    layout_master[part] = _resolve_rel(part, r_el.get("Target", ""))
+    first_user: dict[str, int] = {}
+    for s_idx, sp_part in enumerate(slide_parts, start=1):
+        rels_p = _rels_path(sp_part)
+        if rels_p not in zmap:
+            continue
+        for r_el in ET.fromstring(zmap[rels_p]):
+            if (r_el.get("Type") or "").endswith("/slideLayout"):
+                lay = _resolve_rel(sp_part, r_el.get("Target", ""))
+                first_user.setdefault(lay, s_idx)
+                if lay in layout_master:
+                    first_user.setdefault(layout_master[lay], s_idx)
+
+    out: list[dict[str, Any]] = []
+    for part in sorted(zmap):
+        if not part.endswith(".xml"):
+            continue
+        if part.startswith("ppt/theme/theme"):
+            t_root = ET.fromstring(zmap[part])
+            for el in [t_root] + [
+                x for tag in ("clrScheme", "fontScheme", "fmtScheme") for x in t_root.iter(f"{{{A_NS}}}{tag}")
+            ]:
+                nm = (el.get("name") or "").strip()
+                hits = find_vendor_hits(nm, where="name")
+                if hits:
+                    out.append(_leak(None, "theme_name", hits[0], nm, part))
+                    break
+            continue
+        if part.startswith("ppt/slideLayouts/slideLayout"):
+            kind = "layout"
+        elif part.startswith("ppt/slideMasters/slideMaster"):
+            kind = "master"
+        else:
+            continue
+        slide = first_user.get(part)
+        root = ET.fromstring(zmap[part])
+        seen: set[str] = set()
+        for sp in root.iter(f"{{{P_NS}}}sp"):
+            if sp.find(f".//{{{P_NS}}}ph") is not None:
+                continue
+            for txt in _paragraph_texts(sp):
+                hits = find_vendor_hits(txt)
+                if hits and txt.lower() not in seen:
+                    seen.add(txt.lower())
+                    out.append(_leak(slide, f"{kind}_text", hits[0], txt, part))
+        c_sld = root.find(f"{{{P_NS}}}cSld")
+        c_name = (c_sld.get("name") or "").strip() if c_sld is not None else ""
+        names = ([c_name] if c_name and find_vendor_hits(c_name, where="name") else []) + _vendor_names(root)
+        if names:
+            tok = find_vendor_hits(names[0], where="name")[0]
+            out.append(
+                _leak(slide, f"{kind}_name", tok, names[0], part, count=len(names), samples=[_clip(n) for n in names[:3]])
+            )
+    return out
+
+
 def audit_faithful_pptx(
     pptx_path: str | Path,
     *,
     extra_forbidden: Optional[list[str]] = None,
     contract: Optional[dict[str, Any]] = None,
+    template_texts: Optional[list[str]] = None,
 ) -> dict[str, Any]:
-    """Audit rewritten PPTX for template leaks, middle dots, structural mismatches, blank voids, duplicate charts, and OOXML health."""
+    """Audit rewritten PPTX for template leaks, middle dots, structural mismatches, blank voids, duplicate charts, and OOXML health.
+
+    ``template_texts`` are the visible text lines of the deck the filler started from (`deck_template_lines` of the
+    assembled deck); with the contract's slot text they tell template text from the filler's own words:
+
+    - ``leaks`` (hard): template text left in the deck, including vendor marks the template carried.
+    - ``vendor_warnings`` (never hard): a vendor-like word in text the filler wrote (a real name, a credit).
+    - ``must_fill_unfilled`` (hard): a '<必填：…>' marker, or a fictional stand-in (张三 / 示例大学 / 示例团队) the
+      assembled template carried, still in the deck.
+    """
     p = Path(pptx_path)
     patterns = list(FORBIDDEN_PATTERNS) + [str(x) for x in (extra_forbidden or []) if str(x).strip()]
+    patterns += _template_signature_lines(contract)
+    patterns = list(dict.fromkeys(patterns))  # one word listed twice is still one leak
+    tmpl = template_text_for_audit(p, contract, template_texts)
+    # Unfilled fictional stand-ins are judged against the fillable slots when the contract lists them: text the spec
+    # cannot reach (a decoration outside every slot) must not block with a fix the filler cannot apply.
+    fill_tmpl = TemplateText(_contract_template_lines(contract)) or tmpl
+    user_fill_text = _outline_user_text(contract)
+    origin_patterns = set(_REAL_NAME_PATTERNS) | {
+        str(b).strip()
+        for b in ((contract.get("detected_donor_brands") if isinstance(contract, dict) else None) or [])
+        if str(b).strip() and not str(b).startswith("logo:")
+    }
     leaks: list[dict[str, Any]] = []
+    vendor_warnings: list[dict[str, Any]] = []
+    must_fill_unfilled: list[dict[str, Any]] = []
     middle_dots = 0
     timing_nodes = 0
     audio_parts = 0
@@ -7651,9 +10112,13 @@ def audit_faithful_pptx(
                             chart_fingerprints[fp_key] = (s_idx, cp_a)
         full_s = "\n".join(texts + tbl_texts + chart_texts)
         middle_dots += full_s.count("\u00b7") + full_s.count("\u30fb")
-        for pat in patterns:
-            if pat.lower() in full_s.lower():
-                leaks.append({"slide": s_idx, "pattern": pat})
+        s_leaks, s_warns = _slide_template_leaks(
+            s_idx, sp_part, root, zmap, r_map_aud, patterns, texts=texts, tbl_texts=tbl_texts, chart_texts=chart_texts,
+            tmpl=tmpl, origin_patterns=origin_patterns,
+        )
+        leaks.extend(s_leaks)
+        vendor_warnings.extend(s_warns)
+        must_fill_unfilled.extend(_must_fill_records(s_idx, sp_part, root, fill_tmpl, user_fill_text))
 
     for ch_part, blob in zmap.items():
         if ch_part.startswith(("ppt/charts/", "ppt/theme/theme")) and ch_part.endswith(".xml"):
@@ -7679,6 +10144,8 @@ def audit_faithful_pptx(
                 if ak in (f"{{{R_NS}}}embed", f"{{{R_NS}}}link", f"{{{R_NS}}}id") and av not in aux_rids:
                     unmapped_rids += 1
 
+    leaks.extend(_package_vendor_leaks(zmap, slide_parts))
+
     sorted_unverified = sorted(unverified_fonts)
     priv = audit_pptx_privacy(p)
     privacy_issues = int(priv.get("privacy_issues", 0))
@@ -7687,6 +10154,8 @@ def audit_faithful_pptx(
         "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
         "leaks": leaks,
         "leak_count": len(leaks),
+        "vendor_warnings": vendor_warnings,
+        "must_fill_unfilled": must_fill_unfilled,
         "middle_dots": middle_dots,
         "timing_nodes": timing_nodes,
         "audio_parts": audio_parts,
@@ -7701,6 +10170,7 @@ def audit_faithful_pptx(
         "privacy_issues": privacy_issues,
         "hard_issues": (
             len(leaks)
+            + len(must_fill_unfilled)
             + middle_dots
             + timing_nodes
             + audio_parts

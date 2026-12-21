@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import ssl
+import sys
 import tempfile
 import time
 import urllib.error
@@ -43,6 +44,391 @@ def _is_modelscope_url(url: str) -> bool:
     return host == "modelscope.cn" or host.endswith(".modelscope.cn")
 
 
+def _json_file_ok(path: Path) -> bool:
+    try:
+        json.loads(path.read_text(encoding="utf-8"))
+        return True
+    except (OSError, ValueError):  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        return False
+
+
+def _starts_like_zip(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(4) == b"PK\x03\x04"
+    except OSError:
+        return False
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int, int | None] | None:
+    """Parse ``bytes start-end/total`` -> (start, end, total|None)."""
+    import re
+
+    m = re.match(r"^\s*bytes\s+(\d+)-(\d+)/(\d+|\*)\s*$", value or "", re.I)
+    if not m:
+        return None
+    total = None if m.group(3) == "*" else int(m.group(3))
+    return int(m.group(1)), int(m.group(2)), total
+
+
+_DEFAULT_DOWNLOAD_DEADLINE_S = 300.0
+_PROGRESS_EVERY_S = 10.0
+
+
+class _DownloadDeadline(Exception):
+    """The whole download (all mirrors, retries and reads) ran past its total deadline."""
+
+
+class _MirrorStall(Exception):
+    """The current mirror crawls below ``_STALL_BPS``: move to the next one."""
+
+
+def download_deadline_s(override: float | None = None) -> float:
+    """Total seconds one file may take across mirrors, retries and reads (env ``OPENPPT_DOWNLOAD_DEADLINE``)."""
+    if override is not None and float(override) > 0:
+        return float(override)
+    raw = (os.environ.get("OPENPPT_DOWNLOAD_DEADLINE") or "").strip()
+    try:
+        val = float(raw) if raw else _DEFAULT_DOWNLOAD_DEADLINE_S
+    except ValueError:
+        val = _DEFAULT_DOWNLOAD_DEADLINE_S
+    return val if val > 0 else _DEFAULT_DOWNLOAD_DEADLINE_S
+
+
+def _mb(n: int | float) -> str:
+    return f"{float(n) / 1048576.0:.1f}"
+
+
+def _progress_line(name: str, have: int, total: int | None, elapsed: float) -> str:
+    if total:
+        pct = min(100, int(have * 100 / max(1, total)))
+        return f"openppt: 下载 {name}：{_mb(have)}/{_mb(total)} MB（{pct}%），已用 {int(elapsed)} 秒"
+    return f"openppt: 下载 {name}：{_mb(have)} MB，已用 {int(elapsed)} 秒"
+
+
+def _deadline_error(name: str, deadline: float, have: int, total: int | None) -> VaultError:
+    got = f"{_mb(have)}/{_mb(total)} MB" if total else f"{_mb(have)} MB"
+    return VaultError(
+        "VAULT_DOWNLOAD_DEADLINE",
+        f"下载 {name} 超过总时限 {int(deadline)} 秒（已下载 {got}）。已下载的部分保存在缓存里，"
+        f"重新运行同一条命令会从断点续传；网络慢时先设环境变量 OPENPPT_DOWNLOAD_DEADLINE=900 再运行。",
+        file=name, deadline_s=deadline, bytes_done=have, bytes_total=total,
+    )
+
+
+# ---------------------------------------------------------------------------------------- mirror choice / speed
+# Measured here (2026-12): through the local proxy huggingface.co gave 47 KB/s, hf-mirror.com 262 KB/s and the
+# ModelScope CDN 6.5 MB/s for the same deck; the ModelScope ``repo/files`` API ignores Range (200, whole file). So
+# a large file probes every mirror with a small ranged request first and downloads from the fastest (several ranged
+# chunks in parallel when the server honours Range), falling back to the next on a stall. The ranking is reused for
+# small files for an hour (``mirror_rank.json`` in the cache).
+_PROBE_BYTES = 262144
+_PROBE_TIMEOUT_S = 12.0
+_PROBE_GRACE_S = 3.0
+_PROBE_SUFFIXES = (".pptx", ".zip", ".potx")
+_PARALLEL_MIN_BYTES = 1048576
+_PARALLEL_CHUNKS = 4
+_RANK_TTL_S = 3600.0
+_ANNOUNCE_MIN_S = 20.0
+_STALL_BPS = 20 * 1024  # below this for _STALL_WINDOW_S the stream moves to the next mirror
+_STALL_WINDOW_S = 20.0
+_MANIFEST_META: dict[tuple[str, int], dict[str, tuple[str | None, int | None]]] = {}
+_MIRROR_RANK: dict[str, tuple[float, dict[str, float]]] = {}  # rank dir -> (time, mirror key -> score)
+
+
+def _mirror_key(url: str) -> str:
+    """'ms-resolve' / 'ms-api' / host: URLs of one mirror share a speed."""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if _is_modelscope_url(url):
+        return "ms-api" if "/api/" in url else "ms-resolve"
+    return host or url
+
+
+def _load_rank(rank_dir: Path | None) -> dict[str, float]:
+    """The mirror ranking measured in the last hour for a vault cache (``<vault cache>/mirror_rank.json``)."""
+    key = str(rank_dir or "")
+    hit = _MIRROR_RANK.get(key)
+    if hit and time.time() - hit[0] < _RANK_TTL_S:
+        return hit[1]
+    if rank_dir is None:
+        return {}
+    try:
+        f = rank_dir / "mirror_rank.json"
+        if f.is_file():
+            d = json.loads(f.read_text(encoding="utf-8"))
+            if time.time() - float(d.get("ts") or 0) < _RANK_TTL_S and isinstance(d.get("bps"), dict):
+                got = {str(k): float(v) for k, v in d["bps"].items()}
+                _MIRROR_RANK[key] = (float(d["ts"]), got)
+                return got
+    except (OSError, ValueError, TypeError):
+        pass
+    return {}
+
+
+def _save_rank(rank_dir: Path | None, bps: dict[str, float]) -> None:
+    ts = time.time()
+    _MIRROR_RANK[str(rank_dir or "")] = (ts, dict(bps))
+    if rank_dir is None:
+        return
+    try:
+        f = rank_dir / "mirror_rank.json"
+        tmp = f.with_name(f".{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"ts": ts, "bps": dict(bps)}), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+
+
+def _order_by_rank(urls: list[str], rank: dict[str, float]) -> list[str]:
+    if not rank:
+        return list(urls)
+    pos = {u: i for i, u in enumerate(urls)}
+    return sorted(urls, key=lambda u: (-(rank.get(_mirror_key(u), -1.0)), pos[u]))
+
+
+def _probe_one(url: str, hdrs: dict[str, str]) -> dict:
+    """One small ranged GET: bytes/s, whether Range is honoured, the full size."""
+    t0 = time.monotonic()
+    out = {"url": url, "bps": 0.0, "ttfb": _PROBE_TIMEOUT_S, "range_ok": False, "total": None, "ok": False, "headers": hdrs}
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "openppt/0.3", **(hdrs or {}), "Range": f"bytes=0-{_PROBE_BYTES - 1}"},
+        )
+        with urllib.request.urlopen(req, timeout=_PROBE_TIMEOUT_S) as resp:
+            status = getattr(resp, "status", 200) or 200
+            crange = _parse_content_range(resp.headers.get("Content-Range")) if status == 206 else None
+            n = n_first = 0
+            t_first = None
+            while n < _PROBE_BYTES:
+                chunk = resp.read(min(16384, _PROBE_BYTES - n))
+                if not chunk:
+                    break
+                if t_first is None:
+                    t_first, n_first = time.monotonic(), len(chunk)
+                n += len(chunk)
+                if time.monotonic() - t0 > _PROBE_TIMEOUT_S:
+                    break
+        t_end = time.monotonic()
+        # Stream speed after the first byte: a slow handshake (redirects, TLS) is paid once, the speed every byte.
+        if t_first is not None and n > n_first and t_end - t_first > 0.02:
+            bps = (n - n_first) / (t_end - t_first)
+        else:
+            bps = n / max(1e-3, t_end - t0)
+        out.update(
+            ok=n > 0, bps=bps, ttfb=(t_first or t_end) - t0,
+            range_ok=crange is not None and crange[0] == 0, total=crange[2] if crange else None,
+        )
+        if status == 200 and n > 0:
+            cl = resp.headers.get("Content-Length")
+            out["total"] = int(cl) if cl and cl.isdigit() else None
+    except Exception:  # noqa: BLE001 - a mirror that fails the probe goes last
+        pass
+    return out
+
+
+def _probe_mirrors(
+    urls: list[str], header_candidates: list[dict[str, str]] | Callable[[str], list[dict[str, str]]],
+) -> list[dict]:
+    """Probe every mirror at once; fastest first, failed ones last. Waits at most ``_PROBE_TIMEOUT_S``, and only
+    ``_PROBE_GRACE_S`` more once one mirror answered (a mirror slower than that is no candidate anyway)."""
+    import threading  # noqa: PLC0415
+
+    jobs = []
+    for u in urls:
+        hc = (header_candidates(u) if callable(header_candidates) else header_candidates) or [{}]
+        jobs.append((u, hc[0] or {}))
+    slots: list[dict | None] = [None] * len(jobs)
+
+    def _run(i: int) -> None:
+        slots[i] = _probe_one(*jobs[i])
+
+    threads = [threading.Thread(target=_run, args=(i,), daemon=True) for i in range(len(jobs))]
+    for th in threads:
+        th.start()
+    t0, first_ok = time.monotonic(), None
+    while time.monotonic() - t0 < _PROBE_TIMEOUT_S + 1.0:
+        if all(s is not None for s in slots):
+            break
+        if first_ok is None and any(s is not None and s["ok"] for s in slots):
+            first_ok = time.monotonic()
+        if first_ok is not None and time.monotonic() - first_ok >= _PROBE_GRACE_S:
+            break
+        time.sleep(0.05)
+    res = [
+        s if s is not None else {"url": jobs[i][0], "bps": 0.0, "ttfb": _PROBE_TIMEOUT_S, "range_ok": False,
+                                 "total": None, "ok": False, "headers": jobs[i][1]}
+        for i, s in enumerate(list(slots))
+    ]
+    size = next((r["total"] for r in res if r.get("total")), None) or 40 * 1048576
+
+    def _eta(r: dict) -> float:
+        # a mirror honouring Range downloads in parallel pieces (about twice as fast through a throttled proxy)
+        return r["ttfb"] + size / max(1.0, r["bps"] * (2.0 if r["range_ok"] else 1.0))
+
+    for r in res:
+        r["eta"] = _eta(r) if r["ok"] else float("inf")
+    return sorted(res, key=lambda r: (not r["ok"], r["eta"]))
+
+
+class _DownloadLock:
+    """One process at a time downloads a given cache file (a shared cache used to throw PermissionError on the
+    ``.part`` file and, with two writers appending, produced a corrupt deck). Others wait for it and reuse the
+    result; a lock left by a dead process or older than the deadline is taken over."""
+
+    def __init__(self, dest: Path, wait_s: float) -> None:
+        self.path = dest.parent / f".{dest.name}.lock"
+        self.wait_s = max(5.0, float(wait_s))
+        self.held = False
+        self.waited = False
+
+    @staticmethod
+    def _alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if pid == os.getpid():
+            return True
+        try:
+            if os.name == "nt":
+                import ctypes  # noqa: PLC0415
+
+                h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not h:
+                    return False
+                code = ctypes.c_ulong()
+                ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                ctypes.windll.kernel32.CloseHandle(h)
+                return code.value == 259  # STILL_ACTIVE
+            os.kill(pid, 0)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def __enter__(self) -> "_DownloadLock":
+        t0 = time.monotonic()
+        announced = False
+        while True:
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(f"{os.getpid()} {time.time():.0f}")
+                self.held = True
+                return self
+            except FileExistsError:
+                pass
+            except OSError:
+                return self  # no lock possible here (read-only dir...): download unlocked as before
+            try:
+                pid_s, ts_s = (self.path.read_text(encoding="utf-8").split() + ["0", "0"])[:2]
+                pid, ts = int(pid_s), float(ts_s)
+            except (OSError, ValueError):
+                pid, ts = 0, 0.0
+            if not self._alive(pid) or time.time() - ts > self.wait_s + 120.0:
+                try:
+                    self.path.unlink()
+                except OSError:
+                    pass
+                continue
+            self.waited = True
+            if not announced:
+                print(f"openppt: 另一个进程正在下载 {self.path.name[1:-5]}，等它下完直接用", file=sys.stderr, flush=True)
+                announced = True
+            if time.monotonic() - t0 > self.wait_s:
+                return self  # waited long enough: download on our own (own .part name, see the caller)
+            time.sleep(1.0)
+            if self.path.with_name(self.path.name[1:-5]).is_file() and not self.path.exists():
+                continue
+
+    def __exit__(self, *exc: object) -> None:
+        if self.held:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
+def _dest_ok(dest: Path, expected_sha256: str | None, expected_size: int | None) -> bool:
+    if not (dest.is_file() and dest.stat().st_size > 0):
+        return False
+    if dest.suffix.lower() in (".pptx", ".zip") and not zipfile.is_zipfile(dest):
+        return False
+    if dest.suffix.lower() == ".json" and not _json_file_ok(dest):
+        return False
+    if expected_size is not None and dest.stat().st_size != int(expected_size):
+        return False
+    return not expected_sha256 or compute_sha256(dest).lower() == expected_sha256.lower()
+
+
+def _parallel_ranged(
+    url: str, hdrs: dict[str, str], dest: Path, part_path: Path, total: int, *, deadline: float, t_start: float,
+    progress: dict, timeout: float,
+) -> bool:
+    """Fetch ``total`` bytes as ``_PARALLEL_CHUNKS`` ranged pieces at once into ``<part>.<i>of<n>`` files (each
+    resumable), then join them into ``part_path``. True when every piece arrived whole."""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    n = _PARALLEL_CHUNKS
+    size = -(-total // n)
+    spans = [(i, i * size, min(total, (i + 1) * size) - 1) for i in range(n) if i * size < total]
+    pieces = {i: part_path.with_name(f"{part_path.name}.{i}of{n}") for i, _a, _b in spans}
+    done_bytes = {i: (pieces[i].stat().st_size if pieces[i].is_file() else 0) for i, _a, _b in spans}
+    failed: list[int] = []
+
+    def _left() -> float:
+        return deadline - (time.monotonic() - t_start)
+
+    def _one(span: tuple[int, int, int]) -> None:
+        i, a, b = span
+        want = b - a + 1
+        for _attempt in range(3):
+            have = pieces[i].stat().st_size if pieces[i].is_file() else 0
+            if have >= want:
+                return
+            if _left() <= 0:
+                break
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "openppt/0.3", **(hdrs or {}), "Range": f"bytes={a + have}-{b}"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=max(1.0, min(timeout, _left()))) as resp:
+                    crange = _parse_content_range(resp.headers.get("Content-Range"))
+                    if (getattr(resp, "status", 200) or 200) != 206 or crange is None or crange[0] != a + have:
+                        break  # Range not honoured for this piece: the single stream takes over
+                    with open(pieces[i], "ab") as fh:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            done_bytes[i] += len(chunk)
+                            if time.monotonic() - t_start > deadline:
+                                return
+            except (urllib.error.URLError, http.client.HTTPException, ssl.SSLError, TimeoutError, OSError):
+                continue
+        if (pieces[i].stat().st_size if pieces[i].is_file() else 0) < want:
+            failed.append(i)
+
+    with ThreadPoolExecutor(max_workers=len(spans)) as ex:
+        futs = [ex.submit(_one, s) for s in spans]
+        while not all(f.done() for f in futs):
+            time.sleep(0.5)
+            progress["have"] = sum(done_bytes.values())
+            now = time.monotonic()
+            if now - progress["last"] >= _PROGRESS_EVERY_S:
+                progress["last"] = now
+                print(_progress_line(dest.name, progress["have"], total, now - t_start), file=sys.stderr, flush=True)
+    if failed or any((pieces[i].stat().st_size if pieces[i].is_file() else 0) != b - a + 1 for i, a, b in spans):
+        if time.monotonic() - t_start > deadline:
+            raise _DownloadDeadline()
+        return False
+    with open(part_path, "wb") as out:
+        for i, _a, _b in spans:
+            with open(pieces[i], "rb") as fh:
+                shutil.copyfileobj(fh, out, length=1048576)
+    for p in pieces.values():
+        p.unlink(missing_ok=True)
+    return True
+
+
 def _atomic_download_candidates(
     urls: list[str],
     dest: Path,
@@ -50,16 +436,195 @@ def _atomic_download_candidates(
     timeout: int = 90,
     *,
     expected_sha256: str | None = None,
+    expected_size: int | None = None,
     retries: int = 4,
+    deadline_s: float | None = None,
+    approx_size: int | None = None,
+    manifest_sha256: str | None = None,
+    rank_dir: Path | None = None,
 ) -> Path:
+    """Download the first URL that works into ``dest`` (atomic, Range-resumable).
+
+    ``timeout`` bounds each connect / read; ``deadline_s`` (default `download_deadline_s()`) bounds the whole download
+    across mirrors, retries and reads: a trickling connection that never trips the read timeout stops at the deadline
+    with ``VAULT_DOWNLOAD_DEADLINE`` (the ``.part`` file is kept, so a rerun resumes). Progress goes to stderr every
+    ``_PROGRESS_EVERY_S`` seconds once a download takes that long.
+
+    One process downloads a file at a time (`_DownloadLock`); a large archive with several mirrors probes them first
+    and goes to the fastest, in parallel ranged pieces when the server honours Range; the expected size and time are
+    printed before a long download; a finished or resumed file is checked against ``expected_sha256`` (a mismatch
+    deletes it and downloads again from zero).
+    """
+    deadline = download_deadline_s(deadline_s)
+    t_start = time.monotonic()
+    progress = {"last": t_start, "have": 0, "total": expected_size}
+    if _dest_ok(dest, expected_sha256, expected_size) and (
+        expected_sha256 is not None or _archive_intact(dest, manifest_sha256)
+    ):
+        return dest
+    if dest.is_file() and expected_sha256 is None and dest.suffix.lower() in (".pptx", ".zip"):
+        print(f"openppt: 缓存里的 {dest.name} 已损坏（压缩包成员读不出），重新下载", file=sys.stderr, flush=True)
+        dest.unlink(missing_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _DownloadLock(dest, deadline) as lock:
+            if lock.waited and _dest_ok(dest, expected_sha256, expected_size):
+                return dest
+            part_path = dest.parent / f".{dest.name}.part"
+            if not lock.held and lock.waited:
+                part_path = dest.parent / f".{dest.name}.{os.getpid()}.part"  # never share a writer's .part
+            known = _load_rank(rank_dir)
+            ranked = _order_by_rank(urls, known)
+            probe: dict | None = None
+            http_urls = [u for u in ranked if u.startswith(("http://", "https://"))]
+            # large archives always probe; for a vault any other file probes once when no fresh ranking exists
+            # (templates suggest fetches a dozen previews: they then all come from the fastest mirror)
+            if len(http_urls) >= 2 and (
+                dest.suffix.lower() in _PROBE_SUFFIXES
+                or (rank_dir is not None and not any(_mirror_key(u) in known for u in http_urls))
+            ):
+                results = _probe_mirrors(http_urls, header_candidates)
+                rank = dict(known)
+                for r in results:  # higher = sooner done (1e6 / expected seconds for a large file)
+                    rank[_mirror_key(r["url"])] = round(1e6 / r["eta"], 3) if r["ok"] and r["eta"] > 0 else 0.0
+                _save_rank(rank_dir, rank)
+                ranked = _order_by_rank(urls, rank)
+                probe = next((r for r in results if r["ok"]), None)
+            total = (probe or {}).get("total") or expected_size or approx_size
+            if probe and total and probe["bps"] > 0:
+                eta = probe["ttfb"] + total / max(1.0, probe["bps"] * (2.0 if probe["range_ok"] else 1.0))
+                if eta >= _ANNOUNCE_MIN_S or total >= 20 * 1048576:
+                    print(
+                        f"openppt: 要下载 {dest.name}（{_mb(total)} MB），测得 {_mirror_key(probe['url'])} 最快"
+                        f"（{probe['bps'] / 1024:.0f} KB/s），预计约 {int(eta) + 1} 秒"
+                        + (f"，超过下载时限 {int(deadline)} 秒，可先设 OPENPPT_DOWNLOAD_DEADLINE" if eta > deadline else ""),
+                        file=sys.stderr, flush=True,
+                    )
+            if (
+                probe and probe["range_ok"] and probe["total"] and probe["total"] >= _PARALLEL_MIN_BYTES
+                and not (part_path.is_file() and part_path.stat().st_size > 0)
+            ):
+                progress["total"] = probe["total"]
+                try:
+                    joined = _parallel_ranged(
+                        probe["url"], probe["headers"], dest, part_path, int(probe["total"]),
+                        deadline=deadline, t_start=t_start, progress=progress, timeout=float(timeout),
+                    )
+                except _DownloadDeadline:
+                    raise
+                except Exception:  # noqa: BLE001 - the single stream below takes over
+                    joined = False
+                if joined:
+                    bad = (
+                        (expected_size is not None and part_path.stat().st_size != int(expected_size))
+                        or (expected_sha256 and compute_sha256(part_path).lower() != expected_sha256.lower())
+                        or (dest.suffix.lower() in (".pptx", ".zip") and not zipfile.is_zipfile(part_path))
+                    )
+                    if not bad:
+                        _replace_into(part_path, dest)
+                        return dest
+                    part_path.unlink(missing_ok=True)  # pieces joined to a wrong file: start over below
+            out = _atomic_download_candidates_inner(
+                ranked, dest, header_candidates, timeout,
+                expected_sha256=expected_sha256, expected_size=expected_size, retries=retries,
+                deadline=deadline, t_start=t_start, progress=progress, part_path=part_path,
+            )
+            if expected_sha256 is None and not _archive_intact(out, manifest_sha256):
+                # A resumed archive whose central directory reads fine can still hold a broken member (D063:
+                # 'invalid stored block lengths'): test every member and download again from zero.
+                print(f"openppt: {dest.name} 下载后校验不过（压缩包成员损坏），从头重新下载", file=sys.stderr, flush=True)
+                out.unlink(missing_ok=True)
+                part_path.unlink(missing_ok=True)
+                out = _atomic_download_candidates_inner(
+                    ranked, dest, header_candidates, timeout,
+                    expected_sha256=None, expected_size=expected_size, retries=retries,
+                    deadline=deadline, t_start=t_start, progress=progress, part_path=part_path,
+                )
+                if not _archive_intact(out, manifest_sha256):
+                    out.unlink(missing_ok=True)
+                    raise VaultError("VAULT_CORRUPT_ZIP", f"Downloaded archive is corrupt twice: {dest.name}")
+            return out
+    except _DownloadDeadline:
+        raise _deadline_error(dest.name, deadline, int(progress["have"]), progress["total"]) from None
+
+
+def _zip_members_ok(path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return zf.testzip() is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _archive_intact(path: Path, manifest_sha256: str | None = None) -> bool:
+    """A .pptx / .zip whose hash is the manifest's, or whose every member decompresses (checked once per file
+    version: a ``.<name>.ok`` marker holds size and mtime). Other files: True."""
+    if path.suffix.lower() not in (".pptx", ".zip"):
+        return True
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    stamp = f"{st.st_size} {st.st_mtime_ns}"
+    marker = path.with_name(f".{path.name}.ok")
+    try:
+        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == stamp:
+            return True
+    except OSError:
+        pass
+    ok = bool(manifest_sha256) and compute_sha256(path).lower() == str(manifest_sha256).lower()
+    ok = ok or _zip_members_ok(path)
+    if ok:
+        try:
+            marker.write_text(stamp, encoding="utf-8")
+        except OSError:
+            pass
+    return ok
+
+
+def _replace_into(src: Path, dest: Path) -> None:
+    """Atomic rename; another process holding ``dest`` open (Windows) gets a few short retries."""
+    for i in range(6):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            if dest.is_file() and dest.stat().st_size == src.stat().st_size:
+                src.unlink(missing_ok=True)  # the other process already put the same file there
+                return
+            time.sleep(0.5 * (i + 1))
+    os.replace(src, dest)
+
+
+def _atomic_download_candidates_inner(
+    urls: list[str],
+    dest: Path,
+    header_candidates: list[dict[str, str]] | Callable[[str], list[dict[str, str]]],
+    timeout: int,
+    *,
+    expected_sha256: str | None,
+    expected_size: int | None,
+    retries: int,
+    deadline: float,
+    t_start: float,
+    progress: dict,
+    part_path: Path | None = None,
+) -> Path:
+    def _left() -> float:
+        return deadline - (time.monotonic() - t_start)
+
     if dest.is_file() and dest.stat().st_size > 0:
         archive_ok = dest.suffix.lower() not in (".pptx", ".zip") or zipfile.is_zipfile(dest)
-        sha_ok = not expected_sha256 or compute_sha256(dest).lower() == expected_sha256.lower()
-        if archive_ok and sha_ok:
+        json_ok = dest.suffix.lower() != ".json" or _json_file_ok(dest)
+        size_ok = expected_size is None or dest.stat().st_size == int(expected_size)
+        sha_ok = size_ok and (not expected_sha256 or compute_sha256(dest).lower() == expected_sha256.lower())
+        if archive_ok and json_ok and sha_ok:
             return dest
         dest.unlink(missing_ok=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part_path = dest.parent / f".{dest.name}.part"
+    if part_path is None:
+        part_path = dest.parent / f".{dest.name}.part"
+    multi_mirror = len(urls) > 1
     last_exc: Exception | None = None
     last_http_code: int | None = None
     last_vault_err: VaultError | None = None
@@ -71,23 +636,91 @@ def _atomic_download_candidates(
         hcands = (header_candidates(url) if callable(header_candidates) else header_candidates) or [{}]
         for attempt in range(max(1, retries)):
             if attempt > 0:
-                time.sleep(min(4.0, 0.8 * (2 ** (attempt - 1))))
+                time.sleep(max(0.0, min(4.0, 0.8 * (2 ** (attempt - 1)), _left())))
+            if _left() <= 0:
+                raise _DownloadDeadline()
             retry_this_url = False
+            stall_skip = False
             for h_idx, hdrs in enumerate(hcands):
                 req_headers = {"User-Agent": "openppt/0.3", **(hdrs or {})}
                 offset = part_path.stat().st_size if part_path.is_file() else 0
                 if offset > 0 and url.startswith(("http://", "https://")):
                     req_headers["Range"] = f"bytes={offset}-"
                 req = urllib.request.Request(url, headers=req_headers)
+                if _left() <= 0:
+                    raise _DownloadDeadline()
                 try:
-                    with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    length_verified = False
+                    with urllib.request.urlopen(req, timeout=max(1.0, min(float(timeout), _left()))) as resp:
                         status = getattr(resp, "status", 200) or 200
-                        mode = "ab" if (status == 206 and offset > 0) else "wb"
-                        with open(part_path, mode) as fh:
-                            shutil.copyfileobj(resp, fh, length=65536)
+                        expected_total: int | None = None
+                        expected_body: int | None = None
+                        append = False
+                        if status == 206:
+                            crange = _parse_content_range(resp.headers.get("Content-Range"))
+                            if offset > 0 and (crange is None or crange[0] != offset):
+                                # Server resumed at an unexpected offset: the partial file is unusable.
+                                part_path.unlink(missing_ok=True)
+                                last_vault_err = VaultError(
+                                    "VAULT_BAD_RANGE", f"Unexpected Content-Range resuming {dest.name}"
+                                )
+                                retry_this_url = True
+                                break
+                            if crange is not None:
+                                expected_body = crange[1] - crange[0] + 1
+                                expected_total = crange[2]
+                            append = offset > 0
+                        else:
+                            cl = resp.headers.get("Content-Length")
+                            if cl and cl.isdigit():
+                                expected_body = int(cl)
+                                expected_total = expected_body
+                        written = 0
+                        base_have = offset if append else 0
+                        if expected_total is not None:
+                            progress["total"] = expected_total
+                        win_t, win_b = time.monotonic(), 0
+                        with open(part_path, "ab" if append else "wb") as fh:
+                            while True:
+                                chunk = resp.read(65536)
+                                if not chunk:
+                                    break
+                                fh.write(chunk)
+                                written += len(chunk)
+                                progress["have"] = base_have + written
+                                now = time.monotonic()
+                                if now - progress["last"] >= _PROGRESS_EVERY_S:
+                                    progress["last"] = now
+                                    print(
+                                        _progress_line(dest.name, base_have + written, progress["total"], now - t_start),
+                                        file=sys.stderr, flush=True,
+                                    )
+                                if now - t_start > deadline:
+                                    raise _DownloadDeadline()
+                                if now - win_t >= _STALL_WINDOW_S:
+                                    if multi_mirror and url_idx + 1 < len(urls) and (written - win_b) / (now - win_t) < _STALL_BPS:
+                                        # crawling: the next mirror gets its turn (from zero, never mixed origins)
+                                        raise _MirrorStall()
+                                    win_t, win_b = now, written
+                    if expected_body is not None and written != expected_body:
+                        # Silent truncation: keep .part so the next attempt can Range-resume.
+                        raise http.client.IncompleteRead(b"x" * written, expected_body - written)
+                    final_size = part_path.stat().st_size if part_path.is_file() else 0
+                    if expected_total is not None and final_size != expected_total:
+                        raise http.client.IncompleteRead(b"x" * final_size, max(0, expected_total - final_size))
+                    length_verified = expected_total is not None
                     if not part_path.is_file() or part_path.stat().st_size == 0:
                         part_path.unlink(missing_ok=True)
                         last_vault_err = VaultError("VAULT_EMPTY_DOWNLOAD", f"Empty response fetching {dest.name}")
+                        retry_this_url = True
+                        break
+                    if expected_size is not None and part_path.stat().st_size != int(expected_size):
+                        part_path.unlink(missing_ok=True)
+                        last_vault_err = VaultError(
+                            "VAULT_SIZE_MISMATCH",
+                            f"Size mismatch for {dest.name}: expected {int(expected_size)} bytes, "
+                            f"got {final_size}",
+                        )
                         retry_this_url = True
                         break
                     if expected_sha256:
@@ -101,15 +734,33 @@ def _atomic_download_candidates(
                             retry_this_url = True
                             break
                     if dest.suffix.lower() in (".pptx", ".zip") and not zipfile.is_zipfile(part_path):
-                        part_path.unlink(missing_ok=True)
+                        if length_verified or not _starts_like_zip(part_path):
+                            # Full length arrived and it is still not a zip, or it is no zip at all (an HTML
+                            # error page): drop it, a Range resume would only extend the poison.
+                            part_path.unlink(missing_ok=True)
                         last_vault_err = VaultError(
                             "VAULT_CORRUPT_ZIP",
                             f"Downloaded archive invalid/truncated: {dest.name}",
                         )
                         retry_this_url = True
                         break
-                    os.replace(part_path, dest)
+                    if dest.suffix.lower() == ".json" and not _json_file_ok(part_path):
+                        if length_verified:
+                            part_path.unlink(missing_ok=True)
+                        last_vault_err = VaultError(
+                            "VAULT_CORRUPT_JSON",
+                            f"Downloaded JSON invalid/truncated: {dest.name}",
+                        )
+                        retry_this_url = True
+                        break
+                    _replace_into(part_path, dest)
                     return dest
+                except _MirrorStall:
+                    last_exc = TimeoutError(f"{_mirror_key(url)} 太慢")
+                    last_http_code = None
+                    last_vault_err = None
+                    stall_skip = True
+                    break
                 except urllib.error.HTTPError as exc:
                     last_exc = exc
                     last_http_code = exc.code
@@ -138,7 +789,7 @@ def _atomic_download_candidates(
                     last_vault_err = None
                     retry_this_url = True
                     break
-            if not retry_this_url:
+            if stall_skip or not retry_this_url:
                 break
 
     if last_vault_err is not None:
@@ -208,6 +859,7 @@ class HFScientificVault:
             dest,
             self._header_candidates(),
             timeout=max(60, int(timeout)),
+            rank_dir=self.cache_dir,
         )
 
     def fetch_manifest(self) -> dict:
@@ -325,11 +977,40 @@ class MSCoolVault:
         clean = rel_path.replace("\\", "/").lstrip("/")
         q_path = urllib.parse.quote(clean, safe="/")
         urls = [f"{base}/datasets/{self.hf_repo_id}/resolve/main/{q_path}" for base in self._hf_bases()]
+        # The resolve URL honours Range (resume, parallel pieces); the repo/files API answers 200 with the whole file.
+        urls.append(f"https://modelscope.cn/datasets/{self.ms_repo_id}/resolve/master/{q_path}")
         urls.append(
             f"https://modelscope.cn/api/v1/datasets/{self.ms_repo_id}/repo/files?Revision=master&FilePath={q_path}"
         )
-        urls.append(f"https://modelscope.cn/datasets/{self.ms_repo_id}/resolve/master/{q_path}")
         return urls
+
+    def _manifest_meta(self, rel: str) -> tuple[str | None, int | None]:
+        """(sha256, approximate bytes) of a deck / capsule from the local ``manifest_v12.json`` (never downloads)."""
+        mf = self.cache_dir / "manifest_v12.json"
+        try:
+            st = mf.stat()
+        except OSError:
+            return None, None
+        key = (str(mf), st.st_mtime_ns)
+        meta = _MANIFEST_META.get(key)
+        if meta is None:
+            meta = {}
+            try:
+                d = json.loads(mf.read_text(encoding="utf-8"))
+                for e in list(d.get("decks") or []) + list(d.get("capsules") or []):
+                    vp = str(e.get("vault_path") or e.get("path") or "").lstrip("/")
+                    if vp:
+                        mb = e.get("slim_mb") or e.get("mb") or e.get("size_mb")
+                        sz = e.get("size") or e.get("bytes")
+                        meta[vp] = (
+                            str(e.get("sha256") or "") or None,
+                            int(sz) if isinstance(sz, (int, float)) and sz else (int(float(mb) * 1048576) if mb else None),
+                        )
+            except (OSError, ValueError, TypeError):
+                meta = {}
+            _MANIFEST_META.clear()
+            _MANIFEST_META[key] = meta
+        return meta.get(rel, (None, None))
 
     @staticmethod
     def _normalize_tree_entries(payload: object) -> list[dict]:
@@ -434,15 +1115,23 @@ class MSCoolVault:
         timeout: int = 120,
         *,
         expected_sha256: str | None = None,
+        expected_size: int | None = None,
     ) -> Path:
         clean = rel_path.replace("\\", "/").lstrip("/")
         dest = self.cache_dir / _safe_rel_path(clean)
+        m_sha, m_size = self._manifest_meta(clean)
         return _atomic_download_candidates(
             self._candidate_urls(clean),
             dest,
             self._headers_for_url,
             timeout=timeout,
             expected_sha256=expected_sha256,
+            expected_size=expected_size,
+            approx_size=m_size,
+            # every finished, resumed or cached deck is checked: the manifest hash, else every zip member
+            # (some manifest hashes are stale while the file is intact, so a mismatch alone is no verdict)
+            manifest_sha256=m_sha,
+            rank_dir=self.cache_dir,
         )
 
     def fetch_fonts_manifest(self) -> dict:

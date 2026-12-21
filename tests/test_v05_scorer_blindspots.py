@@ -195,10 +195,10 @@ def test_hard_issues_parity_across_standalone_score_audit_and_rewrite(tmp_path: 
     caps_with = {c["cap"] for c in sc_with_contract["triggered_caps"]}
     assert 8.5 in caps_with and 6.5 in caps_with
 
-    # 3) `audit_pptx` & `openppt score` CLI exit code 4 parity
+    # 3) `audit_pptx` & `openppt score` CLI parity: hard issues -> blocked -> exit 2, the same code rewrite gives
     au_rep = audit_pptx(rewritten_p, mode="scientific", contract=contract)
     assert au_rep["hard_issues"] >= 2
-    assert cli_main(["score", str(rewritten_p), "--mode", "scientific"]) == 4
+    assert cli_main(["score", str(rewritten_p), "--mode", "scientific"]) == 2
 
 
 def test_blindspot1_invisible_large_text_white_on_white_and_dark_on_dark_caps_6_5(tmp_path: Path) -> None:
@@ -429,13 +429,17 @@ def test_blindspot4_fake_divider_diagram_toc_divider_jump_and_vertical_overflow(
         sh_n.text = f"0{i + 1} 模块节点" if i < 6 else f"状态方程 h_{i}"
         node_boxes.append((nx, ny))
     for i in range(6):
-        s2.shapes.add_connector(
+        cxn = s2.shapes.add_connector(
             MSO_CONNECTOR.STRAIGHT,
             Inches(node_boxes[i][0] + 1.9),
             Inches(node_boxes[i][1] + 0.4),
             Inches(node_boxes[i + 1][0]),
             Inches(node_boxes[i + 1][1] + 0.4),
         )
+        # Arrowheads: since v0.6.1 a TOC-titled page 2/3 counts only arrow / routed connectors as a flowchart
+        # (plain straight rules are native TOC dividers), so the misused flowchart carries real arrows.
+        ln_el = cxn.line._get_or_add_ln()
+        ln_el.append(ln_el.makeelement(f"{{{A_NS}}}tailEnd", {"type": "triangle"}))
 
     # S3: Fake section_divider #1 with table + standalone number '2'
     s3 = prs.slides.add_slide(blank)

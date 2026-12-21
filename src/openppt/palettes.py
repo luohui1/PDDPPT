@@ -1331,38 +1331,119 @@ _PALETTE_ALIASES: dict[str, str] = {
 }
 
 
-def get_palette(name: str | None = None, mode: StyleMode = "scientific") -> Palette:
+class UnknownPaletteError(ValueError):
+    """A palette / style name that no resolver knows (the CLI prints it as a one-line error and exits 1)."""
+
+
+# Token forms ``get_palette`` accepts besides the named palettes (shown in the unknown-name error).
+PALETTE_TOKEN_FORMS: tuple[str, ...] = (
+    "auto",
+    "#RRGGBB",
+    "eva:#RRGGBB",
+    "eva_dark:#RRGGBB",
+    "eva_light:#RRGGBB",
+    "designer:<配色>@dark|light",
+)
+_SPECIAL_STYLE_KEYS: tuple[str, ...] = ("crimson_red", "warm_heritage")
+
+
+def available_palette_names(mode: StyleMode | None = None) -> list[str]:
+    """Named palettes ``get_palette`` resolves: every built-in key (only ``mode``'s when given), aliases, style keys."""
+    keys = [k for k, v in PALETTES.items() if mode is None or v.mode == mode]
+    if mode is None:
+        keys += [a for a in _PALETTE_ALIASES if a not in PALETTES]
+        keys += [k for k in _SPECIAL_STYLE_KEYS if k not in PALETTES]
+    return sorted(dict.fromkeys(keys))
+
+
+def unknown_palette_message(name: str, extra_names: Sequence[str] = ()) -> str:
+    """One-line Chinese error naming the bad value, every available palette name and the accepted token forms."""
+    names = sorted(dict.fromkeys([*available_palette_names(), *[str(x) for x in extra_names if x]]))
+    return (
+        f"未知色板 {str(name).strip()!r}。可用色板：{', '.join(names)}；"
+        f"也可写 {' / '.join(PALETTE_TOKEN_FORMS)}（策展设计师配色见 openppt palette --list）"
+    )
+
+
+def _resolve_named_palette(name: str, mode: StyleMode) -> Palette | None:
+    """The palette ``name`` stands for, or None when it is ``auto`` / unknown (the caller picks the fallback)."""
+    raw_clean = name.strip()
+    # Eva Design (colors.eva.design) OKLCH system from a seed: eva:#3366FF, eva_3366ff, eva_dark:#7C3AED ...
+    m_eva = re.fullmatch(r"eva(?:_(dark|light))?[:_#]+([0-9A-Fa-f]{6})", raw_clean, re.IGNORECASE)
+    if m_eva:
+        pol: Literal["auto", "dark", "light"] = (m_eva.group(1).lower() if m_eva.group(1) else "auto")  # type: ignore[assignment]
+        return generate_eva_pptx_system(m_eva.group(2), mode=mode, polarity=pol).palette
+    key = raw_clean.lower().replace("-", "_").replace(" ", "_")
+    if key.startswith("designer:"):
+        # Designer palette tokens (palette_design): written into the contract when a deck was re-coloured on request.
+        from .palette_design import designer_tokens, parse_designer_style
+
+        parsed = parse_designer_style(key)
+        if parsed:
+            # The caller's mode says which stage this slide sits on (rewrite passes it per slide).
+            return designer_tokens(parsed[0], "dark" if mode == "flagship_3d" else "light")
+        return None
+    if key in ("", "auto"):
+        return None
+    key = _PALETTE_ALIASES.get(key, key)
+    if key in PALETTES:
+        return PALETTES[key]
+    if key == "crimson_red":
+        return (
+            derive_custom_palette("991B1B", mode="flagship_3d", accent_hex="F59E0B")
+            if mode == "flagship_3d"
+            else PALETTES["crimson_award"]
+        )
+    if key == "warm_heritage":
+        return (
+            derive_custom_palette("78350F", mode="flagship_3d", accent_hex="FBBF24")
+            if mode == "flagship_3d"
+            else PALETTES["warm_academic"]
+        )
+    if re.fullmatch(r"#?[0-9A-Fa-f]{6}", key):
+        return derive_custom_palette(key, mode=mode)
+    return None
+
+
+def is_known_palette_name(name: str | None, mode: StyleMode = "scientific") -> bool:
+    """True for ``auto`` / empty and every name or token ``get_palette`` resolves without falling back."""
+    if not name or not str(name).strip() or str(name).strip().lower() == "auto":
+        return True
+    return _resolve_named_palette(str(name), mode) is not None
+
+
+def check_palette_name(name: str | None, mode: StyleMode = "scientific", *, extra_names: Sequence[str] = ()) -> None:
+    """Raise :class:`UnknownPaletteError` (listing every available name) unless ``name`` resolves.
+
+    ``extra_names`` are further names the caller accepts (e.g. template style families of the planners).
+    """
+    if is_known_palette_name(name, mode):
+        return
+    raw = str(name).strip()
+    low = raw.lower().replace("-", "_").replace(" ", "_")
+    if raw in extra_names or low in {str(x).lower() for x in extra_names}:
+        return
+    raise UnknownPaletteError(unknown_palette_message(raw, extra_names))
+
+
+def get_palette(name: str | None = None, mode: StyleMode = "scientific", *, strict: bool = False) -> Palette:
+    """Resolve a palette name / alias / style key / ``#RRGGBB`` / ``eva:#RRGGBB`` / ``designer:<key>@stage`` token.
+
+    ``auto`` / None give the mode's default palette. An unknown name raises :class:`UnknownPaletteError` (which lists
+    the available names) when ``strict``; internal callers that pass template style families keep the default.
+    """
     if name:
-        raw_clean = name.strip()
-        m_eva = re.fullmatch(r"eva(?:_(dark|light))?[:_#]+([0-9A-Fa-f]{6})", raw_clean, re.IGNORECASE)
-        if m_eva:
-            pol: Literal["auto", "dark", "light"] = (m_eva.group(1).lower() if m_eva.group(1) else "auto")  # type: ignore[assignment]
-            return generate_eva_pptx_system(m_eva.group(2), mode=mode, polarity=pol).palette
-        key = raw_clean.lower().replace("-", "_").replace(" ", "_")
-        if key != "auto":
-            key = _PALETTE_ALIASES.get(key, key)
-            if key in PALETTES:
-                return PALETTES[key]
-            if key == "crimson_red":
-                return (
-                    derive_custom_palette("991B1B", mode="flagship_3d", accent_hex="F59E0B")
-                    if mode == "flagship_3d"
-                    else PALETTES["crimson_award"]
-                )
-            if key == "warm_heritage":
-                return (
-                    derive_custom_palette("78350F", mode="flagship_3d", accent_hex="FBBF24")
-                    if mode == "flagship_3d"
-                    else PALETTES["warm_academic"]
-                )
-            if re.fullmatch(r"#?[0-9A-Fa-f]{6}", key):
-                return derive_custom_palette(key, mode=mode)
+        pal = _resolve_named_palette(str(name), mode)
+        if pal is not None:
+            return pal
+        if strict and str(name).strip().lower() != "auto":
+            raise UnknownPaletteError(unknown_palette_message(str(name)))
     return PALETTES["nsfc_navy"] if mode == "scientific" else PALETTES["neon_blue"]
 
 
-def resolve_palette(name: str | None = None, mode: StyleMode = "scientific") -> Palette:
+def resolve_palette(name: str | None = None, mode: StyleMode = "scientific", *, strict: bool = False) -> Palette:
     """Resolve any palette name, cool_bank style, alias, or hex seed into a ``Palette``."""
-    return get_palette(name, mode=mode)
+    return get_palette(name, mode=mode, strict=strict)
 
 
 EVA_SHADE_STEPS: tuple[int, ...] = (100, 200, 300, 400, 500, 600, 700, 800, 900)
@@ -1799,8 +1880,18 @@ def recolor_motif_xml(root: ET._Element, palette: Palette) -> ET._Element:
     return root
 
 
-def enforce_text_contrast(sp_el: ET._Element, backdrop_hex: str, palette: Palette, min_ratio: float = 4.5) -> int:
-    """Adjust text run srgbClr lightness if WCAG contrast against ``backdrop_hex`` is below threshold."""
+def enforce_text_contrast(
+    sp_el: ET._Element,
+    backdrop_hex: str,
+    palette: Palette,
+    min_ratio: float = 4.5,
+    scheme_hex: dict[str, str] | None = None,
+) -> int:
+    """Adjust text run srgbClr lightness if WCAG contrast against ``backdrop_hex`` is below threshold.
+
+    ``scheme_hex`` (theme slot -> hex, e.g. accent1..6 of the slide's own theme) lets runs coloured by those theme
+    slots be checked too; other theme slots (tx1 / bg1 aliases depend on the master's colour map) are left alone.
+    """
     changes = 0
     bg = clamp_hex(backdrop_hex, palette.stage_bg)
     tx = sp_el.find("p:txBody", NS)
@@ -1811,6 +1902,17 @@ def enforce_text_contrast(sp_el: ET._Element, backdrop_hex: str, palette: Palett
         sz_pt = int(sz_raw) / 100.0 if sz_raw.isdigit() else 14.0
         target_ratio = 3.0 if (sz_pt >= 18.0 or (sz_pt >= 14.0 and rpr.get("b") == "1")) else min_ratio
         srgb = rpr.find("a:solidFill/a:srgbClr", NS)
+        sch = rpr.find("a:solidFill/a:schemeClr", NS) if srgb is None else None
+        if sch is not None and scheme_hex and sch.get("val") in scheme_hex:
+            eff_hex, alpha = apply_color_transforms(scheme_hex[str(sch.get("val"))], list(sch))
+            if alpha < 0.85:
+                eff_hex = composite_over_hex(eff_hex, bg, alpha)
+            if wcag_contrast(eff_hex, bg) < target_ratio:
+                sf = sch.getparent()
+                sf.remove(sch)
+                ET.SubElement(sf, "{" + NS["a"] + "}srgbClr", val=best_text_on(bg, light_hex=palette.light, dark_hex=palette.dark))
+                changes += 1
+            continue
         if srgb is None:
             gf_stops = rpr.findall("a:gradFill/a:gsLst/a:gs/a:srgbClr", NS)
             if gf_stops:

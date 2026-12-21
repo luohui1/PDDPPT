@@ -12,6 +12,7 @@ from PIL import Image
 
 from ..ooxml.package import EMU, NS, Package, R, digest, local, rels_path, xml_bytes
 from ..palettes import Palette, clamp_hex, hex_to_oklch, oklch_to_hex, recolor_motif_xml
+from ..privacy.vendor_lexicon import SIGNATURE_LINE_RE, find_vendor_hits
 
 M0_STAGE_BACKGROUND = "M0_stage_background"
 M1_BRAND_LOGO = "M1_brand_logo"
@@ -23,6 +24,7 @@ M5_DECORATIVE_ICON = "M5_decorative_icon_or_frame"
 _WALLPAPER_CACHE: dict[tuple[str, str, str, bool], bytes] = {}
 _RGBA_CACHE: dict[tuple[str, str, str], bytes] = {}
 
+# Placeholder prompts and donor-specific leftovers; template-vendor marks come from privacy.vendor_lexicon.
 _DONOR_LEAKS = (
     "单击此处",
     "点击此处",
@@ -30,10 +32,6 @@ _DONOR_LEAKS = (
     "请输入",
     "这里输入",
     "更换文字",
-    "半刻不晚",
-    "寻创设计",
-    "慧灵办公",
-    "禁止倒卖",
     "广西民族大学",
     "高教主赛道",
     "本科创意组",
@@ -488,7 +486,13 @@ def strip_embedded_fonts_and_master_leaks(pkg: Package) -> Package:
                 continue
             ph = sp.find("p:nvSpPr/p:nvPr/p:ph", NS)
             ph_type = ph.get("type", "") if ph is not None else ""
-            if ph is None or ph_type in ("dt", "ftr", "sldNum") or any(pat in txt for pat in _DONOR_LEAKS):
+            if (
+                ph is None
+                or ph_type in ("dt", "ftr", "sldNum")
+                or any(pat in txt for pat in _DONOR_LEAKS)
+                or find_vendor_hits(txt)
+                or SIGNATURE_LINE_RE.search(txt)
+            ):
                 par = sp.getparent()
                 if par is not None:
                     par.remove(sp)

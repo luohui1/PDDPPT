@@ -3,6 +3,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# The caller decodes stdout as UTF-8: localized COM errors (Chinese Windows) must not arrive as cp936 bytes.
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $jobs = Get-Content -LiteralPath $JobsJsonPath -Encoding UTF8 | ConvertFrom-Json
 if ($jobs -isnot [System.Array]) { $jobs = @($jobs) }
 

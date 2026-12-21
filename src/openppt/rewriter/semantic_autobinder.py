@@ -20,6 +20,9 @@ from ..scene_bank import (
     plan_flagship_deck,
     plan_scientific_deck,
 )
+from ..scene_bank.scene_validator import requested_items_for_plan
+from ..errors import OpenPPTError
+from ..ir import _ARCHETYPE_ALIASES as _IR_ARCHETYPE_ALIASES
 from ..ir import ChartSpec, UnitSpec, validate_chart_data
 from .faithful_rewriter import rewrite_deck_in_place
 from .slot_contract import cjk_units, extract_slot_contract
@@ -60,7 +63,7 @@ _MODE_COLOR_TO_STYLE: dict[str, str] = {
 
 
 def _strip_md(s: str) -> str:
-    return re.sub(r"\*\*(.+?)\*\*", r"\1", str(s or "")).replace("\u00b7", " ").strip()
+    return re.sub(r"\*\*(.+?)\*\*", r"\1", str(s or "")).replace("\u00b7", " ").replace("\u30fb", " ").strip()
 
 
 def _truncate_to_budget(text: str, max_u: float) -> str:
@@ -74,6 +77,21 @@ def _truncate_to_budget(text: str, max_u: float) -> str:
             break
         acc = cand
     return acc.rstrip(" ,;:.、，；：-") or s[: max(1, int(max_u))]
+
+
+def chapter_sync_values(sync_groups: list[dict[str, Any]], chapters: list[str]) -> dict[str, str]:
+    """Chapter name k for the k-th navigation sync group (``kind == "nav"``), cut to the group's budget.
+
+    Only nav groups take chapter names: a footer slogan or a header kicker repeated on every page is a sync group
+    too, and writing a chapter into it would print a chapter name as the footer. Long labels (> 14 units) are not
+    tabs and keep their own value.
+    """
+    out: dict[str, str] = {}
+    nav = [g for g in sync_groups or [] if g.get("kind") == "nav"]
+    for gi, grp in enumerate(nav):
+        if gi < len(chapters) and float(grp.get("orig_u") or 0) <= 14:
+            out[str(grp["group_id"])] = _truncate_to_budget(chapters[gi], float((grp.get("budget_u") or [1, 8])[1]))
+    return out
 
 
 def _content_units(slide, chapters):
@@ -357,7 +375,8 @@ def _build_slide_rewrite_entries(
     mt_idx = 0
     num_idx = 1
     title_assigned = False
-    closing_title_assigned = False
+    closing_title_done = False
+    closing_sub_done = False
 
     slots_out: dict[str, Any] = {}
     for sl in sorted_slots:
@@ -389,15 +408,25 @@ def _build_slide_rewrite_entries(
             else:
                 hidden.append(sid)
         elif role == "closing_title":
-            if not closing_title_assigned:
+            # A closing page can carry several display boxes; write the thank-you line once, keep an English
+            # decorative box as "THANK YOU", the subtitle into the next one, and hide the rest instead of
+            # repeating the same slogan.
+            if not closing_title_done:
                 slots_out[sid] = _truncate_to_budget(pools["title"] or "感谢各位专家评审指导", max(b_hi, 12.0))
-                closing_title_assigned = True
+                closing_title_done = True
             elif orig_text and all(ord(c) < 128 for c in orig_text):
                 slots_out[sid] = "THANK YOU"
-            else:
+            elif not closing_sub_done:
                 slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
+                closing_sub_done = True
+            else:
+                hidden.append(sid)
         elif role == "closing_subtitle":
-            slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
+            if not closing_sub_done:
+                slots_out[sid] = _truncate_to_budget(pools["subtitle"] or footer_txt, max(b_hi, 12.0))
+                closing_sub_done = True
+            else:
+                hidden.append(sid)
         elif role == "slide_title":
             if not title_assigned:
                 slots_out[sid] = _truncate_to_budget(pools["title"], max(b_hi * 1.1, 12.0))
@@ -476,6 +505,44 @@ def _paginate_units(slides, sequence, contracts):
     return pages, sources, origins
 
 
+class BriefArchetypeError(OpenPPTError, ValueError):
+    """A brief slide names an archetype the template path does not know (Chinese message; the CLI prints it as
+    one line)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("brief_archetype_invalid", message)
+
+
+def _placeholder_brief_slide(target_scene: str, topic: str) -> dict[str, Any]:
+    """A brief page for a planned slide no requested page maps to (the planner added or moved a structure page)."""
+    arch = {"cover": "cover", "toc": "toc", "closing": "closing", "section_divider": "section"}.get(target_scene, "bento_cards")
+    return {"title": topic if arch == "cover" else "", "archetype": arch, "units": []}
+
+
+def check_brief_archetypes(slides: Any) -> None:
+    """Raise BriefArchetypeError for the first slide whose archetype the template path cannot map, before any
+    planning, download or fallback engine runs."""
+    for i, s in enumerate(slides if isinstance(slides, list) else [], start=1):
+        if isinstance(s, dict):
+            _resolve_archetype(s.get("archetype"), i)
+
+
+def _resolve_archetype(raw: Any, slide_no: int) -> tuple[str, str]:
+    """(archetype, template scene) for a brief slide. A missing archetype is the IR default (bento_cards); IR
+    aliases (``chart``, ``agenda``, ...) resolve to their archetype; anything else is an error instead of a silent
+    pain_points page, so a typo cannot quietly turn a chart or table slide into cards."""
+    key = str(raw or "").strip().lower() or "bento_cards"
+    if key in _ARCHETYPE_TO_SCENE:
+        return key, _ARCHETYPE_TO_SCENE[key]
+    alias = _IR_ARCHETYPE_ALIASES.get(key)
+    if alias in _ARCHETYPE_TO_SCENE:
+        return alias, _ARCHETYPE_TO_SCENE[alias]
+    raise BriefArchetypeError(
+        f"第{slide_no}页 archetype「{raw}」无效：改成 {'、'.join(sorted(_ARCHETYPE_TO_SCENE))} 之一"
+        "（也接受 chart、table、agenda、thanks 等常见别名）"
+    )
+
+
 def compile_brief_via_templates(
     brief: dict[str, Any],
     out_path: str | Path | None = None,
@@ -498,19 +565,29 @@ def compile_brief_via_templates(
         raw_slides.append(slide)
     chapters = [_strip_md(c) for c in brief.get("chapters", []) if _strip_md(c)]
 
-    scenes = [_ARCHETYPE_TO_SCENE.get(str(s.get("archetype", "")), "pain_points") for s in raw_slides]
+    resolved = [_resolve_archetype(s.get("archetype"), i) for i, s in enumerate(raw_slides, start=1)]
+    for slide, (arch, _scene) in zip(raw_slides, resolved):
+        if slide.get("archetype") is not None and slide["archetype"] != arch:
+            slide["archetype"] = arch  # alias / case variant: later steps compare the canonical name
+    scenes = [scene for _arch, scene in resolved]
     if not scenes:
         scenes = ["cover", "toc", "pain_points", "tech_architecture", "closing"]
         raw_slides = [{"title": topic, "archetype": scene} for scene in scenes]
+    # Cards / steps / points per slide: the planner prefers pages with that many parallel slots.
+    unit_counts = [len(s.get("units") or []) or None for s in raw_slides]
 
     resolved_cache = Path(cache_dir) if cache_dir else None
     with tempfile.TemporaryDirectory(prefix="openppt_tpl_") as tmp_d:
         tmp_root = Path(tmp_d)
         if eff_mode == "flagship_3d":
-            plan = plan_flagship_deck(topic, style=eff_style, scenes=scenes, cache_dir=resolved_cache)
+            plan = plan_flagship_deck(
+                topic, style=eff_style, scenes=scenes, scene_counts=unit_counts, cache_dir=resolved_cache
+            )
             recipe = materialize_flagship_plan(plan, cache_dir=resolved_cache)
         else:
-            plan = plan_scientific_deck(topic, palette=eff_style, scenes=scenes, cache_dir=resolved_cache)
+            plan = plan_scientific_deck(
+                topic, palette=eff_style, scenes=scenes, scene_counts=unit_counts, cache_dir=resolved_cache
+            )
             recipe = materialize_scientific_plan(plan, cache_dir=resolved_cache)
 
         assembled_p = tmp_root / "assembled.pptx"
@@ -520,6 +597,14 @@ def compile_brief_via_templates(
         recipe["out_pptx"] = str(assembled_p)
         compose_pure_ooxml(recipe, assembled_p)
         initial = extract_slot_contract(assembled_p)
+        # Page-count guard: the planner may leave out a TOC / divider the anchor lacks (scene_gaps / omitted divider)
+        # or move TOC / closing; pair every planned slide with the brief page it serves before paginating.
+        planned = [ps for ps in (plan.get("slides") or []) if isinstance(ps, dict)]
+        if len(raw_slides) != len(recipe["sequence"]) and len(planned) == len(recipe["sequence"]):
+            raw_slides = [
+                b_sl if b_sl is not None else _placeholder_brief_slide(str(ps.get("target_scene") or ""), topic)
+                for b_sl, ps in zip(requested_items_for_plan(raw_slides, scenes, plan, fill=None), planned)
+            ]
         raw_slides, sequence, origins = _paginate_units(raw_slides, recipe["sequence"], initial["slides"])
         if len(sequence) != len(recipe["sequence"]):
             recipe["sequence"] = sequence
@@ -575,11 +660,7 @@ def compile_brief_via_templates(
                 unplaced.append({"slide": sl_c["slide"], "input_slide": origin["input_slide"], **issue})
             slides_rw[str(sl_c["slide"])] = entry
 
-        # Synchronize chapter nav tabs consistently when contract discovered sync_groups
-        sync_rw: dict[str, str] = {}
-        for gi, grp in enumerate(contract.get("sync_groups", [])):
-            if chapters and gi < len(chapters) and grp.get("orig_u", 0) <= 14:
-                sync_rw[grp["group_id"]] = _truncate_to_budget(chapters[gi], grp["budget_u"][1])
+        sync_rw = chapter_sync_values(contract.get("sync_groups", []), chapters)
 
         rw_spec = {
             "mode": eff_mode,

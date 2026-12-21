@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openppt"
-version = "0.6.1"
+version = "0.6.2"
 description = "Corpus-distilled dual-flagship native editable PPTX generation engine"
 readme = "README.md"
 license = { text = "MIT (Engine Code) / Non-Commercial Academic & Study Only (Templates)" }
@@ -42,6 +42,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 openppt = [
+  "data/*.json",
   "library/*.json",
   "library/motifs/*.json",
   "library/motifs/*.xml",

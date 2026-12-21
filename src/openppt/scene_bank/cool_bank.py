@@ -19,16 +19,86 @@ from .diversity import (
     select_diverse_donor,
     topic_hash_int,
 )
+from .donor_style import structure_donor_verdict
+from .flagship_catalog import catalog_fields, catalog_topic_delta, is_catalog_rejected
 from .scene_validator import (
     analyze_slide_tables_meta,
+    apply_chapter_geometry,
+    assembly_policy_summary,
+    blocked_anchor_error,
+    chart_count,
+    comparison_table_count,
+    count_fit_delta,
+    effective_slide_scene,
     enrich_deck_slides_from_ooxml,
+    health_fields,
     is_resume_or_portrait_slide_meta,
     is_true_closing_meta,
     is_true_section_divider_meta,
     is_true_toc_meta,
+    is_unhealthy,
+    mark_divider_continuations,
+    missing_structure_penalty,
     normalize_scene_sequence,
+    photo_fit_delta,
+    prefer_structure_complete,
+    reuse_anchor_layout_candidates,
     slide_meta_satisfies_scene,
 )
+
+# Decks with visual defects the health measure cannot see (review of d8deccf): ranked down unless asked for by name.
+# Shared by the planner and the catalog. Since v0.6.1 the same tokens also sit in `_KNOWN_DIRTY_FLAGSHIP_PENALTIES`
+# (cleanliness gate), which is what the planner and the catalog apply; this list stays for callers that import it.
+_POISON_DECK_TOKENS = ("04-低碳时代", "D007")
+_POISON_QUERY_TOKENS = ("04-低碳时代", "低碳", "d007")
+_POISON_PEN = 30.0
+
+
+def align_scene_hints(
+    raw_scenes: Sequence[str],
+    normalized: Sequence[str],
+) -> list[int | None]:
+    """Map each page of a normalized scene sequence back to its 0-based index in the caller's request.
+
+    ``normalize_scene_sequence`` may move cover / TOC / closing or turn surplus structure pages into content pages
+    (same length). Per-page hints (``scene_counts`` / ``scene_photos``) and ``scene_gaps[].requested_index`` must
+    follow the page they were given for: a page kept in place maps to itself, a moved page to the first unused
+    request of the same scene, and a page whose scene was replaced to None (no hint)."""
+    raw = [str(s or "").strip() for s in raw_scenes]
+    norm = [str(s or "").strip() for s in normalized]
+    out: list[int | None] = [None] * len(norm)
+    taken: set[int] = set()
+    for j, sc in enumerate(norm):
+        if j < len(raw) and raw[j] == sc:
+            out[j] = j
+            taken.add(j)
+    for j, sc in enumerate(norm):
+        if out[j] is not None:
+            continue
+        for i, rs in enumerate(raw):
+            if i not in taken and rs == sc:
+                out[j] = i
+                taken.add(i)
+                break
+    return out
+
+
+def _hint_at(hints: Sequence[int | None] | None, src_idx: int | None) -> int | None:
+    if src_idx is None or not hints or src_idx >= len(hints):
+        return None
+    return list(hints)[src_idx]
+
+
+def _is_real_divider_page(slide: dict[str, Any], *, mode: str = "flagship_3d") -> bool:
+    """A true chapter divider: v0.6.1 metadata validator, with the screened catalog and the measured template
+    geometry as a second opinion (a page measured as a header-bar content page, or one that continues a chapter
+    opened earlier in the deck, is never the divider; a page the catalog lists as the deck's divider is one)."""
+    if slide.get("div_geo_ok") is False or slide.get("divider_continuation"):
+        return False
+    cat_role = slide.get("cat_role")
+    if isinstance(cat_role, str):
+        return cat_role == "section_divider"
+    return is_true_section_divider_meta(slide, mode=mode)
 
 DEFAULT_FLAGSHIP_SCENES = [
     "cover",
@@ -98,7 +168,9 @@ LIGHT_3D_FAMILIES: frozenset[str] = frozenset({
 _INSTRUCTION_OR_HELP_SLIDE_RE = re.compile(
     r"(导航帮助|使用说明|模[板版]说明|操作指南|图标素材|图标库|字体说明|版权声明"
     r"|导航版式|复制导航到|导航栏.*(?:教程|修改)|批量替换/删除操作步骤"
-    r"|按需(?:使用|添加)\s*[：:]|赠送\s*[：:]?\s*(?:精美)?小?图标|备用图标|PPT模[板版]多种样式)",
+    r"|按需(?:使用|添加)\s*[：:]|赠送\s*[：:]?\s*(?:精美)?小?图标|赠送\s*[：:]|备用图标|PPT模[板版]多种样式"
+    r"|最常见的编辑问题|(?:WPS|PPT).{0,6}(?:配色|颜色|字体).{0,4}(?:修改)?教程|配色修改教程"
+    r"|如何修改.{0,12}(?:元素|颜色|配色|字体|图片)|Q[1-9]\s*[·、：:]\s*(?:如何|怎么|怎样|为什么))",
     re.IGNORECASE,
 )
 
@@ -113,37 +185,22 @@ _PERSISTENT_NAVBAR_DECK_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Templates audited with legacy brand bitmaps, uneditable master headers, empty placeholders, or low-contrast stages
+# Templates with a defect still visible in the cleaned vault (v13 renders, re-judged deck by deck in
+# scripts/anchor_pool_review.json "dirty"): a real leader or news-anchor photo, template product text on the cover,
+# or pages left blurred / mosaicked by de-identification. Contest badges, school crests, stock-model portraits and
+# "请输入" placeholders are not defects (brand badges are hidden by default). The other v0.6.1 entries rendered clean.
 _KNOWN_DIRTY_FLAGSHIP_PENALTIES: tuple[tuple[str, float], ...] = (
-    ("10-高空外墙清洁无人机", 68.0),
-    ("15-冠维科技", 68.0),
-    ("17-蓝星慧聚", 72.0),
-    ("28-一触即发", 66.0),
-    ("34-汇星", 68.0),
-    ("38-绿之源", 72.0),
-    ("36-矿井", 68.0),
-    ("09-抗癌奇迹", 64.0),
-    ("12-芯片科技", 62.0),
-    ("05-驾培智链", 62.0),
-    ("25-蓝色模板", 62.0),
-    ("01-AI引领", 56.0),
-    ("16-智慧医疗", 56.0),
-    ("40-铁轨雄兵", 56.0),
-    ("21-石破天金", 56.0),
-    ("18-蓝色-生物科技", 72.0),
-    ("39-桥平科技", 72.0),
-    ("18-油有所治", 72.0),
-    ("11-针织大师", 72.0),
-    ("11-畅行有方", 72.0),
-    ("03-医心匠造", 72.0),
-    ("25-绿色简约建设新时代美丽新农村", 72.0),
-    ("04-低碳时代", 55.0),
+    ("15-冠维科技", 68.0),  # "商业模式 PPT" product badge on cover and closing
+    ("17-蓝星慧聚", 72.0),  # mosaicked photos on most pages
+    ("36-矿井", 68.0),  # CCTV news-anchor screenshot
+    ("16-智慧医疗", 56.0),  # cover reads "高端蓝色医疗风宣传模板"
+    ("21-石破天金", 56.0),  # leader photo, mosaicked pages
+    ("39-桥平科技", 72.0),  # v14: leader photo gone, real company logo wall + brand mark on every page remain
+    ("04-低碳时代", 55.0),  # v14: real government meeting photo (P02), real-name certificates (P19)
     ("D007", 55.0),
-    ("45-智星鸿运", 55.0),
-    ("藻类", 55.0),
-    ("06-集蜂智翼", 55.0),
-    ("01-蒲公英教育", 44.0),
-    ("13-麦谷丰登", 42.0),
+    ("11-安心居", 60.0),  # blurred national-leader photo, soldier photo (found in the v0.6.2 sweep)
+    ("01-蒲公英教育", 44.0),  # grey silhouette on the cover, blurred photo pages
+    ("13-麦谷丰登", 42.0),  # large blurred portrait
 )
 
 # Audited OKLCH multi-hue garishness / chroma restraint penalties from vault aesthetic forensics
@@ -327,7 +384,7 @@ def compute_flagship_restraint_and_cleanliness(
         struct_boost += 6.0
     if any(is_true_closing_meta(s, mode="flagship_3d") for s in interior):
         struct_boost += 6.0
-    if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in interior):
+    if any(_is_real_divider_page(s, mode="flagship_3d") for s in interior):
         struct_boost += 5.0
     if restraint_score >= 76.0:
         struct_boost += 5.0
@@ -760,11 +817,18 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     delta = 0.0
     t = str(topic or "")
     ident = f"{deck.get('name', '')} {deck.get('rel', '')}"
-    if not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "柑橘", "荔枝", "芒果", "泡菜")):
+    # A party-red government-report deck named 乡村振兴 is a public-service look, not rural imagery: its name does not
+    # count against a community / street-office / government-work topic.
+    public_topic = any(k in t for k in ("党", "政务", "政府", "社区", "街道", "乡镇", "机关", "基层", "民政", "工作报告"))
+    if not public_topic and not any(k in t for k in ("农", "粮", "田", "茶", "果", "林", "植保", "乡村", "种业", "柑橘", "荔枝", "芒果", "泡菜")):
         if any(k in ident for k in ("农域", "农业", "新农科", "乡村", "植保", "绿果", "柑橘", "南橘", "泡菜", "神草", "乡遇", "潮上农起", "兴农", "银花")):
             delta -= 28.0
-    if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "养老", "康养", "颐康", "中医", "丹参", "本草", "胃", "血", "手术", "肺", "病理", "创面")):
-        if any(k in ident for k in ("牙科", "口腔", "养老", "颐康", "中医", "良药", "丹参", "慈慧", "医疗", "止血", "胃", "医心", "创面")):
+    # Clinical / medical-product decks need a clinical topic: 养老 / 护理 name a care service (止血明胶 is no 养老 deck).
+    if not any(k in t for k in ("医", "牙", "口腔", "药", "临床", "中医", "丹参", "本草", "胃", "血", "手术", "肺", "病理", "创面")):
+        if any(k in ident for k in ("牙科", "口腔", "中医", "良药", "丹参", "慈慧", "医疗", "止血", "胃", "医心", "创面")):
+            delta -= 24.0
+    if not any(k in t for k in ("养老", "康养", "颐康", "适老", "老年", "老人", "敬老", "助老", "护理", "照护", "医", "公益", "志愿", "临终")):
+        if any(k in ident for k in ("养老", "颐康", "尊严")):
             delta -= 24.0
     if not any(k in t for k in ("戏剧", "儿童", "教育", "美育", "校园", "戏曲", "舞台", "教学", "课程", "驾培")):
         if any(k in ident for k in ("戏剧", "爱达", "美育", "童", "教育", "蒲公英")):
@@ -781,9 +845,16 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     if not any(k in t for k in ("生物", "基因", "蛋白", "细胞", "菌", "酶", "合成生物", "海洋", "海底", "深海", "药", "医")):
         if any(k in ident for k in ("生物", "菌", "海底", "潜行者", "药店", "基因")):
             delta -= 24.0
-    if not any(k in t for k in ("红旅", "党建", "红色", "公益", "志愿", "扶贫", "助残", "尊严", "急救", "救援")):
-        if any(k in ident for k in ("红旅", "党建", "筑梦", "扶贫", "助残", "尊严")):
+    if not any(k in t for k in ("红旅", "党建", "红色", "思政", "党史", "公益", "志愿", "扶贫", "助残", "尊严", "急救", "救援")):
+        if any(k in ident for k in ("红旅", "党建", "筑梦", "扶贫", "助残")):
             delta -= 24.0
+
+    # A deck about the topic's own subject (中医药 on 东方本草, 养老 on VR养老) has real affinity, which also lifts the
+    # heritage-on-tech-topic hold: a TCM platform is no tech-stage topic for a TCM deck.
+    if any(k in t for k in ("中医", "中药", "本草", "药材")) and any(k in ident for k in ("本草", "中医", "神草", "丹参", "胃芝宝")):
+        delta += 12.0
+    if any(k in t for k in ("养老", "康养", "适老", "老年")) and any(k in ident for k in ("养老", "颐康", "银龄", "非遗乐器")):
+        delta += 12.0
 
     corpus = f"{deck.get('name', '')} {' '.join(str(s.get('hdr', '')) for s in deck.get('slides', []))}"
     kw_pool = (
@@ -794,6 +865,80 @@ def _domain_affinity_delta(topic: str, deck: dict[str, Any]) -> float:
     hits = sum(1 for kw in kw_pool if kw in t and kw in corpus)
     delta += min(14.0, hits * 3.5)
     return delta
+
+
+# Unnamed-anchor gates of `plan_flagship_deck` (auto style). Shared with `unnamed_anchor_gate`, so the automatic
+# anchor pick holds a pool template to exactly what the planner would hold it to; `templates suggest` holds topic
+# clashes and only ranks quality flags lower (`anchor_pool.planner_gate_split`).
+FLAGSHIP_CLEAN_FLOOR = 50.0
+FLAGSHIP_DIRTY_CEIL = 50.0
+FLAGSHIP_DOMAIN_FLOOR = -18.0
+_TECH_STAGE_STYLES = ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber", "black_gold")
+_HERITAGE_IDENT_TOKENS = (
+    "非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都", "釉", "匠心", "古韵", "国风", "徽墨", "中医",
+    "汉服", "书院", "戏曲",
+)
+
+
+def _heritage_on_tech_topic(deck: dict[str, Any], dom_delta: float, resolved_style: str) -> bool:
+    """A heritage / portrait deck for a tech-stage topic it has no domain affinity with (never auto-picked)."""
+    if dom_delta > 0.0 or resolved_style not in _TECH_STAGE_STYLES:
+        return False
+    if deck.get("color_family") == "warm_heritage":
+        return True
+    low_rel = (str(deck.get("rel", "")) + str(deck.get("name", ""))).lower()
+    return any(b in low_rel for b in _HERITAGE_IDENT_TOKENS)
+
+
+def unnamed_anchor_gate(
+    deck: dict[str, Any],
+    topic: str,
+    *,
+    editable_cover_pool: bool = False,
+    prefer_dark: bool = True,
+) -> str | None:
+    """Why `plan_flagship_deck` (auto style, no template named) would never pick ``deck`` as the anchor of
+    ``topic``, or None when it passes: the v0.6.1 dirty list (penalty >= 50) or cleanliness below 50, a mixed light
+    interior, a vertical domain clashing with the topic (domain delta <= -18), heritage imagery on a tech topic, a
+    non-editable cover while editable ones exist (``editable_cover_pool``). The automatic anchor pick and
+    ``templates suggest`` apply it (suggest: its topic half, the quality half only ranks lower) before ranking,
+    since a template handed to the planner as ``anchor_query`` is
+    exempt from these gates. ``deck`` may be a bare pool record (name / rel only): the audited lists still apply."""
+    why = unnamed_anchor_quality_gate(deck)
+    if why:
+        return why
+    why = unnamed_anchor_topic_gate(deck, topic, prefer_dark=prefer_dark)
+    if why:
+        return why
+    if editable_cover_pool and "cover_editable" in deck and not deck.get("cover_editable"):
+        return "封面文字不可编辑"
+    return None
+
+
+def unnamed_anchor_quality_gate(deck: dict[str, Any]) -> str | None:
+    """The quality half of ``unnamed_anchor_gate`` (v0.6.1 dirty list, cleanliness, mixed light interior), or None.
+    The audited lists predate the vault cleaning, so ``templates suggest`` ranks these decks lower with the reason
+    shown instead of hiding them; the automatic anchor pick still skips them."""
+    dirty = _dirty_flagship_deck_penalty(deck)
+    if dirty >= FLAGSHIP_DIRTY_CEIL:
+        return f"v0.6.1 脏模板清单（罚 {dirty:.0f}）"
+    clean = compute_flagship_restraint_and_cleanliness(deck)[0]
+    if clean < FLAGSHIP_CLEAN_FLOOR:
+        return f"清洁度 {clean:.0f}（低于 {FLAGSHIP_CLEAN_FLOOR:g}）"
+    if deck.get("slides") and _effective_deck_polarity(deck) == "mixed_light":
+        return "深底模板内页是浅色（明暗混搭）"
+    return None
+
+
+def unnamed_anchor_topic_gate(deck: dict[str, Any], topic: str, *, prefer_dark: bool = True) -> str | None:
+    """The topic half of ``unnamed_anchor_gate`` (domain imagery clashing with the topic, heritage imagery on a tech
+    topic), or None. These hold for every caller: a rice-field deck is no anchor for a SaaS pitch."""
+    dom = _domain_affinity_delta(topic, deck)
+    if dom <= FLAGSHIP_DOMAIN_FLOOR:
+        return f"模板的行业意象和主题不符（{dom:.0f}）"
+    if _heritage_on_tech_topic(deck, dom, infer_flagship_style(topic, style_hint="auto", prefer_dark=prefer_dark)):
+        return "非遗/国风意象，不配科技主题"
+    return None
 
 
 def _infer_slide_topology(s: dict[str, Any]) -> str:
@@ -818,14 +963,19 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
     target_scene = SCENE_ALIASES.get(target_scene, target_scene)
     if _is_instruction_or_help_slide(slide):
         return 0.0
-    if target_scene == "closing" and not _is_clean_closing_slide(slide):
+    # The screened catalog's own closing / TOC / divider page (``cat_role``) is that page even when the bank's
+    # text-box count or portrait label says otherwise.
+    catalog_says = bool(target_scene) and slide.get("cat_role") == target_scene
+    if target_scene == "closing" and not catalog_says and not _is_clean_closing_slide(slide):
         return 0.0
     if not slide_meta_satisfies_scene(slide, target_scene, mode="flagship_3d"):
         return 0.0
-    if target_scene not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(slide):
+    if target_scene not in ("team_org", "patents_awards") and not catalog_says and _is_portrait_or_cert_wall(slide):
         return 0.0
-    sc = slide.get("scene", "")
+    sc = effective_slide_scene(slide)
     tags = set(slide.get("tags", []))
+    if sc == "general_layout" and slide.get("scene") in ("toc", "section_divider"):
+        tags.discard(str(slide.get("scene")))
     base = float(slide.get("cool_score", 50.0))
     n_pic = int(slide.get("pic", 0))
     n_vec = int(slide.get("vec", 0))
@@ -844,25 +994,35 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
 
     if target_scene == "cover":
         return (base + 30.0) if int(slide.get("p", 0)) == 1 else 0.0
+    # A high-confidence screened catalog (``cat_role`` str) decides which pages are the deck's TOC / divider /
+    # closing; decks it does not cover use the v0.6.1 hard validators.
+    cat_role = slide.get("cat_role")
+    catalog_decides = isinstance(cat_role, str)
     if target_scene == "closing":
         if int(slide.get("p", 0) or 0) == 1:
             return 0.0
-        return (base + 30.0) if is_true_closing_meta(slide, mode="flagship_3d") else 0.0
+        ok_clos = catalog_says if catalog_decides else is_true_closing_meta(slide, mode="flagship_3d")
+        return (base + 30.0) if ok_clos else 0.0
     if target_scene == "toc":
-        if not is_true_toc_meta(slide, mode="flagship_3d"):
+        ok_toc = catalog_says if catalog_decides else is_true_toc_meta(slide, mode="flagship_3d")
+        if not ok_toc:
             return 0.0
         front_b = 10.0 if int(slide.get("p", 99) or 99) in (2, 3) else 0.0
         return base + 25.0 + front_b
     if target_scene == "section_divider":
-        if not is_true_section_divider_meta(slide, mode="flagship_3d"):
+        if not _is_real_divider_page(slide, mode="flagship_3d"):
             return 0.0
         mpt = float(slide.get("max_pt", 0.0) or 0.0)
         sc_b = 30.0 if sc == "section_divider" else 18.0
         pt_b = 10.0 if mpt >= 40.0 else 0.0
         return base + sc_b + pt_b
     if target_scene == "comparison_table":
+        if sc == "finance_equity":
+            return 0.0  # a cap-table / pie page is no comparison (the card-comparison fallback takes over)
+        # v0.6.1 column gate (2-10 cols, no gantt) AND the measured size gate (>= 3 rows, 2-8 cols, no schedule page).
+        # No real table: 0 here, so the planner falls back to a parallel comparison-card page (v0.6.1).
         _tb_cnt, has_valid_tbl, has_invalid_tbl = analyze_slide_tables_meta(slide.get("tables"), slide)
-        if has_invalid_tbl or not has_valid_tbl:
+        if has_invalid_tbl or not has_valid_tbl or not comparison_table_count(slide):
             return 0.0
         clean_bonus = 24.0 if any(isinstance(tb, dict) and not tb.get("merged") for tb in (slide.get("tables") or [])) else 10.0
         scene_bonus = 18.0 if sc == "comparison_table" else 6.0
@@ -872,7 +1032,9 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             return base + 26.0 + (6.0 if slide.get("charts") else 0.0)
         return 0.0
     if target_scene == "market_charts":
-        n_ch = len(slide.get("charts", []))
+        # Measured chart containers when the page was indexed (race), else the bank's count; no chart -> 0 so the
+        # v0.6.1 fallback (table / few-photo pages first, or a re-used chart layout) decides.
+        n_ch = chart_count(slide)
         if n_ch < 1:
             return 0.0
         spark_pen = 16.0 if n_ch >= 4 else 0.0
@@ -886,12 +1048,12 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
             return base + 25.0 + (12.0 if slide.get("charts") else 0.0)
         return 0.0
     if target_scene == "experimental_results":
-        n_ch = len(slide.get("charts", []))
+        n_ch = chart_count(slide)
         spark_pen = 16.0 if n_ch >= 4 else 0.0
         if n_ch:
             return base + 22.0 + min(8.0, n_ch * 4.0) - spark_pen
         if sc in ("case_impact", "patents_awards", "market_charts"):
-            return base + 14.0
+            return min(18.0, base * 0.2)  # no chart container: last resort only
         return 0.0
     if sc == target_scene:
         return base + 24.0
@@ -1017,11 +1179,35 @@ def search_flagship_slides(
     return hits[:top_k]
 
 
+def _anchor_query_hits(deck: dict[str, Any], anchor_query: str | None) -> bool:
+    """`anchor_query` names this deck: its vault code exactly (D012), or a substring of its rel / name."""
+    aq = str(anchor_query or "").strip().lower()
+    if not aq:
+        return False
+    if aq == str(deck.get("catalog_code") or "").lower():
+        return True
+    return aq in (deck.get("rel", "") + " " + deck.get("name", "")).lower()
+
+
+def _anchor_query_names(deck: dict[str, Any], anchor_query: str | None) -> bool:
+    """`anchor_query` names this very deck: its vault code, its name, its rel or the rel's file name (with or without
+    extension), compared whole and case-insensitively. A broad substring ('医疗', '科技') names no particular deck."""
+    aq = str(anchor_query or "").strip().lower()
+    if not aq:
+        return False
+    rel = str(deck.get("rel") or "").replace("\\", "/")
+    base = rel.rsplit("/", 1)[-1]
+    names = {str(deck.get("catalog_code") or ""), str(deck.get("name") or ""), rel, base, base.rsplit(".", 1)[0]}
+    return aq in {n.strip().lower() for n in names if n.strip()}
+
+
 def plan_flagship_deck(
     topic: str,
     *,
     style: str = "auto",
     scenes: Sequence[str] | None = None,
+    scene_counts: Sequence[int | None] | None = None,
+    scene_photos: Sequence[int | None] | None = None,
     mode: str = "hybrid",
     anchor_query: str | None = None,
     variant: int | None = None,
@@ -1032,9 +1218,32 @@ def plan_flagship_deck(
     manifest: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     record_usage: bool = True,
+    include_unhealthy: bool = False,
 ) -> dict[str, Any]:
-    """Select an Anchor + up to `max_donors` compatible donor decks across 170 3D flagship templates."""
+    """Select one clean Anchor deck (v0.6.1 cleanliness / native TOC+closing gates) and plan every page on it.
+
+    With `max_donors=0` (default) content pages come from the anchor deck, re-using its own layouts when it runs
+    out of fitting pages, so the whole deck keeps one master, header chrome and navigation bar. A missing TOC /
+    closing page is borrowed from a same-family real designer page (else synthesized on the anchor master); a
+    missing chapter divider is omitted (recorded in ``sequence_repairs`` and ``assembly_policy.scene_gaps``) unless
+    `max_donors >= 1`, which borrows one real divider. `scene_counts` / `scene_photos` give per requested page the
+    content item / image count, used to prefer pages with that many cards / photo slots.
+
+    Blocked templates (user blocklist) are never used; naming only blocked decks in `anchor_query` raises
+    ``VaultError("TEMPLATE_BLOCKED")``. Templates measured below ``HEALTH_FLOOR`` or screened out by the flagship
+    catalog (verdict 淘汰) are not auto-picked unless `anchor_query` names them (name, rel or code such as D012) or
+    `include_unhealthy` is set (or nothing else fits). Decks whose screened topics match the topic get a mild bonus.
+    """
     bank = bank or load_cool_bank(cache_dir)
+    mark_divider_continuations(bank, cache_dir)
+    if anchor_query:
+        named = [d for d in bank.get("decks", []) if _anchor_query_hits(d, anchor_query)]
+        if named and all(d.get("blocked") for d in named):
+            raise blocked_anchor_error(named[0])
+    # Unhealthy / screened-out (淘汰) decks are held back unless the query names that very deck; a broad substring
+    # query falls back to them only when nothing else matches it (the include_unhealthy retry below).
+    skip_unhealthy = not include_unhealthy
+    held_unhealthy = 0
     try:
         manifest = manifest or load_cool_manifest(cache_dir)
     except Exception:
@@ -1058,6 +1267,12 @@ def plan_flagship_deck(
         return SCENE_ALIASES.get(s_clean, SCENE_ALIASES.get(s_low, s_clean))
 
     req_pairs = [(sc, _canonical_flagship_scene(sc)) for sc in raw_scenes]
+    # Requested page (0-based) each normalized page stands for: per-page hints and scene_gaps follow it.
+    req_src = align_scene_hints(raw_input_scenes, raw_scenes)
+    # Content items per requested page (3 points -> prefer a 3-card page); None / 0 = no preference.
+    want_items = [_hint_at(scene_counts, src) for src in req_src]
+    # Images per requested page (2 figures -> prefer a page with 2 photo slots, 0 -> a page without); None = no preference.
+    want_photos = [_hint_at(scene_photos, src) for src in req_src]
     compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
     usage = load_recent_usage(cache_dir)
 
@@ -1074,15 +1289,24 @@ def plan_flagship_deck(
     # filtering ONLY vertical-domain clashes; lock intra-deck color/polarity cohesion AFTER anchor selection!
     candidates: list[tuple[float, int, dict[str, Any]]] = []
     for d in bank.get("decks", []):
+        if d.get("broken") or d.get("blocked"):
+            continue  # its downloaded package failed to open (page index) / the user blocked it
+        named_deck = _anchor_query_names(d, anchor_query)
+        if skip_unhealthy and not named_deck and is_unhealthy(d):
+            held_unhealthy += 1
+            continue  # measured template health below the floor (see deck["health_reasons"])
+        if skip_unhealthy and not named_deck and is_catalog_rejected(d):
+            held_unhealthy += 1
+            continue  # screened out by the flagship catalog (see deck["catalog_reason"])
         if prefer_editable_cover and not anchor_query and has_editable_cover_pool and not d.get("cover_editable"):
             continue
         eff_pol = _effective_deck_polarity(d)
         dom_delta = _domain_affinity_delta(topic, d)
         if anchor_query:
-            if anchor_query.lower() not in (d.get("rel", "") + " " + d.get("name", "")).lower():
+            if not _anchor_query_hits(d, anchor_query):
                 continue
         elif is_auto_style:
-            if dom_delta <= -18.0:
+            if dom_delta <= FLAGSHIP_DOMAIN_FLOOR:
                 continue
             if eff_pol == "mixed_light":
                 continue
@@ -1095,15 +1319,8 @@ def plan_flagship_deck(
                 continue
 
         # Avoid non-tech portrait/heritage templates for tech topics unless explicitly queried
-        low_rel = (d.get("rel", "") + d.get("name", "")).lower()
-        if not anchor_query and dom_delta <= 0.0 and resolved_style in ("neon_blue", "cyan_biotech", "violet_cyber", "emerald_cyber", "black_gold"):
-            if d.get("color_family") == "warm_heritage":
-                continue
-            if any(
-                b in low_rel
-                for b in ("非遗", "陶瓷", "古籍", "刺绣", "本草", "茶", "敦煌", "乡遇", "瓷都", "釉", "匠心", "古韵", "国风", "徽墨", "中医", "汉服", "书院", "戏曲")
-            ):
-                continue
+        if not anchor_query and _heritage_on_tech_topic(d, dom_delta, resolved_style):
+            continue
 
         ms_root_cand = _resolve_ms_root(cache_dir)
         cand_vp = (deck_slim_lookup.get(d.get("rel")) or {}).get("vault_path")
@@ -1166,7 +1383,7 @@ def plan_flagship_deck(
         if "toc" in req_canon_set:
             scene_ready_delta += 22.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -20.0
         if "section_divider" in req_canon_set:
-            scene_ready_delta += 24.0 if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d) else -12.0
+            scene_ready_delta += 24.0 if any(_is_real_divider_page(s, mode="flagship_3d") for s in usable_slides_d) else -12.0
         if "comparison_table" in req_canon_set:
             if any(analyze_slide_tables_meta(s.get("tables"), s)[1] for s in usable_slides_d if int(s.get("p", 0) or 0) > 1):
                 scene_ready_delta += 12.0
@@ -1178,13 +1395,14 @@ def plan_flagship_deck(
         size_pen = 8.0 if slim_mb > 110.0 else (2.0 if slim_mb > 75.0 else 0.0)
         raw_rec = 0.0 if anchor_query else anchor_recency_penalty(d.get("name", ""), usage)
         rec_pen = min(12.5, raw_rec * 0.28)
+        # v0.6.1 cleanliness / restraint gate; its dirty list includes the old poison tokens (anchor_query exempts).
         clean_sc, restraint_sc, poison_pen = compute_flagship_restraint_and_cleanliness(d, anchor_query=anchor_query)
 
         used: set[int] = set()
         strong_cov = 0
         for _, canonical_sc in req_pairs:
             if canonical_sc == "section_divider":
-                if any(is_true_section_divider_meta(s, mode="flagship_3d") for s in usable_slides_d):
+                if any(_is_real_divider_page(s, mode="flagship_3d") for s in usable_slides_d):
                     strong_cov += 1
                 continue
             best_s = None
@@ -1201,6 +1419,8 @@ def plan_flagship_deck(
                 strong_cov += 1
 
         aesthetic_delta = (clean_sc - 70.0) * 0.68 + (restraint_sc - 65.0) * 0.36
+        # Measured-geometry second opinion on TOC / divider pages (v0.6.1's scene_ready_delta is the first).
+        struct_pen, _missing = missing_structure_penalty(d, [c for _, c in req_pairs], "flagship_3d")
         rank_score = (
             min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.30
             + min(strong_cov, 6) * 2.4
@@ -1211,20 +1431,30 @@ def plan_flagship_deck(
             + scene_ready_delta
             + dom_delta
             + aesthetic_delta
+            + catalog_topic_delta(topic, d)
             - team_flood_pen
             - size_pen
             - poison_pen
             - rec_pen
+            - struct_pen
         )
         candidates.append((round(rank_score, 1), strong_cov, d))
 
+    if not candidates and held_unhealthy:
+        # Every fitting template measured unhealthy: use them rather than fail (the plan shows the health).
+        return plan_flagship_deck(
+            topic, style=style, scenes=scenes, scene_counts=scene_counts, scene_photos=scene_photos, mode=mode,
+            anchor_query=anchor_query, variant=variant, prefer_dark=prefer_dark,
+            prefer_editable_cover=prefer_editable_cover, max_donors=max_donors, bank=bank, manifest=manifest,
+            cache_dir=cache_dir, record_usage=record_usage, include_unhealthy=True,
+        )
     if not candidates:
         raise ValueError(f"No flagship decks matched style={resolved_style!r}, anchor_query={anchor_query!r}")
     if not anchor_query:
         clean_gated = [
             item for item in candidates
-            if compute_flagship_restraint_and_cleanliness(item[2])[0] >= 50.0
-            and _dirty_flagship_deck_penalty(item[2]) < 50.0
+            if compute_flagship_restraint_and_cleanliness(item[2])[0] >= FLAGSHIP_CLEAN_FLOOR
+            and _dirty_flagship_deck_penalty(item[2]) < FLAGSHIP_DIRTY_CEIL
         ]
         if clean_gated:
             candidates = clean_gated
@@ -1262,6 +1492,7 @@ def plan_flagship_deck(
     else:
         win_w = 15.0 if is_auto_style else 11.0
         pool_n = 32 if is_auto_style else 12
+        candidates = prefer_structure_complete(candidates, [c for _, c in req_pairs], "flagship_3d", win_w)
         anchor = select_diverse_anchor(candidates, topic=topic, variant=variant, score_window=win_w, max_pool=pool_n)
 
     # Enrich anchor slides from local cached deck .pptx whenever already present on disk
@@ -1313,6 +1544,8 @@ def plan_flagship_deck(
         deck_max_donors = max_donors
 
     used_anchor_p: set[int] = set()
+    anchor_reuse_counts: dict[int, int] = {}
+    scene_gaps: list[dict[str, Any]] = []
     plan_slides: list[dict[str, Any]] = []
     donor_decks_used: dict[str, int] = {}
     prev_topology: str | None = None
@@ -1325,8 +1558,10 @@ def plan_flagship_deck(
             return None
         cands_sk: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
         for dd in bank.get("decks", []):
-            if dd["id"] == anchor["id"]:
+            if dd["id"] == anchor["id"] or dd.get("blocked") or dd.get("broken"):
                 continue
+            if is_unhealthy(dd) or is_catalog_rejected(dd):
+                continue  # never borrow a structure page from a template held back by health / the catalog
             if _dirty_flagship_deck_penalty(dd) >= 50.0:
                 continue
             if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
@@ -1363,6 +1598,10 @@ def plan_flagship_deck(
                     continue
                 if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
                     continue
+                # Same colour, same stage, same imagery and no photo, measured on the vault pages (donor_style);
+                # nothing passing = the anchor's own page restyled (anchor_synth) or no divider.
+                if not structure_donor_verdict(anchor, dd, int(ds["p"]), scene=target_sc)[0]:
+                    continue
                 has_cap_b = 6.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
                 cands_sk.append((da + exact_fam_b + reuse_b + aes_b + has_cap_b + pol_delta, da, dd, ds))
         if not cands_sk:
@@ -1386,7 +1625,7 @@ def plan_flagship_deck(
     if n_dividers_req >= 1:
         true_divs = [
             s for s in anchor_usable_slides
-            if is_true_section_divider_meta(s, mode="flagship_3d")
+            if _is_real_divider_page(s, mode="flagship_3d")
         ]
         if true_divs:
             true_divs.sort(
@@ -1410,7 +1649,19 @@ def plan_flagship_deck(
 
         if canon_divider_slide is None and canon_donor_divider is None:
             if any(sc_c != "section_divider" for _, sc_c in req_pairs):
-                req_pairs = [(o_sc, c_sc) for o_sc, c_sc in req_pairs if c_sc != "section_divider"]
+                keep_i = [i for i, (_o, c_sc) in enumerate(req_pairs) if c_sc != "section_divider"]
+                for i, (_o, c_sc) in enumerate(req_pairs):
+                    if c_sc == "section_divider":
+                        # The outline / page map needs to know this requested page got no slide.
+                        scene_gaps.append({
+                            "requested_index": (req_src[i] + 1) if req_src[i] is not None else i + 1,
+                            "scene": "section_divider",
+                            "reason": "anchor_has_no_true_divider",
+                        })
+                req_pairs = [req_pairs[i] for i in keep_i]
+                req_src = [req_src[i] for i in keep_i]
+                want_items = [want_items[i] for i in keep_i]
+                want_photos = [want_photos[i] for i in keep_i]
                 n_dividers_req = 0
                 if "omitted_unsupported_section_divider" not in sequence_repairs:
                     sequence_repairs.append("omitted_unsupported_section_divider")
@@ -1430,6 +1681,8 @@ def plan_flagship_deck(
 
     for _raw_idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
         out_idx = len(plan_slides) + 1
+        # 1-based index of the caller's requested page this slide stands for (scene_gaps / outline page map).
+        req_idx = (req_src[_raw_idx - 1] + 1) if req_src[_raw_idx - 1] is not None else _raw_idx
         if sc == "section_divider":
             divider_seen_cnt += 1
             if canon_divider_slide is not None:
@@ -1491,6 +1744,7 @@ def plan_flagship_deck(
                     "warnings": list(_slide_warnings(ds_div)) + [f"主母版无过渡页，已借用同色系模板 {dd_div['name']} P{ds_div['p']}"],
                 })
                 continue
+            scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_true_divider"})
             continue
 
         best_a = 0.0
@@ -1502,13 +1756,16 @@ def plan_flagship_deck(
             a = _slide_matches_scene(s, sc)
             if a <= 0.0:
                 continue
-            adj_a = a + _rhythm_delta(s)
+            adj_a = (
+                a + _rhythm_delta(s) + count_fit_delta(s, want_items[_raw_idx - 1])
+                + photo_fit_delta(s, want_photos[_raw_idx - 1])
+            )
             if adj_a > best_adj_a:
                 best_adj_a = adj_a
                 best_a = a
                 best_s = s
 
-        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or not best_s.get("charts"))
+        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or not chart_count(best_s))
         missing_tables = sc == "comparison_table" and (best_s is None or not analyze_slide_tables_meta(best_s.get("tables"), best_s)[1])
         missing_map = sc == "china_or_world_map" and (best_s is None or "china_or_world_map" not in best_s.get("tags", []))
         anchor_lacks_struct_widget = missing_charts or missing_tables or missing_map
@@ -1533,8 +1790,10 @@ def plan_flagship_deck(
             widget_only_rescue = best_s is not None and best_a >= 60.0 and anchor_lacks_struct_widget
             donor_cands: list[tuple[float, float, dict[str, Any], dict[str, Any]]] = []
             for dd in bank.get("decks", []):
-                if dd["id"] == anchor["id"]:
+                if dd["id"] == anchor["id"] or dd.get("blocked") or dd.get("broken"):
                     continue
+                if is_unhealthy(dd) or is_catalog_rejected(dd):
+                    continue  # held back by measured health / the screened catalog: never a donor either
                 if _dirty_flagship_deck_penalty(dd) >= 50.0:
                     continue
                 if anchor_stem and _title_stem(dd["name"]) == anchor_stem:
@@ -1622,6 +1881,7 @@ def plan_flagship_deck(
             })
         elif best_s is not None:
             used_anchor_p.add(int(best_s["p"]))
+            anchor_reuse_counts[int(best_s["p"])] = anchor_reuse_counts.get(int(best_s["p"]), 0) + 1
             chosen_topo = _infer_slide_topology(best_s)
             prev_topology = chosen_topo
             plan_slides.append({
@@ -1648,6 +1908,7 @@ def plan_flagship_deck(
             if sc == "toc" and has_navbar_lock and deck_max_donors <= 0 and len(req_pairs) > 2:
                 if "omitted_unsupported_toc" not in sequence_repairs:
                     sequence_repairs.append("omitted_unsupported_toc")
+                scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "navbar_deck_has_no_toc"})
                 continue
             borrowed_skel = _pick_compatible_real_skeleton_donor(sc)
             if borrowed_skel is not None:
@@ -1726,11 +1987,22 @@ def plan_flagship_deck(
                 })
         else:
             is_card_comp_fb = False
+            want_i_fb = want_items[_raw_idx - 1]
+            want_p_fb = want_photos[_raw_idx - 1]
+
+            def _fb_score(z: dict[str, Any]) -> float:
+                return (
+                    float(z.get("cool_score", 0.0)) + _rhythm_delta(z)
+                    + count_fit_delta(z, want_i_fb) + photo_fit_delta(z, want_p_fb)
+                )
+
             if sc == "comparison_table":
+                # v0.6.1: no 2-10 column native table left -> a parallel comparison-card page of the same master.
                 card_scored = [
                     (score_card_comparison_fallback(s, mode="flagship_3d"), s)
                     for s in anchor.get("slides", [])
                     if s["p"] not in used_anchor_p
+                    and effective_slide_scene(s) not in ("cover", "closing", "toc", "section_divider")
                 ]
                 card_scored = [(sc_v, s) for sc_v, s in card_scored if sc_v > -1e8]
                 if card_scored:
@@ -1745,10 +2017,11 @@ def plan_flagship_deck(
                         and int(s.get("p", 0)) != 1
                         and not _is_instruction_or_help_slide(s)
                         and s.get("scene") not in ("cover", "closing", "section_divider", "toc")
+                        and effective_slide_scene(s) not in ("cover", "closing", "section_divider", "toc")
                         and not _is_portrait_or_cert_wall(s)
                         and not analyze_slide_tables_meta(s.get("tables"), s)[2]
                     ]
-                    rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
+                    rem.sort(key=lambda z: -_fb_score(z))
                     is_card_comp_fb = True
             else:
                 rem = [
@@ -1758,8 +2031,22 @@ def plan_flagship_deck(
                     and not _is_instruction_or_help_slide(s)
                     and slide_meta_satisfies_scene(s, sc, mode="flagship_3d")
                     and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
+                    and not (sc != "china_or_world_map" and effective_slide_scene(s) == "china_or_world_map")
+                    # A content page never consumes the deck's thanks / TOC / divider page (the closing would then
+                    # be synthesized); with no content page left, the anchor's own content layout is re-used below.
+                    and (sc == "cover" or effective_slide_scene(s) not in ("closing", "toc", "section_divider"))
                 ]
-                if not rem and sc != "cover":
+                # A chart scene on an anchor that has chart pages takes a page with a real chart container; with
+                # none left unused, the re-use step below brings back one of its chart layouts instead of a bare
+                # text page (the chart data would have nowhere to go). On an anchor without any chart page the
+                # v0.6.1 fallback order applies (table pages, then pages with <= 2 photos).
+                reuse_widget_first = sc in ("market_charts", "experimental_results") and any(
+                    chart_count(z) for z in anchor.get("slides", [])
+                    if int(z.get("p", 0) or 0) != 1 and not _is_instruction_or_help_slide(z)
+                )
+                if reuse_widget_first:
+                    rem = [z for z in rem if chart_count(z)]
+                if not rem and sc != "cover" and not reuse_widget_first:
                     rem = [
                         s
                         for s in anchor.get("slides", [])
@@ -1767,6 +2054,7 @@ def plan_flagship_deck(
                         and int(s.get("p", 0)) != 1
                         and not _is_instruction_or_help_slide(s)
                         and s.get("scene") not in ("cover", "closing", "section_divider", "toc")
+                        and effective_slide_scene(s) not in ("cover", "closing", "toc", "section_divider")
                         and int(s.get("n_t", 0)) >= 4
                         and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
                         and not any(is_resume_or_portrait_slide_meta(s))
@@ -1777,34 +2065,51 @@ def plan_flagship_deck(
                             key=lambda z: (
                                 0 if _count_slide_items(z.get("tables")) >= 1 else 1,
                                 0 if _count_slide_items(z.get("pic")) <= 2 else 1,
-                                -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)),
+                                -_fb_score(z),
                             )
                         )
                     else:
-                        rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
+                        rem.sort(key=lambda z: -_fb_score(z))
                 elif rem:
-                    rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
-                if not rem:
-                    # If single-master anchor ran out of unused content slides, clone a clean anchor content slide rather than cover
+                    rem.sort(key=lambda z: (-chart_count(z) if reuse_widget_first else 0, -_fb_score(z)))
+                if not rem and not reuse_widget_first:
+                    # Single-master anchor ran out of fitting pages: an unused clean content page rather than the cover
                     rem = [
                         s
                         for s in anchor.get("slides", [])
                         if s["p"] not in used_anchor_p
                         and not _is_instruction_or_help_slide(s)
                         and (int(s.get("p", 0)) == 1 if sc == "cover" else int(s.get("p", 0)) != 1)
+                        and (sc == "cover" or effective_slide_scene(s) not in ("closing", "toc", "section_divider"))
                     ]
-                    if not rem and sc != "cover":
-                        rem = [
-                            s
-                            for s in anchor.get("slides", [])
-                            if int(s.get("p", 0)) != 1
-                            and not _is_instruction_or_help_slide(s)
-                            and s.get("scene") not in ("cover", "closing", "toc", "section_divider")
-                            and not _is_portrait_or_cert_wall(s)
-                        ]
-                    rem.sort(key=lambda z: -(float(z.get("cool_score", 0.0)) + _rhythm_delta(z)))
+                    rem.sort(key=lambda z: -_fb_score(z))
+            if not rem:
+                # Anchor pages exhausted: re-use one of the anchor's own layouts (best structural fit, least re-used
+                # first) rather than dropping the slide or mixing in another template.
+                rem = [
+                    s
+                    for s in reuse_anchor_layout_candidates(
+                        anchor.get("slides", []),
+                        sc,
+                        mode="flagship_3d",
+                        reuse_counts=anchor_reuse_counts,
+                        is_help=_is_instruction_or_help_slide,
+                    )
+                    if sc in ("team_org", "patents_awards") or not _is_portrait_or_cert_wall(s)
+                ]
+            if not rem and sc != "cover":
+                rem = [
+                    s
+                    for s in anchor.get("slides", [])
+                    if int(s.get("p", 0)) != 1
+                    and not _is_instruction_or_help_slide(s)
+                    and s.get("scene") not in ("cover", "closing", "toc", "section_divider")
+                    and not _is_portrait_or_cert_wall(s)
+                ]
+                rem.sort(key=lambda z: (anchor_reuse_counts.get(int(z.get("p", 0) or 0), 0), -_fb_score(z)))
             if rem:
                 fb = rem[0]
+                anchor_reuse_counts[int(fb["p"])] = anchor_reuse_counts.get(int(fb["p"]), 0) + 1
                 if int(fb["p"]) != 1 or sc == "cover":
                     used_anchor_p.add(int(fb["p"]))
                 chosen_topo = _infer_slide_topology(fb)
@@ -1833,6 +2138,12 @@ def plan_flagship_deck(
                     "card_comparison_fallback": bool(is_card_comp_fb and not fb.get("tables")),
                     "warnings": fb_warns,
                 })
+            else:
+                scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_fitting_page"})
+
+    # Slides skipped for lack of a real TOC/divider page close their gap: keep out_slide contiguous.
+    for pos, ps in enumerate(plan_slides, start=1):
+        ps["out_slide"] = pos
 
     if record_usage:
         donor_used_pairs = [
@@ -1871,7 +2182,13 @@ def plan_flagship_deck(
             "synthesized_slides": synth_slide_nums,
             "single_master_locked": deck_max_donors == 0 and not any(ps.get("source_role") == "donor" for ps in plan_slides),
             "navbar_locked": has_navbar_lock,
-            "has_true_section_divider": any(is_true_section_divider_meta(s, mode="flagship_3d") for s in anchor_usable_slides),
+            "has_true_section_divider": any(_is_real_divider_page(s, mode="flagship_3d") for s in anchor_usable_slides),
+            **health_fields(anchor),
+            **({"catalog": cat} if (cat := catalog_fields(anchor)) else {}),
+        },
+        "assembly_policy": {
+            **assembly_policy_summary(plan_slides, max_donors=deck_max_donors, requested=len(raw_input_scenes)),
+            "scene_gaps": sorted(scene_gaps, key=lambda g: int(g.get("requested_index") or 0)),
         },
         "slides": plan_slides,
     }
@@ -1885,21 +2202,43 @@ def recommend_flagship_catalog(
     prefer_dark: bool = True,
     bank: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    include_unhealthy: bool = False,
 ) -> dict[str, Any]:
-    """Return stratified, cross-style, non-repeating candidate anchor decks across all 170 templates."""
+    """Return stratified, cross-style, non-repeating candidate anchor decks across all 170 templates.
+
+    Each candidate carries its v0.6.1 cleanliness / restraint scores, its template health (``health`` 0-100 or
+    None, ``health_source`` measured / unmeasured, ``health_reasons``) and its screened catalog labels (code,
+    verdict, look, topics, one_line, structure, best_pages). Blocked templates are left out; so are templates
+    measured below ``HEALTH_FLOOR`` and templates the catalog screened out (淘汰) unless `include_unhealthy` is set.
+    When a clean pool exists, decks below the v0.6.1 cleanliness gate are left out too.
+    """
     bank = bank or load_cool_bank(cache_dir)
+    apply_chapter_geometry(bank, cache_dir)
     usage = load_recent_usage(cache_dir)
     is_auto = not style or style == "auto"
     primary_style = infer_flagship_style(topic, style_hint=style, prefer_dark=prefer_dark)
 
+    def _catalog_eligible(d: dict[str, Any]) -> bool:
+        if d.get("blocked") or d.get("broken"):
+            return False
+        return include_unhealthy or not (is_unhealthy(d) or is_catalog_rejected(d))
+
+    # Only decks that may be listed at all count toward the clean pool (a screened-out clean deck must not
+    # hide the eligible ones).
     has_clean_pool = any(
         compute_flagship_restraint_and_cleanliness(d)[0] >= 50.0 and _dirty_flagship_deck_penalty(d) < 50.0
         for d in bank.get("decks", [])
-        if is_auto or str(d.get("color_family") or "neon_blue") == primary_style
+        if _catalog_eligible(d) and (is_auto or str(d.get("color_family") or "neon_blue") == primary_style)
     )
 
     buckets: dict[str, list[tuple[float, bool, dict[str, Any], float, float]]] = {}
+    held_rejected = 0
     for d in bank.get("decks", []):
+        if d.get("blocked") or d.get("broken") or (not include_unhealthy and is_unhealthy(d)):
+            continue
+        if not include_unhealthy and is_catalog_rejected(d):
+            held_rejected += 1
+            continue
         eff_pol = _effective_deck_polarity(d)
         if eff_pol == "mixed_light":
             continue
@@ -1921,10 +2260,13 @@ def recommend_flagship_catalog(
         cov_b = 6.0 if d.get("cover_editable") else 0.0
         rec_pen = anchor_recency_penalty(d.get("name", ""), usage)
         fam_b = 4.5 if fam == primary_style else 0.0
-        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 140) / 10.0
+        # Topic-seeded variety, capped at 4 points so it cannot outweigh real (cleanliness / topic) differences.
+        jitter = (topic_hash_int(topic, str(d.get("name", ""))) % 40) / 10.0
+        topic_b = catalog_topic_delta(topic, d)
         aesth_b = (clean_sc - 70.0) * 0.60 + (restraint_sc - 65.0) * 0.30
         sc = round(
-            min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35 + fam_b + cov_b + dom + aesth_b + jitter - poison_pen - rec_pen,
+            min(float(d.get("deck_cool_score", 0.0)), 115.0) * 0.35
+            + fam_b + cov_b + dom + aesth_b + topic_b + jitter - poison_pen - rec_pen,
             1,
         )
         b_key = f"{fam}:{eff_pol}"
@@ -1967,6 +2309,8 @@ def recommend_flagship_catalog(
                     "charts": d.get("total_charts", 0),
                     "tables": d.get("total_tables", 0),
                     "scenes_available": sorted((d.get("scene_counts") or {}).keys()),
+                    **health_fields(d),
+                    **catalog_fields(d),
                 })
                 added_in_round = True
                 break
@@ -1982,6 +2326,9 @@ def recommend_flagship_catalog(
         "recommended_style": primary_style,
         "available_scenes": list(SCENE_LABELS_ZH.keys()),
         "candidates": picked,
+        "screened_out": held_rejected,
+        "how_to_pick": "按 topics 和 one_line 挑主题相近的；要目录/过渡页就看 structure；"
+                       "选中后 assemble --anchor-query \"<anchor_query 或 code>\"",
     }
 
 

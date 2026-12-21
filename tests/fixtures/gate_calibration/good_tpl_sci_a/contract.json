@@ -1,0 +1,1838 @@
+{
+ "mode": "scientific",
+ "slide_scenes": [
+  {
+   "slide": 1,
+   "target_scene": "cover",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 1
+  },
+  {
+   "slide": 2,
+   "target_scene": "toc",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 2
+  },
+  {
+   "slide": 3,
+   "target_scene": "section_divider",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 3
+  },
+  {
+   "slide": 4,
+   "target_scene": "general_layout",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 5
+  },
+  {
+   "slide": 5,
+   "target_scene": "market_charts",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 15
+  },
+  {
+   "slide": 6,
+   "target_scene": "closing",
+   "deck_name": "学术答辩静 (3)",
+   "orig_p": 20
+  }
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "part": "ppt/slides/slide1.xml",
+   "slots": [
+    {
+     "slot_id": "s01_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      224.3,
+      270.0,
+      511.4,
+      65.4
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "毕业答辩小清新模板"
+    },
+    {
+     "slot_id": "s01_t01",
+     "shape_idx": 1,
+     "dom_z": 4,
+     "shape_name": "文本框 15",
+     "box_pt": [
+      248.5,
+      335.4,
+      463.1,
+      26.7
+     ],
+     "role_hint": "cover_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 21.2,
+     "budget_u": [
+      15.3,
+      22.5
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "THE GRADUATION REPLY POWERPOINT TEMPLATE"
+    },
+    {
+     "slot_id": "s01_t02",
+     "shape_idx": 2,
+     "dom_z": 3,
+     "shape_name": "文本框 13",
+     "box_pt": [
+      327.0,
+      361.8,
+      305.9,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.0,
+     "budget_u": [
+      9.4,
+      13.8
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "请在此处输入您的院系与专业"
+    },
+    {
+     "slot_id": "s01_t03",
+     "shape_idx": 3,
+     "dom_z": 1,
+     "shape_name": "文本框 10",
+     "box_pt": [
+      324.4,
+      427.5,
+      154.3,
+      29.0
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "答辩：亮亮图文"
+    },
+    {
+     "slot_id": "s01_t04",
+     "shape_idx": 4,
+     "dom_z": 2,
+     "shape_name": "文本框 11",
+     "box_pt": [
+      478.7,
+      427.5,
+      154.3,
+      29.0
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "指导：亮亮图文"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 2,
+   "part": "ppt/slides/slide2.xml",
+   "slots": [
+    {
+     "slot_id": "s02_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      411.0,
+      222.0,
+      137.9,
+      60.6
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": 44.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "目录"
+    },
+    {
+     "slot_id": "s02_t01",
+     "shape_idx": 1,
+     "dom_z": 2,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      411.0,
+      282.6,
+      137.9,
+      29.1
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.4,
+     "budget_u": [
+      3.2,
+      4.7
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "contents"
+    },
+    {
+     "slot_id": "s02_t02",
+     "shape_idx": 2,
+     "dom_z": 4,
+     "shape_name": "文本框 10",
+     "box_pt": [
+      117.7,
+      351.8,
+      61.7,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s02_t03",
+     "shape_idx": 3,
+     "dom_z": 8,
+     "shape_name": "文本框 39",
+     "box_pt": [
+      338.8,
+      352.2,
+      61.7,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "02"
+    },
+    {
+     "slot_id": "s02_t04",
+     "shape_idx": 4,
+     "dom_z": 12,
+     "shape_name": "文本框 45",
+     "box_pt": [
+      559.7,
+      352.2,
+      61.7,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "03"
+    },
+    {
+     "slot_id": "s02_t05",
+     "shape_idx": 5,
+     "dom_z": 16,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      780.6,
+      352.2,
+      61.7,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "04"
+    },
+    {
+     "slot_id": "s02_t06",
+     "shape_idx": 6,
+     "dom_z": 5,
+     "shape_name": "文本框 12",
+     "box_pt": [
+      39.6,
+      421.5,
+      217.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s02_t07",
+     "shape_idx": 7,
+     "dom_z": 9,
+     "shape_name": "文本框 36",
+     "box_pt": [
+      260.7,
+      422.0,
+      217.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s02_t08",
+     "shape_idx": 8,
+     "dom_z": 13,
+     "shape_name": "文本框 42",
+     "box_pt": [
+      481.6,
+      422.0,
+      217.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s02_t09",
+     "shape_idx": 9,
+     "dom_z": 17,
+     "shape_name": "文本框 48",
+     "box_pt": [
+      702.5,
+      422.0,
+      217.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s02_t10",
+     "shape_idx": 10,
+     "dom_z": 6,
+     "shape_name": "文本框 13",
+     "box_pt": [
+      39.6,
+      457.9,
+      217.9,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.85,
+     "budget_u": [
+      5.7,
+      8.3
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "ADD YOUR TITTLE"
+    },
+    {
+     "slot_id": "s02_t11",
+     "shape_idx": 11,
+     "dom_z": 10,
+     "shape_name": "文本框 37",
+     "box_pt": [
+      260.7,
+      458.3,
+      217.9,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.85,
+     "budget_u": [
+      5.7,
+      8.3
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "ADD YOUR TITTLE"
+    },
+    {
+     "slot_id": "s02_t12",
+     "shape_idx": 12,
+     "dom_z": 14,
+     "shape_name": "文本框 43",
+     "box_pt": [
+      481.6,
+      458.3,
+      217.9,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.85,
+     "budget_u": [
+      5.7,
+      8.3
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "ADD YOUR TITTLE"
+    },
+    {
+     "slot_id": "s02_t13",
+     "shape_idx": 13,
+     "dom_z": 18,
+     "shape_name": "文本框 49",
+     "box_pt": [
+      702.5,
+      458.3,
+      217.9,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.85,
+     "budget_u": [
+      5.7,
+      8.3
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "ADD YOUR TITTLE"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 3,
+   "part": "ppt/slides/slide3.xml",
+   "slots": [
+    {
+     "slot_id": "s03_t00",
+     "shape_idx": 0,
+     "dom_z": 2,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      411.0,
+      222.0,
+      137.9,
+      60.6
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 44.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s03_t01",
+     "shape_idx": 1,
+     "dom_z": 0,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      224.3,
+      299.2,
+      511.4,
+      65.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "单击添加您的标题"
+    },
+    {
+     "slot_id": "s03_t02",
+     "shape_idx": 2,
+     "dom_z": 1,
+     "shape_name": "文本框 15",
+     "box_pt": [
+      248.5,
+      364.7,
+      463.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 14.05,
+     "budget_u": [
+      10.1,
+      14.9
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "PLEASE ADD YOUR TITTLE HERE"
+    },
+    {
+     "slot_id": "s03_t03",
+     "shape_idx": 3,
+     "dom_z": 3,
+     "shape_name": "矩形 8",
+     "box_pt": [
+      276.2,
+      405.4,
+      407.6,
+      51.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 38.0,
+     "budget_u": [
+      27.4,
+      40.3
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "点击此出编辑文本内容，以表达您的项目详细资料，建议您在展示时采用微软雅黑字体"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 4,
+   "part": "ppt/slides/slide5.xml",
+   "slots": [
+    {
+     "slot_id": "s04_t00",
+     "shape_idx": 0,
+     "dom_z": 50,
+     "shape_name": "文本框 55",
+     "box_pt": [
+      36.9,
+      9.2,
+      234.1,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击添加您的标题"
+    },
+    {
+     "slot_id": "s04_t01",
+     "shape_idx": 1,
+     "dom_z": 15,
+     "shape_name": "Text Box 7",
+     "box_pt": [
+      129.7,
+      261.8,
+      39.5,
+      18.2
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 11.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "30 mph"
+    },
+    {
+     "slot_id": "s04_t02",
+     "shape_idx": 2,
+     "dom_z": 7,
+     "shape_name": "Text Box 7",
+     "box_pt": [
+      264.8,
+      276.7,
+      50.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "60 mph"
+    },
+    {
+     "slot_id": "s04_t03",
+     "shape_idx": 3,
+     "dom_z": 31,
+     "shape_name": "Text Box 7",
+     "box_pt": [
+      651.8,
+      276.7,
+      50.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "35 mph"
+    },
+    {
+     "slot_id": "s04_t04",
+     "shape_idx": 4,
+     "dom_z": 39,
+     "shape_name": "Text Box 7",
+     "box_pt": [
+      798.8,
+      261.5,
+      31.2,
+      18.2
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.55,
+     "budget_u": [
+      1.8,
+      2.7
+     ],
+     "max_pt": 11.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "50 ph"
+    },
+    {
+     "slot_id": "s04_t05",
+     "shape_idx": 5,
+     "dom_z": 46,
+     "shape_name": "Text Placeholder 2",
+     "box_pt": [
+      73.9,
+      315.0,
+      146.8,
+      19.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s04_t06",
+     "shape_idx": 6,
+     "dom_z": 23,
+     "shape_name": "Text Box 7",
+     "box_pt": [
+      447.6,
+      298.0,
+      71.3,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "30 mph"
+    },
+    {
+     "slot_id": "s04_t07",
+     "shape_idx": 7,
+     "dom_z": 44,
+     "shape_name": "Text Placeholder 2",
+     "box_pt": [
+      748.3,
+      315.5,
+      146.8,
+      19.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s04_t08",
+     "shape_idx": 8,
+     "dom_z": 47,
+     "shape_name": "TextBox 37",
+     "box_pt": [
+      59.4,
+      338.9,
+      178.6,
+      29.1
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s04_t09",
+     "shape_idx": 9,
+     "dom_z": 48,
+     "shape_name": "Text Placeholder 2",
+     "box_pt": [
+      222.8,
+      358.0,
+      146.8,
+      19.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s04_t10",
+     "shape_idx": 10,
+     "dom_z": 42,
+     "shape_name": "Text Placeholder 2",
+     "box_pt": [
+      597.7,
+      360.2,
+      146.8,
+      19.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s04_t11",
+     "shape_idx": 11,
+     "dom_z": 45,
+     "shape_name": "TextBox 37",
+     "box_pt": [
+      733.8,
+      339.4,
+      178.6,
+      29.1
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s04_t12",
+     "shape_idx": 12,
+     "dom_z": 49,
+     "shape_name": "TextBox 37",
+     "box_pt": [
+      208.3,
+      381.9,
+      178.6,
+      29.1
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s04_t13",
+     "shape_idx": 13,
+     "dom_z": 40,
+     "shape_name": "Text Placeholder 2",
+     "box_pt": [
+      405.2,
+      384.1,
+      146.8,
+      19.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s04_t14",
+     "shape_idx": 14,
+     "dom_z": 43,
+     "shape_name": "TextBox 37",
+     "box_pt": [
+      583.2,
+      384.1,
+      178.6,
+      29.1
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s04_t15",
+     "shape_idx": 15,
+     "dom_z": 41,
+     "shape_name": "TextBox 37",
+     "box_pt": [
+      390.7,
+      408.0,
+      178.6,
+      29.1
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 5,
+   "part": "ppt/slides/slide15.xml",
+   "slots": [
+    {
+     "slot_id": "s05_t00",
+     "shape_idx": 0,
+     "dom_z": 39,
+     "shape_name": "文本框 50",
+     "box_pt": [
+      36.9,
+      9.2,
+      234.1,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击添加您的标题"
+    },
+    {
+     "slot_id": "s05_t01",
+     "shape_idx": 1,
+     "dom_z": 31,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      65.6,
+      351.8,
+      184.1,
+      21.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s05_t02",
+     "shape_idx": 2,
+     "dom_z": 33,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      283.2,
+      352.3,
+      184.1,
+      21.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s05_t03",
+     "shape_idx": 3,
+     "dom_z": 35,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      500.8,
+      351.8,
+      184.1,
+      21.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s05_t04",
+     "shape_idx": 4,
+     "dom_z": 37,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      718.3,
+      351.8,
+      184.1,
+      21.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击添加标题"
+    },
+    {
+     "slot_id": "s05_t05",
+     "shape_idx": 5,
+     "dom_z": 32,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      84.0,
+      374.3,
+      147.6,
+      33.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s05_t06",
+     "shape_idx": 6,
+     "dom_z": 34,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      301.3,
+      374.8,
+      148.3,
+      33.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s05_t07",
+     "shape_idx": 7,
+     "dom_z": 36,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      519.2,
+      374.3,
+      147.6,
+      33.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    },
+    {
+     "slot_id": "s05_t08",
+     "shape_idx": 8,
+     "dom_z": 38,
+     "shape_name": "出自【趣你的PPT】(微信:qunideppt)：最优质的PPT资源库",
+     "box_pt": [
+      736.4,
+      374.3,
+      148.3,
+      33.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "262626"
+     ],
+     "para_count": 1,
+     "text": "单击此处编辑内容，建议您在展示时采用微软雅黑字体"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart1.xml",
+     "xlsx_part": "ppt/embeddings/Workbook11.xlsx",
+     "title": "",
+     "categories": [
+      "1st Qtr",
+      "2nd Qtr"
+     ],
+     "series": [
+      {
+       "name": "Sales",
+       "n_points": 2,
+       "sample_values": [
+        "75",
+        "25"
+       ]
+      }
+     ],
+     "plot_kind": "doughnutChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 0,
+     "box_pt": [
+      66.2,
+      168.8,
+      180.9,
+      171.6
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart2.xml",
+     "xlsx_part": "ppt/embeddings/Workbook22.xlsx",
+     "title": "",
+     "categories": [
+      "1st Qtr",
+      "2nd Qtr"
+     ],
+     "series": [
+      {
+       "name": "Sales",
+       "n_points": 2,
+       "sample_values": [
+        "90",
+        "10"
+       ]
+      }
+     ],
+     "plot_kind": "doughnutChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 1,
+     "box_pt": [
+      280.2,
+      168.8,
+      180.9,
+      171.6
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart3.xml",
+     "xlsx_part": "ppt/embeddings/Workbook33.xlsx",
+     "title": "",
+     "categories": [
+      "1st Qtr",
+      "2nd Qtr"
+     ],
+     "series": [
+      {
+       "name": "Sales",
+       "n_points": 2,
+       "sample_values": [
+        "15",
+        "85"
+       ]
+      }
+     ],
+     "plot_kind": "doughnutChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 2,
+     "box_pt": [
+      497.8,
+      168.8,
+      180.9,
+      171.6
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart4.xml",
+     "xlsx_part": "ppt/embeddings/Workbook44.xlsx",
+     "title": "",
+     "categories": [
+      "1st Qtr",
+      "2nd Qtr"
+     ],
+     "series": [
+      {
+       "name": "Sales",
+       "n_points": 2,
+       "sample_values": [
+        "69",
+        "31"
+       ]
+      }
+     ],
+     "plot_kind": "doughnutChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 3,
+     "box_pt": [
+      713.7,
+      168.8,
+      180.9,
+      171.6
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 6,
+   "part": "ppt/slides/slide20.xml",
+   "slots": [
+    {
+     "slot_id": "s06_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      185.4,
+      270.0,
+      589.2,
+      65.4
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "感谢各位老师信悉心指导"
+    },
+    {
+     "slot_id": "s06_t01",
+     "shape_idx": 1,
+     "dom_z": 4,
+     "shape_name": "文本框 15",
+     "box_pt": [
+      248.5,
+      335.4,
+      463.1,
+      26.7
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 21.2,
+     "budget_u": [
+      15.3,
+      22.5
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "THE GRADUATION REPLY POWERPOINT TEMPLATE"
+    },
+    {
+     "slot_id": "s06_t02",
+     "shape_idx": 2,
+     "dom_z": 3,
+     "shape_name": "文本框 13",
+     "box_pt": [
+      327.0,
+      361.8,
+      305.9,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.0,
+     "budget_u": [
+      9.4,
+      13.8
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "请在此处输入您的院系与专业"
+    },
+    {
+     "slot_id": "s06_t03",
+     "shape_idx": 3,
+     "dom_z": 1,
+     "shape_name": "文本框 10",
+     "box_pt": [
+      324.4,
+      427.5,
+      154.3,
+      29.0
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "答辩：亮亮图文"
+    },
+    {
+     "slot_id": "s06_t04",
+     "shape_idx": 4,
+     "dom_z": 2,
+     "shape_name": "文本框 11",
+     "box_pt": [
+      478.7,
+      427.5,
+      154.3,
+      29.0
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "199F8E"
+     ],
+     "para_count": 1,
+     "text": "指导：亮亮图文"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  }
+ ],
+ "slide_size_pt": [
+  960.0,
+  540.0
+ ],
+ "custom_user_template": false,
+ "anchor_deck": {
+  "name": "学术答辩静 (3)"
+ }
+}

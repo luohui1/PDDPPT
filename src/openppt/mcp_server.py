@@ -238,6 +238,17 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
                 contract["resolved_style"] = plan.get("resolved_style")
                 contract["font_profile"] = plan.get("font_profile")
                 contract["anchor_deck"] = plan.get("anchor_deck")
+                # Same deck-level records as the CLI, so swap-slide stays anchor-only and the scorer sees mixing.
+                contract["assembly_policy"] = plan.get("assembly_policy") or {"max_donors": 0, "anchor_only": True}
+                contract["slide_scenes"] = [
+                    {
+                        "slide": int(s["out_slide"]),
+                        "target_scene": s["target_scene"],
+                        "deck_name": s.get("deck_name") or s.get("deck_title", ""),
+                        "orig_p": int(s["orig_p"]),
+                    }
+                    for s in plan.get("slides") or []
+                ]
                 c_p.parent.mkdir(parents=True, exist_ok=True)
                 c_p.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
                 st_p = c_p.parent / "spec_template.json"

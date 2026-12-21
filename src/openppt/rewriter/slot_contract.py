@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import posixpath
 import re
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 import zipfile
 
 from lxml import etree as ET
@@ -32,7 +32,13 @@ from ..privacy.sanitizer import (
     MASTER_WATERMARK_RE,
     PERSON_ROLE_RE,
 )
+from ..privacy.vendor_lexicon import FICTIONAL_VALUE_RE, find_vendor_hits, is_signature_line, strip_vendor_tokens
+from .chapter_numbering import classify_number, format_title_prefix, plan_deck_numbering
 from .char_clusters import detect_char_clusters, is_ordinal_enumeration_sequence
+from .ghost_text import mark_fade_ghost_slots
+from .nav_tabs import nav_short_label
+from .toc_entries import entry_decoration_owners, toc_layout
+from .slot_semantics import build_slot_info, chart_title_guide, nearest_header_slot, parse_cap as parse_slot_cap
 
 EMU_PER_PT = 12700.0
 ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
@@ -567,8 +573,13 @@ def _is_sync_eligible_slot(
     slide_is_toc: bool,
     slide_is_closing: bool,
     slide_nk_count: int,
+    side_column: bool = False,
 ) -> bool:
-    """Strict safety fence for cross-slide `sync_groups` clustering."""
+    """Strict safety fence for cross-slide `sync_groups` clustering.
+
+    ``side_column`` (a left/right navigation column found by `mark_side_nav_chrome`) waives the top/bottom edge-band
+    rule (a side nav lives along the slide's vertical edges) and allows labels up to 28 pt.
+    """
     # 1. Never bind text appearing >= 2 times on the same slide
     if slide_nk_count != 1:
         return False
@@ -601,17 +612,60 @@ def _is_sync_eligible_slot(
     if role_hint in _SYNC_FORBIDDEN_ROLES:
         return False
     max_pt = float(slot_rec.get("max_pt") or 12.0)
-    if max_pt > 15.0:
+    if max_pt > (28.0 if side_column else 15.0):  # side-nav labels run larger (16-20 pt, the lit one bigger)
         return False
     box_s = slot_rec.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
     y_pt = float(box_s[1])
     w_pt = float(box_s[2])
-    if not (y_pt <= 34.0 or y_pt >= (slide_h - 36.0)):
+    if not side_column and not (y_pt <= 34.0 or y_pt >= (slide_h - 36.0)):
         return False
     orig_u = float(slot_rec.get("orig_u") or 0.0)
     if w_pt < 42.0 or not (1.6 <= orig_u <= 24.0):
         return False
     return True
+
+
+def _same_spot(a: dict[str, Any], b: dict[str, Any], tol: float = 6.0) -> bool:
+    """Two slots drawn at one spot (a shadow / outline copy under the real text): boxes within ``tol`` pt."""
+    ab = [float(v) for v in (a.get("box_pt") or [0, 0, 0, 0])[:4]]
+    bb = [float(v) for v in (b.get("box_pt") or [0, 0, 0, 0])[:4]]
+    return all(abs(ab[i] - bb[i]) <= tol for i in range(4))
+
+
+def sync_text_counts(slots: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """Per normalised text: how many times a page *shows* it, for the sync fence's same-page-repeat rule.
+
+    Copies drawn at one spot (shadow / outline layers) count once, and slots whose role can never sync (page titles,
+    card titles, body text...) are not counted: a nav tab that names the page's own chapter, with the page title
+    repeating it, is still a single nav label. Repeated small labels (timeline milestones) still count twice.
+    """
+    seen: dict[str, list[dict[str, Any]]] = {}
+    for s in slots:
+        nk = norm_key(s.get("text") or "")
+        if not nk or str(s.get("role_hint") or "") in _SYNC_FORBIDDEN_ROLES:
+            continue
+        spots = seen.setdefault(nk, [])
+        if not any(_same_spot(s, o) for o in spots):
+            spots.append(s)
+    return {nk: len(v) for nk, v in seen.items()}
+
+
+def sync_occurrence_allowed(
+    slot_rec: dict[str, Any],
+    fence_ctx: Optional[dict[str, Any]],
+    *,
+    toc_entry: bool = False,
+) -> bool:
+    """`_is_sync_eligible_slot` for one sync-group occurrence, with the exemptions navigation sync needs.
+
+    A TOC entry mirrored by a nav tab is attached on purpose (one per group, see `build_sync_groups`); a side-nav
+    column waives the top/bottom band rule. ``fence_ctx`` holds the fence's keyword arguments (slide_idx,
+    total_slides, slide_h, target_scene, slide_is_toc, slide_is_closing, slide_nk_count); without it the occurrence
+    is allowed (callers that built occurrences themselves).
+    """
+    if toc_entry or not fence_ctx:
+        return True
+    return _is_sync_eligible_slot(slot_rec, **fence_ctx, side_column=bool(slot_rec.get("side_nav")))
 
 
 def is_outlined_curve_banner(el: ET._Element, box: tuple[float, float, float, float]) -> bool:
@@ -686,19 +740,120 @@ def _xfrm_box_pt(
     return (round(tx + x * sx, 1), round(ty + y * sy, 1), round(w * sx, 1), round(h * sy, 1))
 
 
+_PH_TITLE_TYPES = frozenset({"title", "ctrtitle"})
+_PH_OWN_TYPES = frozenset({"dt", "ftr", "sldnum", "hdr"})
+
+
+def _ph_key_types(ph_type: str) -> tuple[str, ...]:
+    """Placeholder types a slide / layout placeholder of `ph_type` inherits geometry from, nearest first
+    (ECMA-376 19.3.1.36: a title matches the master title, date / footer / number their own, everything else the
+    master body)."""
+    t = (ph_type or "obj").strip().lower()
+    if t in _PH_TITLE_TYPES:
+        return ("ctrtitle", "title") if t == "ctrtitle" else ("title", "ctrtitle")
+    if t in _PH_OWN_TYPES:
+        return (t,)
+    return (t, "body", "obj") if t not in ("body", "obj") else (t, "body" if t == "obj" else "obj")
+
+
+def _ph_boxes_of_tree(sp_tree: Optional[ET._Element]) -> dict[str, tuple[float, float, float, float]]:
+    """`idx:<n>` / `type:<t>` -> box of every placeholder on a layout / master tree that carries its own xfrm."""
+    out: dict[str, tuple[float, float, float, float]] = {}
+    if sp_tree is None:
+        return out
+    for _ln, el, box in _iter_tree_world(sp_tree):
+        ph = el.find(f".//{{{P_NS}}}nvPr/{{{P_NS}}}ph")
+        if ph is None or box[2] <= 0.0 or box[3] <= 0.0:
+            continue
+        idx = (ph.get("idx") or "").strip()
+        typ = (ph.get("type") or "obj").strip().lower()
+        if idx:
+            out.setdefault(f"idx:{idx}", box)
+        out.setdefault(f"type:{typ}", box)
+    return out
+
+
+def placeholder_boxes_for_slide(
+    parts: Mapping[str, bytes], slide_part: str
+) -> dict[str, dict[str, tuple[float, float, float, float]]]:
+    """Inherited placeholder geometry of one slide: ``{"layout": {...}, "master": {...}}`` (see `_ph_boxes_of_tree`).
+
+    A slide placeholder written without its own ``<a:xfrm>`` is drawn where its layout (else master) placeholder is;
+    pass the result as ``ph_boxes`` to `_iter_tree_world` so such a frame gets that box instead of (0, 0, 0, 0)."""
+    def _rel_target(owner: str, kind: str) -> str:
+        data = parts.get(_rels_path(owner))
+        if not data:
+            return ""
+        try:
+            root = ET.fromstring(data)
+        except ET.XMLSyntaxError:
+            return ""
+        for rel in root:
+            if rel.get("TargetMode") != "External" and (rel.get("Type") or "").lower().endswith("/" + kind):
+                return _resolve_rel(owner, rel.get("Target", ""))
+        return ""
+
+    def _tree(part: str) -> Optional[ET._Element]:
+        data = parts.get(part) if part else None
+        if not data:
+            return None
+        try:
+            return ET.fromstring(data).find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        except ET.XMLSyntaxError:
+            return None
+
+    layout = _rel_target(slide_part, "slidelayout")
+    master = _rel_target(layout, "slidemaster") if layout else ""
+    lay_boxes = _ph_boxes_of_tree(_tree(layout))
+    mst_boxes = _ph_boxes_of_tree(_tree(master))
+    return {"layout": lay_boxes, "master": mst_boxes} if (lay_boxes or mst_boxes) else {}
+
+
+def inherited_ph_box(
+    el: ET._Element, ph_boxes: Optional[Mapping[str, Mapping[str, tuple[float, float, float, float]]]]
+) -> Optional[tuple[float, float, float, float]]:
+    """The box a placeholder without its own xfrm inherits (layout by idx, layout by type, master by type), or None."""
+    if not ph_boxes:
+        return None
+    ph = el.find(f".//{{{P_NS}}}nvPr/{{{P_NS}}}ph")
+    if ph is None:
+        return None
+    idx = (ph.get("idx") or "").strip()
+    types = _ph_key_types(ph.get("type") or "obj")
+    lay = ph_boxes.get("layout") or {}
+    mst = ph_boxes.get("master") or {}
+    if idx and f"idx:{idx}" in lay:
+        return lay[f"idx:{idx}"]
+    for t in types:
+        if f"type:{t}" in lay:
+            return lay[f"type:{t}"]
+    for t in types:
+        if f"type:{t}" in mst:
+            return mst[f"type:{t}"]
+    return None
+
+
 def _iter_tree_world(
     parent_el: ET._Element,
     tx: float = 0.0,
     ty: float = 0.0,
     sx: float = 1.0,
     sy: float = 1.0,
+    ph_boxes: Optional[Mapping[str, Mapping[str, tuple[float, float, float, float]]]] = None,
 ):
-    """Yield `(tag_local, element, (x_pt, y_pt, w_pt, h_pt))` in exact recursive traversal order."""
+    """Yield `(tag_local, element, (x_pt, y_pt, w_pt, h_pt))` in exact recursive traversal order.
+
+    `ph_boxes` (`placeholder_boxes_for_slide`): a top-level placeholder without its own xfrm gets the box it inherits
+    from its layout / master instead of (0, 0, 0, 0)."""
     for ch in parent_el:
         ln = ch.tag.split("}")[-1]
         if ln in ("nvGrpSpPr", "grpSpPr", "extLst"):
             continue
         box = _xfrm_box_pt(ch, tx=tx, ty=ty, sx=sx, sy=sy)
+        if ph_boxes and box[2] <= 0.0 and box[3] <= 0.0 and ln in ("sp", "pic", "graphicFrame"):
+            inh = inherited_ph_box(ch, ph_boxes)
+            if inh is not None:
+                box = (round(float(inh[0]), 1), round(float(inh[1]), 1), round(float(inh[2]), 1), round(float(inh[3]), 1))
         if ln == "grpSp":
             xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
             ch_tx, ch_ty, ch_sx, ch_sy = box[0], box[1], sx, sy
@@ -725,12 +880,40 @@ def _iter_tree_world(
             yield (ln, ch, box)
 
 
+_NATIVE_KEEP_PLOT_KINDS = frozenset({
+    "pieChart", "pie3DChart", "ofPieChart", "doughnutChart", "radarChart", "lineChart", "line3DChart",
+    "areaChart", "area3DChart", "scatterChart", "bubbleChart", "stockChart", "surfaceChart", "surface3DChart",
+})
+_INVISIBLE_MARKS_RE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff]")
+
+
+def _run_fill_fades(rpr: Optional[ET._Element]) -> bool:
+    """A run drawn in a fill that fades out: a gradient with a (near-)transparent stop, or a faint solid fill.
+
+    Templates print a ghost word this way behind the real title (a pinyin / English echo such as 'MING JIAOO');
+    it is decoration, not a second title line."""
+    if rpr is None:
+        return False
+    gf = rpr.find(f"{{{A_NS}}}gradFill")
+    if gf is not None:
+        for a_el in gf.findall(f".//{{{A_NS}}}gs//{{{A_NS}}}alpha"):
+            if (a_el.get("val") or "").isdigit() and int(a_el.get("val") or "100000") <= 30000:
+                return True
+        return False
+    sf = rpr.find(f"{{{A_NS}}}solidFill")
+    if sf is not None:
+        a_el = sf.find(f".//{{{A_NS}}}alpha")
+        return a_el is not None and (a_el.get("val") or "").isdigit() and int(a_el.get("val") or "100000") <= 35000
+    return False
+
+
 def _extract_txbody_info(tx_body: ET._Element) -> dict[str, Any]:
     paras: list[str] = []
     sizes_pt: list[float] = []
     bolds: list[bool] = []
     fonts: list[str] = []
     colors: list[str] = []
+    fade_runs: list[bool] = []
 
     for p_el in tx_body.findall(f"{{{A_NS}}}p"):
         parts: list[str] = []
@@ -753,9 +936,12 @@ def _extract_txbody_info(tx_body: ET._Element) -> dict[str, Any]:
                 t_el = ch.find(f"{{{A_NS}}}t")
                 if t_el is not None and t_el.text:
                     parts.append(t_el.text)
+                    if t_el.text.strip():
+                        fade_runs.append(_run_fill_fades(rpr))
             elif ln == "br":
                 parts.append("\n")
-        paras.append("".join(parts))
+        # Invisible soft hyphens / zero-width marks from master text would leak into hints and budgets.
+        paras.append(_INVISIBLE_MARKS_RE.sub("", "".join(parts)))
 
     # Fallback default paragraph properties when explicit run sz is omitted
     if not sizes_pt:
@@ -778,6 +964,7 @@ def _extract_txbody_info(tx_body: ET._Element) -> dict[str, Any]:
         "fonts": sorted(set(fonts)),
         "colors": sorted(set(colors)),
         "is_vertical": vert_attr in _VERTICAL_TEXT_ATTRS,
+        "fade_fill": bool(fade_runs) and all(fade_runs),
     }
 
 
@@ -890,12 +1077,33 @@ def _extract_chart_summary(chart_blob: bytes, r_map: dict[str, str], chart_part:
             xlsx_part = tgt
             break
 
+    plot_kind = ""
+    plot_area = root.find(f".//{{{C_NS}}}plotArea")
+    if plot_area is not None:
+        for child in plot_area:
+            ln = str(child.tag).split("}")[-1]
+            if ln.endswith("Chart"):
+                plot_kind = ln
+                break
+
+    # Whether `charts.<i>.title` has a place inside the chart, and whether a unit can go on a value axis.
+    chart_el = root.find(f"{{{C_NS}}}chart")
+    own_title = chart_el.find(f"{{{C_NS}}}title") if chart_el is not None else None
+    auto_del = chart_el.find(f"{{{C_NS}}}autoTitleDeleted") if chart_el is not None else None
+    has_own_title = own_title is not None and not (auto_del is not None and (auto_del.get("val") or "1") in ("1", "true"))
+    value_axis_visible = any(
+        (va.find(f"{{{C_NS}}}delete") is None or (va.find(f"{{{C_NS}}}delete").get("val") or "1") not in ("1", "true"))
+        for va in root.findall(f".//{{{C_NS}}}plotArea/{{{C_NS}}}valAx")
+    )
     return {
         "chart_part": chart_part,
         "xlsx_part": xlsx_part,
         "title": title_t,
         "categories": cats[:16],
         "series": series,
+        "plot_kind": plot_kind,
+        "has_own_title": has_own_title,
+        "value_axis_visible": value_axis_visible,
     }
 
 
@@ -1445,6 +1653,491 @@ def materialize_picture_placeholders_in_pptx(pptx_path: str | Path) -> int:
     return materialized
 
 
+_SYNC_CHROME_ROLES = frozenset({"nav_tab", "footer", "slide_kicker"})
+_SYNC_TOC_ROLES = frozenset({"toc_item", "toc_fixed"})
+_SYNC_POS_TOL_PT = 14.0
+_SYNC_MAX_CHROME_PT = 28.0
+_SYNC_STRIP_MIN = 3
+
+
+def _near_duplicate_page_clusters(slides_out: list[dict[str, Any]]) -> dict[int, int]:
+    """Map each slide to a page-cluster id; slides sharing >=80% of their (text, position) slots are copies of one page."""
+    sigs: dict[int, set[tuple[str, int, int]]] = {}
+    for sl in slides_out:
+        sig: set[tuple[str, int, int]] = set()
+        for s in sl.get("slots") or []:
+            nk = norm_key(str(s.get("text") or ""))
+            if not nk:
+                continue
+            bx = s.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+            sig.add((nk, int(round(float(bx[0]) / 10.0)), int(round(float(bx[1]) / 10.0))))
+        sigs[int(sl["slide"])] = sig
+    parent = {k: k for k in sigs}
+
+    def _find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    keys = sorted(sigs)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            sa, sb = sigs[a], sigs[b]
+            small = min(len(sa), len(sb))
+            if small >= 3 and len(sa & sb) / small >= 0.8:
+                ra, rb = _find(a), _find(b)
+                if ra != rb:
+                    parent[max(ra, rb)] = min(ra, rb)
+    return {k: _find(k) for k in keys}
+
+
+def _same_position(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    ax, ay, aw, ah = (float(v) for v in (a.get("box_pt") or [0, 0, 0, 0]))
+    bx, by, bw, bh = (float(v) for v in (b.get("box_pt") or [0, 0, 0, 0]))
+    if abs((ax + aw / 2) - (bx + bw / 2)) > _SYNC_POS_TOL_PT or abs((ay + ah / 2) - (by + bh / 2)) > _SYNC_POS_TOL_PT:
+        return False
+    ratio = max(aw, 1.0) / max(bw, 1.0)
+    return 0.6 <= ratio <= 1.67
+
+
+def _edge_bands(box: Sequence[float], sw: float, sh: float) -> tuple[bool, bool]:
+    """(in a top/bottom strip, in a left/right navigation column) - navigation lives along the slide edges."""
+    x, y, w, h = (float(v) for v in box)
+    cx, cy = x + w / 2.0, y + h / 2.0
+    horizontal = cy <= sh * 0.16 or cy >= sh * 0.88
+    vertical = w <= sw * 0.25 and (cx <= sw * 0.15 or cx >= sw * 0.90)
+    return horizontal, vertical
+
+
+_SIDE_NAV_MIN_SHARE = 0.35
+_SIDE_NAV_SKIP_ROLES = frozenset({"toc_fixed", "toc_item", "section_num", "single_char", "footer"})
+
+
+def mark_side_nav_chrome(
+    slides_out: list[dict[str, Any]],
+    slide_size_pt: tuple[float, float],
+) -> int:
+    """Re-role a left / right navigation column as ``nav_tab`` chrome; returns how many slots were re-roled.
+
+    A text box is side-nav chrome when its position (centre within 14 pt, similar width) repeats on at least 35 % of
+    the slides (and on 3 or more), it sits in a side band (narrow, hugging the left or right edge), and on its page it
+    lines up with at least two other such repeated boxes in one column. Role inference sees one page at a time, so
+    without this a 6-item side nav reads as six card titles (and the highlighted item as the page title) on every
+    content page. TOC pages are left alone: their entries must stay entries. Each re-roled slot gets
+    ``"side_nav": True``.
+    """
+    n_slides = len(slides_out)
+    if n_slides < 3:
+        return 0
+    sw, sh = slide_size_pt
+    need = max(3, math.ceil(_SIDE_NAV_MIN_SHARE * n_slides))
+    toc_like = {
+        int(sl["slide"]) for sl in slides_out
+        if any(str(s.get("role_hint") or "") in _SYNC_TOC_ROLES for s in sl.get("slots") or [])
+    }
+    positions: list[tuple[dict[str, Any], set[int]]] = []
+    cand: list[tuple[int, dict[str, Any], int]] = []
+    for sl in slides_out:
+        s_no = int(sl["slide"])
+        for s in sl.get("slots") or []:
+            bx = s.get("box_pt") or [0, 0, 0, 0]
+            if float(bx[2]) <= 0.0 or float(bx[3]) <= 0.0 or not str(s.get("text") or "").strip():
+                continue
+            if str(s.get("role_hint") or "") in _SIDE_NAV_SKIP_ROLES or float(s.get("orig_u") or 0.0) > 16.0:
+                continue
+            if float(s.get("max_pt") or 0.0) > _SYNC_MAX_CHROME_PT or not _edge_bands(bx, sw, sh)[1]:
+                continue
+            for p_i, (rep, seen) in enumerate(positions):
+                if _same_position(rep, s):
+                    seen.add(s_no)
+                    break
+            else:
+                positions.append((s, {s_no}))
+                p_i = len(positions) - 1
+            cand.append((s_no, s, p_i))
+    repeated = {p_i for p_i, (_rep, seen) in enumerate(positions) if len(seen) >= need}
+    by_slide: dict[int, list[dict[str, Any]]] = {}
+    for s_no, s, p_i in cand:
+        if p_i in repeated and s_no not in toc_like:
+            by_slide.setdefault(s_no, []).append(s)
+    changed = 0
+    for members in by_slide.values():
+        for s in members:
+            cx = float(s["box_pt"][0]) + float(s["box_pt"][2]) / 2.0
+            column = [o for o in members if abs(float(o["box_pt"][0]) + float(o["box_pt"][2]) / 2.0 - cx) <= 16.0]
+            if len(column) >= _SYNC_STRIP_MIN:
+                if s.get("role_hint") != "nav_tab":
+                    changed += 1
+                s["role_hint"] = "nav_tab"
+                s["side_nav"] = True
+    return changed
+
+
+def _sync_group_kind(
+    members: list[dict[str, Any]],
+    slot_meta: dict[str, dict[str, Any]],
+    toc_backed: bool,
+    strip: int,
+    sw: float,
+    sh: float,
+) -> str:
+    """'nav' (chapter tabs: a TOC entry, or a strip of >= 3 repeated edge labels), 'footer' or 'kicker'.
+
+    Only nav groups carry chapter names; a footer slogan or a header kicker repeated on every page is one value the
+    filler writes once.
+    """
+    metas = [slot_meta.get(str(o["slot_id"])) or {} for o in members]
+    roles = {str(m.get("role_hint") or "") for m in metas}
+    if toc_backed:
+        return "nav"
+    if "footer" in roles:
+        return "footer"  # a row of footer labels (date | title | page) is not a tab strip
+    if strip >= _SYNC_STRIP_MIN:
+        return "nav"
+    for m in metas:
+        _x, y, _w, h = (float(v) for v in (m.get("box_pt") or [0, 0, 0, 0]))
+        if y + h / 2.0 >= sh * 0.88:
+            return "footer"
+    return "kicker"
+
+
+def build_sync_groups(
+    slides_out: list[dict[str, Any]],
+    label_occurrences: dict[str, list[dict[str, Any]]],
+    slide_size_pt: tuple[float, float] | None = None,
+) -> list[dict[str, Any]]:
+    """Bind only real navigation chrome across slides.
+
+    A label becomes a sync group when its occurrences sit at the same position on at least two different pages
+    (near-duplicate copies of one page count once, except for side-nav chrome found by `mark_side_nav_chrome`) and
+    look like chrome: a nav-tab/kicker/footer role, or a label (<= 28 pt) in a slide-edge band that lines up with at
+    least two other such repeated labels (a top tab bar or a side navigation column). A TOC *entry* with the same
+    text joins the group; other text on a TOC page (a footer slogan, a name line) is not a TOC occurrence. Page titles
+    that happen to repeat a tab name, card headings and template placeholders stay independent slots; a page that
+    shows the label twice keeps only the occurrence in the navigation position.
+
+    Each group has ``kind``: 'nav' (TOC-backed or a strip of tabs; the only kind chapter names go into), 'footer' or
+    'kicker', and nav groups get ``nav_index`` (1-based order among the nav groups).
+    """
+    slot_meta: dict[str, dict[str, Any]] = {}
+    toc_slides: set[int] = set()
+    max_x = max_y = 0.0
+    for sl in slides_out:
+        s_no = int(sl["slide"])
+        for s in sl.get("slots") or []:
+            slot_meta[str(s["slot_id"])] = s
+            if str(s.get("role_hint") or "") in _SYNC_TOC_ROLES:
+                toc_slides.add(s_no)
+            bx = s.get("box_pt") or [0, 0, 0, 0]
+            max_x = max(max_x, float(bx[0]) + float(bx[2]))
+            max_y = max(max_y, float(bx[1]) + float(bx[3]))
+    sw, sh = slide_size_pt if slide_size_pt else (max(max_x, 720.0), max(max_y, 405.0))
+    page_cluster = _near_duplicate_page_clusters(slides_out)
+    # Only the repeated entry titles of a TOC page are TOC occurrences.
+    toc_entry_ids: set[str] = set()
+    for sl in slides_out:
+        if int(sl["slide"]) in toc_slides:
+            sl_slots = [s for s in sl.get("slots") or [] if s.get("box_pt")]
+            roles = {str(s["slot_id"]): str(s.get("role_hint") or "") for s in sl_slots}
+            toc_entry_ids |= {str(x["slot_id"]) for x in _toc_entry_group(sl_slots, roles)}
+
+    # The safety fence (`_is_sync_eligible_slot`): an occurrence carrying its "fence" context must pass it; TOC entries
+    # are exempt (attached on purpose below) and side-nav columns waive the top/bottom band rule. The same-page repeat
+    # count is taken now, after `mark_side_nav_chrome` re-roled side columns (a nav label that names the page's own
+    # chapter, with the page title repeating it, is still one nav label).
+    nk_counts_by_slide = {int(sl["slide"]): sync_text_counts(sl.get("slots") or []) for sl in slides_out}
+    fenced: dict[str, list[dict[str, Any]]] = {}
+    for nk, occs in label_occurrences.items():
+        kept_occs: list[dict[str, Any]] = []
+        for o in occs:
+            meta = slot_meta.get(str(o["slot_id"])) or {}
+            ctx = o.get("fence")
+            if ctx:
+                ctx = {
+                    **ctx,
+                    "slide_nk_count": nk_counts_by_slide.get(int(o["slide"]), {}).get(
+                        norm_key(str(meta.get("text") or o.get("text") or "")), 0
+                    ),
+                }
+            if sync_occurrence_allowed(meta, ctx, toc_entry=str(o["slot_id"]) in toc_entry_ids):
+                kept_occs.append(o)
+        if kept_occs:
+            fenced[nk] = kept_occs
+    label_occurrences = fenced
+
+    def _box(o: dict[str, Any]) -> list[float]:
+        return [float(v) for v in ((slot_meta.get(str(o["slot_id"])) or {}).get("box_pt") or [0, 0, 0, 0])]
+
+    def _pos_clusters(occs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        groups: list[list[dict[str, Any]]] = []
+        for o in occs:
+            meta = slot_meta.get(str(o["slot_id"])) or {}
+            for g in groups:
+                if _same_position(slot_meta.get(str(g[0]["slot_id"])) or {}, meta) and all(
+                    int(x["slide"]) != int(o["slide"]) for x in g
+                ):
+                    g.append(o)
+                    break
+            else:
+                groups.append([o])
+        return groups
+
+    def _span(g: list[dict[str, Any]]) -> int:
+        if g and all(
+            (slot_meta.get(str(o["slot_id"])) or {}).get("side_nav")
+            or str((slot_meta.get(str(o["slot_id"])) or {}).get("role_hint") or "") in _SYNC_CHROME_ROLES
+            for o in g
+        ):
+            # A side nav, a tab bar, a running footer or kicker repeats on every content page, and those pages often
+            # look alike (the chrome is most of their text): count real pages, or the chrome never syncs.
+            return len({int(o["slide"]) for o in g})
+        return len({page_cluster.get(int(o["slide"]), int(o["slide"])) for o in g})
+
+    # Pass 1: per label, split off TOC occurrences and find position-consistent candidates.
+    staged: dict[str, tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]] = {}
+    per_slide_repeated: dict[int, list[dict[str, Any]]] = {}
+    for nk, occs in label_occurrences.items():
+        toc_occs = [o for o in occs if str(o["slot_id"]) in toc_entry_ids]
+        nav_occs = [o for o in occs if str(o["slot_id"]) not in toc_entry_ids]
+        pos_groups = [g for g in _pos_clusters(nav_occs) if _span(g) >= (1 if toc_occs else 2)]
+        if not pos_groups:
+            continue
+        staged[nk] = (toc_occs, pos_groups)
+        for g in pos_groups:
+            if _span(g) >= 2:
+                for o in g:
+                    per_slide_repeated.setdefault(int(o["slide"]), []).append(o)
+
+    def _strip_size(o: dict[str, Any]) -> int:
+        """How many repeated edge labels on this slide line up with ``o`` in its own band (a tab row or a column)."""
+        x, y, w, h = _box(o)
+        horiz, vert = _edge_bands((x, y, w, h), sw, sh)
+        cx, cy = x + w / 2.0, y + h / 2.0
+        row = col = 0
+        for other in per_slide_repeated.get(int(o["slide"]), []):
+            ob = _box(other)
+            o_h, o_v = _edge_bands(ob, sw, sh)
+            if horiz and o_h and abs((ob[1] + ob[3] / 2.0) - cy) <= 10.0:
+                row += 1
+            if vert and o_v and abs((ob[0] + ob[2] / 2.0) - cx) <= 16.0:
+                col += 1
+        return max(row, col)
+
+    def _is_chrome(o: dict[str, Any], toc_backed: bool) -> bool:
+        meta = slot_meta.get(str(o["slot_id"])) or {}
+        role = str(meta.get("role_hint") or "")
+        if role in _SYNC_CHROME_ROLES:
+            return True
+        pt = float(meta.get("max_pt") or 12.0)
+        horiz, vert = _edge_bands(_box(o), sw, sh)
+        if pt > _SYNC_MAX_CHROME_PT or not (horiz or vert):
+            return False
+        # A TOC entry repeated at one edge position is the active chapter tab; otherwise it needs a strip of tabs.
+        return toc_backed or _strip_size(o) >= _SYNC_STRIP_MIN
+
+    # Pass 2: keep the best chrome cluster per label, attach the TOC entry, order by reading position.
+    kept: list[tuple[tuple[float, int, float], dict[str, Any]]] = []
+    for nk, (toc_occs, pos_groups) in staged.items():
+        best: list[dict[str, Any]] = []
+        best_span = 0
+        for g in pos_groups:
+            chrome = [o for o in g if _is_chrome(o, bool(toc_occs))]
+            span = _span(chrome)
+            if span > best_span:
+                best, best_span = chrome, span
+        toc_pick = toc_occs[:1]
+        total_span = best_span + (1 if toc_pick else 0)
+        if not best or total_span < 2:
+            continue
+        members = sorted(toc_pick + best, key=lambda o: (int(o["slide"]), str(o["slot_id"])))
+        anchor_o = toc_pick[0] if toc_pick else best[0]
+        abx = _box(anchor_o)
+        # Row bucket (20 pt) then x: small baseline jitter in a horizontal TOC must not reorder items.
+        kind = _sync_group_kind(best, slot_meta, bool(toc_pick), max(_strip_size(o) for o in best), sw, sh)
+        kept.append(((0.0 if toc_pick else 1.0, int(round(abx[1] / 20.0)), float(abx[0])), {
+            "kind": kind,
+            "sample_text": members[0]["text"],
+            "orig_u": members[0]["orig_u"],
+            "budget_u": members[0]["budget_u"],
+            "count": len(members),
+            "slide_span": sorted({int(o["slide"]) for o in members}),
+            "toc_slot_id": str(toc_pick[0]["slot_id"]) if toc_pick else None,
+            "occurrences": [{"slide": int(o["slide"]), "slot_id": o["slot_id"]} for o in members],
+        }))
+
+    kept.sort(key=lambda kv: kv[0])
+    out: list[dict[str, Any]] = []
+    n_nav = 0
+    for i, (_pos, grp) in enumerate(kept, start=1):
+        rec = {"group_id": f"sync_{i:02d}", "order_index": i, **grp}
+        if grp["kind"] == "nav":
+            n_nav += 1
+            rec["nav_index"] = n_nav
+        out.append(rec)
+    return out
+
+
+_TWIN_TRAIL_RE = re.compile(r"[\s，。、；：,.;:!！?？…]+$")
+
+
+def _same_spot_same_text(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Two slots drawn at the same box (within 6 pt, size within 10 %) whose texts match or one prefixes the other."""
+    ax, ay, aw, ah = (float(v) for v in (a.get("box_pt") or [0, 0, 0, 0])[:4])
+    bx, by, bw, bh = (float(v) for v in (b.get("box_pt") or [0, 0, 0, 0])[:4])
+    ta = _TWIN_TRAIL_RE.sub("", str(a.get("text") or "").strip())
+    tb = _TWIN_TRAIL_RE.sub("", str(b.get("text") or "").strip())
+    if min(len(ta), len(tb)) < 2:
+        return False
+    same_box = (
+        abs(ax - bx) <= 6.0 and abs(ay - by) <= 6.0
+        and abs(aw - bw) <= 0.1 * max(aw, bw, 1.0) and abs(ah - bh) <= 0.1 * max(ah, bh, 1.0)
+    )
+    return same_box and (ta == tb or ta.startswith(tb) or tb.startswith(ta))
+
+
+_LABEL_CAP_RE = re.compile(r"1行<=(\d+)字")
+
+
+def dissolve_chapter_label_groups(
+    groups: Sequence[dict[str, Any]],
+    slot_lookup: dict[tuple[int, str], dict[str, Any]],
+    scene_lookup: dict[int, dict[str, Any]],
+) -> dict[str, str]:
+    """``{slot_id: template text}`` of header-label sync groups that are per-page chapter labels, not chrome:
+
+    - a kicker / nav group (no TOC entry, not a footer or layered twin) whose occurrences all come from copies of one
+      template page (``slide_scenes`` deck + page): the same page used twice repeats its own label, which says
+      nothing about the deck;
+    - two or more such groups in the same header row (same top and height) on disjoint pages with different
+      template texts: the template writes each page's chapter there ('03 产品市场分析' on some pages, '04 资本运作方式'
+      on others). Chrome such as a school-name line covers the pages of both and stays one group.
+    """
+    def _src(s_no: int) -> tuple[str, int] | None:
+        it = scene_lookup.get(int(s_no)) or {}
+        try:
+            p = int(it.get("orig_p") or 0)
+        except (TypeError, ValueError):
+            p = 0
+        return (str(it.get("deck_name") or ""), p) if p else None
+
+    plain = [
+        g for g in groups
+        if g.get("kind") in ("kicker", "nav") and not g.get("toc_slot_id") and g.get("occurrences")
+    ]
+    out_ids: set[str] = set()
+    for g in plain:
+        srcs = {_src(int(o["slide"])) for o in g["occurrences"]}
+        if len(g["occurrences"]) >= 2 and None not in srcs and len(srcs) == 1:
+            out_ids.add(str(g["group_id"]))
+
+    def _meta(g: dict[str, Any]) -> dict[str, Any]:
+        o = g["occurrences"][0]
+        return slot_lookup.get((int(o["slide"]), str(o["slot_id"]))) or {}
+
+    def _same_row(a: dict[str, Any], b: dict[str, Any], tol: float = 6.0) -> bool:
+        """Same top and height (the left edge may follow a title of another length, the width the label's own)."""
+        ab = [float(v) for v in (a.get("box_pt") or [0, 0, 0, 0])[:4]]
+        bb = [float(v) for v in (b.get("box_pt") or [0, 0, 0, 0])[:4]]
+        return len(ab) == 4 and len(bb) == 4 and all(abs(ab[i] - bb[i]) <= tol for i in (1, 3))
+
+    def _slides(g: dict[str, Any]) -> set[int]:
+        return {int(o["slide"]) for o in g["occurrences"]}
+
+    for i, a in enumerate(plain):
+        for b in plain[i + 1:]:
+            ta = re.sub(r"\s+", "", str(a.get("sample_text") or ""))
+            tb = re.sub(r"\s+", "", str(b.get("sample_text") or ""))
+            if ta and tb and ta != tb and not (_slides(a) & _slides(b)) and _same_row(_meta(a), _meta(b)):
+                out_ids |= {str(a["group_id"]), str(b["group_id"])}
+    labels: dict[str, str] = {}
+    for g in plain:
+        if str(g["group_id"]) in out_ids:
+            for o in g["occurrences"]:
+                meta = slot_lookup.get((int(o["slide"]), str(o["slot_id"]))) or {}
+                labels[str(o["slot_id"])] = str(meta.get("text") or g.get("sample_text") or "")
+    return labels
+
+
+def chapter_label_value(default_val: Any, template_text: str, k: int, chapter_name: str) -> str:
+    """The spec prefill of a per-page header label on a page of chapter ``k``: the chapter name itself when the
+    label is Chinese and the name fits its cap; a short-name tag when it does not; for an English label, a tag
+    asking for the English of this page's title (the chapter is named for context)."""
+    dv = str(default_val or "")
+    m = _LABEL_CAP_RE.search(dv)
+    cap = int(m.group(1)) if m else 8
+    latin = bool(re.search(r"[A-Za-z]", template_text)) and not re.search(r"[\u4e00-\u9fff]", template_text)
+    if chapter_name and not latin and cjk_units(chapter_name) <= cap:
+        return chapter_name
+    ch = f"「{chapter_name}」" if chapter_name else ""
+    sample = str(template_text or "").replace("\n", " ").strip()[:24]
+    if latin:
+        # An English header label beside the title ('BIBLIOGRAPHY' next to '文献综述') translates this page's title.
+        return f"[页眉英文标签 | 每页不同：写本页标题的英文译名（本页属第{k}章{ch}），不编口号 | 1行<={cap}字] {sample}".strip()
+    return f"[页眉章节标签 | 本页属第{k}章{ch}，写它的短名 | 1行<={cap}字] {sample}".strip()
+
+
+def build_layered_twin_groups(
+    slides_out: list[dict[str, Any]],
+    taken: set[str],
+    nav_groups: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Group text boxes drawn twice at one spot on the same page (a shadow or outline copy under the real text).
+
+    Filling the copies with different text prints two overlapping lines, so each pair becomes a one-page sync group:
+    one value written once lands in every copy. Copies share the box (within 6 pt, size within 10 %) and their
+    original texts match, ignoring trailing punctuation or one being a prefix of the other.
+    """
+    out: list[dict[str, Any]] = []
+    slot_group = {
+        (int(o["slide"]), str(o["slot_id"])): g for g in (nav_groups or []) for o in g.get("occurrences") or []
+    }
+    for sl in slides_out:
+        s_no = int(sl["slide"])
+        if slot_group:
+            # A copy drawn behind a synced nav label (its shadow) must follow that label, or the template text
+            # stays in the shadow and prints under the new label.
+            synced = [x for x in sl.get("slots") or [] if (s_no, str(x.get("slot_id"))) in slot_group]
+            for x in sl.get("slots") or []:
+                if str(x.get("slot_id")) in taken:
+                    continue
+                for y in synced:
+                    if _same_spot_same_text(x, y):
+                        g = slot_group[(s_no, str(y["slot_id"]))]
+                        g["occurrences"].append({"slide": s_no, "slot_id": x["slot_id"]})
+                        g["count"] = int(g.get("count") or 0) + 1
+                        taken = taken | {str(x["slot_id"])}
+                        break
+        cands = [
+            sl_i for sl_i in sl.get("slots") or []
+            if str(sl_i.get("slot_id")) not in taken and len(_TWIN_TRAIL_RE.sub("", str(sl_i.get("text") or "").strip())) >= 2
+        ]
+        used: set[str] = set()
+        for i, a in enumerate(cands):
+            if str(a["slot_id"]) in used:
+                continue
+            members = [a]
+            for b in cands[i + 1:]:
+                if str(b["slot_id"]) not in used and _same_spot_same_text(a, b):
+                    members.append(b)
+            if len(members) < 2:
+                continue
+            used.update(str(m["slot_id"]) for m in members)
+            out.append({
+                "group_id": f"layer_{members[0]['slot_id']}",
+                "kind": "layered_twin",
+                "order_index": None,
+                "sample_text": members[0].get("text") or "",
+                "orig_u": members[0].get("orig_u") or 0.0,
+                "budget_u": members[0].get("budget_u") or [1.0, 8.0],
+                "count": len(members),
+                "slide_span": [s_no],
+                "toc_slot_id": None,
+                "occurrences": [{"slide": s_no, "slot_id": m["slot_id"]} for m in members],
+            })
+    return out
+
+
 def extract_slot_contract(
     pptx_path: str | Path,
     out_json: str | Path | None = None,
@@ -1511,6 +2204,15 @@ def extract_slot_contract(
     slides_out: list[dict[str, Any]] = []
     label_occurrences: dict[str, list[dict[str, Any]]] = {}
     media_cache: dict[str, tuple[int, int, float, float, float, float]] = {}
+    ph_art_cache: dict[str, bool] = {}
+
+    def _ph_art(part_name: str) -> bool:
+        """Grey silhouette / "photo here" placeholder art (critic.placeholder_art)."""
+        if part_name not in ph_art_cache:
+            from ..critic.placeholder_art import is_placeholder_art
+
+            ph_art_cache[part_name] = is_placeholder_art(zmap.get(part_name))
+        return ph_art_cache[part_name]
     detected_donor_brands: set[str] = set()
     explicit_brand_re = re.compile(r"(慧灵办公|LOGO\s*HERE|某某科技|某某大学|某某学院)", re.IGNORECASE)
     scene_by_slide: dict[int, str] = {
@@ -1696,7 +2398,8 @@ def extract_slot_contract(
         chart_i = 0
         tbl_i = 0
 
-        world_nodes = list(_iter_tree_world(sp_tree))
+        # Placeholders without their own xfrm sit where their layout / master placeholder is (not at 0,0,0,0).
+        world_nodes = list(_iter_tree_world(sp_tree, ph_boxes=placeholder_boxes_for_slide(zmap, sp_part)))
         slide_media_counts: dict[str, int] = {}
         for _pre_ln, _pre_el, _pre_box in world_nodes:
             _m_part = ""
@@ -1984,6 +2687,11 @@ def extract_slot_contract(
                     shape_name.lower().startswith(("openppt_", "useremblem", "hud_", "pedestal_", "chart_"))
                     or any(tok in media_part.lower() for tok in ("openppt_", "user_emblem_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
                 )
+                # a grey person silhouette / "photo here" glyph stands where a picture belongs: a photo slot to fill
+                is_ph_art = (
+                    not has_svg and not is_engine_owned_asset and 0.015 * slide_area <= canvas_area < 0.65 * slide_area
+                    and _ph_art(media_part)
+                )
                 if is_primary_base_backdrop:
                     p_role = "backdrop_photo"
                     has_base_backdrop = True
@@ -1991,6 +2699,8 @@ def extract_slot_contract(
                     p_role = "lighting_overlay"
                 elif is_stacked_donor_scene_overlay:
                     p_role = "donor_backdrop_overlay"
+                elif is_ph_art:
+                    p_role = "content_photo"
                 elif canvas_area >= 0.65 * slide_area and grad_vis < 7.8:
                     p_role = "backdrop_photo"
                     has_base_backdrop = True
@@ -2043,6 +2753,7 @@ def extract_slot_contract(
                     "has_clr_change_key": has_clr_change_key,
                     **({"fg_box_pt": fg_box_pt} if fg_box_pt is not None else {}),
                     **({"is_placeholder_frame": True} if (is_materialized_ph or is_unbacked_broken_frame) else {}),
+                    **({"is_placeholder_art": True} if is_ph_art else {}),
                     "media_part": media_part,
                     "has_svg_blip": has_svg,
                     "is_tiled": is_tiled,
@@ -2271,6 +2982,8 @@ def extract_slot_contract(
                 slot_rec["is_outlined_curve_banner"] = True
             if info.get("is_stray_geom_punct"):
                 slot_rec["is_stray_geom_punct"] = True
+            if info.get("fade_fill"):
+                slot_rec["fade_fill"] = True
             if len(info["paragraphs"]) > 1:
                 slot_rec["paragraphs"] = info["paragraphs"]
             slots.append(slot_rec)
@@ -2320,11 +3033,9 @@ def extract_slot_contract(
                 elif ckind == "merged_title":
                     m_slot["role_hint"] = cl_role
 
-        slide_nk_counts: dict[str, int] = {}
-        for _sl_cnt in slots:
-            _nk_c = norm_key(_sl_cnt.get("text") or "")
-            if _nk_c:
-                slide_nk_counts[_nk_c] = slide_nk_counts.get(_nk_c, 0) + 1
+        mark_fade_ghost_slots(slots)
+
+        slide_nk_counts = sync_text_counts(slots)
 
         for slot_rec in slots:
             text = slot_rec["text"]
@@ -2341,18 +3052,40 @@ def extract_slot_contract(
                             detected_donor_brands.add(hit)
 
             nk = norm_key(text)
-            if _is_sync_eligible_slot(
-                slot_rec,
-                slide_idx=s_idx,
-                total_slides=total_slides,
-                slide_h=sh,
-                target_scene=sc_target,
-                slide_is_toc=slide_is_toc,
-                slide_is_closing=slide_is_closing,
-                slide_nk_count=slide_nk_counts.get(nk, 0),
-            ):
+            # The safety fence's context travels with the occurrence: `build_sync_groups` applies it once it knows
+            # the TOC entries and side-nav columns (both exempt from parts of it). A candidate is any label that
+            # passes the fence, or a plain repeated label (a TOC entry / side-nav item the fence's edge band misses).
+            fence_ctx = {
+                "slide_idx": s_idx,
+                "total_slides": total_slides,
+                "slide_h": sh,
+                "target_scene": sc_target,
+                "slide_is_toc": slide_is_toc,
+                "slide_is_closing": slide_is_closing,
+                "slide_nk_count": slide_nk_counts.get(nk, 0),
+            }
+            box_c = slot_rec.get("box_pt") or [0.0, 0.0, 0.0, 0.0]
+            plain_candidate = bool(
+                nk
+                and nk not in _GENERIC_SYNC_PLACEHOLDERS
+                and nk not in _NEVER_DONOR_BRAND_NORMS
+                and not slot_rec.get("single_char")
+                and role_hint not in ("section_num", "toc_fixed")
+                and not slot_rec.get("cluster_id")
+                and float(box_c[2]) >= 58.0
+                and 1.6 <= float(orig_u) <= 24.0
+                and not nk.isdigit()
+            )
+            if plain_candidate or _is_sync_eligible_slot(slot_rec, **fence_ctx):
                 label_occurrences.setdefault(nk, []).append(
-                    {"slide": s_idx, "slot_id": slot_id, "text": text, "orig_u": orig_u, "budget_u": [b_lo, b_hi]}
+                    {
+                        "slide": s_idx,
+                        "slot_id": slot_id,
+                        "text": text,
+                        "orig_u": orig_u,
+                        "budget_u": [b_lo, b_hi],
+                        "fence": fence_ctx,
+                    }
                 )
 
         # Post-pass 0: Promote aligned >=3 small opaque portrait/headshot rows (e.g. blurred donor professor/academician avatars)
@@ -2716,32 +3449,17 @@ def extract_slot_contract(
             "dead_solid_placeholders": dead_solid_placeholders,
         })
 
-    # Cluster repeating labels across >=2 distinct inner slides into sync_groups (at most 1 per slide)
-    sync_groups: list[dict[str, Any]] = []
+    # Cluster repeating navigation chrome (nav tabs, kickers, footers mirrored by TOC entries) into sync_groups.
+    # Identical text alone is NOT enough: template authors reuse placeholder titles and headers across pages,
+    # and binding those would overwrite every page with one value.
+    mark_side_nav_chrome(slides_out, (sw, sh))
+    sync_groups = build_sync_groups(slides_out, label_occurrences, (sw, sh))
+    nav_taken = {str(o["slot_id"]) for g in sync_groups for o in g["occurrences"]}
+    sync_groups += build_layered_twin_groups(slides_out, nav_taken, sync_groups)
     slot_to_group: dict[str, str] = {}
-    g_counter = 1
-    for nk, occs in sorted(label_occurrences.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        per_slide_counts: dict[int, int] = {}
-        for o in occs:
-            s_o = int(o["slide"])
-            per_slide_counts[s_o] = per_slide_counts.get(s_o, 0) + 1
-        unique_occs = [o for o in occs if per_slide_counts.get(int(o["slide"]), 0) == 1]
-        distinct_slides = {int(o["slide"]) for o in unique_occs}
-        if len(distinct_slides) < 2:
-            continue
-        gid = f"sync_{g_counter:02d}"
-        g_counter += 1
-        sync_groups.append({
-            "group_id": gid,
-            "sample_text": unique_occs[0]["text"],
-            "orig_u": unique_occs[0]["orig_u"],
-            "budget_u": unique_occs[0]["budget_u"],
-            "count": len(unique_occs),
-            "slide_span": sorted(distinct_slides),
-            "occurrences": [{"slide": o["slide"], "slot_id": o["slot_id"]} for o in unique_occs],
-        })
-        for o in unique_occs:
-            slot_to_group[o["slot_id"]] = gid
+    for grp in sync_groups:
+        for o in grp["occurrences"]:
+            slot_to_group[o["slot_id"]] = grp["group_id"]
 
     for sl in slides_out:
         for slot in sl["slots"]:
@@ -2755,6 +3473,8 @@ def extract_slot_contract(
         "unique_deck_count": compute_unique_deck_count(slide_scenes),
         "detected_donor_brands": sorted(detected_donor_brands),
         "sync_groups": sync_groups,
+        # False: the sync fence ran without slide scenes; build_spec_template re-runs it once scenes are attached.
+        "sync_fenced_with_scenes": slide_scenes is not None,
         "slides": slides_out,
     }
     if slide_scenes is not None:
@@ -2765,6 +3485,490 @@ def extract_slot_contract(
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(contract, ensure_ascii=False, indent=2), encoding="utf-8")
     return contract
+
+
+_CN_DIGITS = "一二三四五六七八九十"
+_CN_CAPITAL_DIGITS = "壹贰叁肆伍陆柒捌玖拾"
+_CN_SEQ = r"(?:[一二三四五六七八九十]{1,3}|[壹贰叁肆伍陆柒捌玖拾]{1,3})"
+_CHAPTER_NUM_TOKEN_RE = re.compile(r"\d{1,2}|[一二三四五六七八九十]{1,3}|[壹贰叁肆伍陆柒捌玖拾]{1,3}")
+_CHAPTER_NUM_ONLY_RE = re.compile(
+    r"^(?:(?:PART|CHAPTER|CH|SECTION|SEC|NO\.?)\s*[.\-_]?\s*)?0?\d{1,2}[.、]?$"
+    rf"|^第?{_CN_SEQ}(?:章|节|部分|篇|部)?[.、]?$",
+    re.IGNORECASE,
+)
+_CHAPTER_WORD_ONLY_RE = re.compile(r"^(?:PART|CHAPTER|SECTION|CH)\.?$", re.IGNORECASE)
+# A chapter prefix needs its separator ("一、" / "01." / "第一章"): "一流学科" or "三维重建" are plain titles.
+_CHAPTER_TITLE_KICKER_RE = re.compile(
+    rf"^(?P<k>第(?:{_CN_SEQ}|\d{{1,2}})(?:章|节|部分|篇|部)\s*[、.．:：]?\s*"
+    rf"|{_CN_SEQ}\s*[、.．:：]\s*"
+    r"|0?\d{1,2}\s*[、.．:：](?!\d)\s*"
+    r"|PART\s*0?\d{1,2}\s*[.:：\-]?\s*)(?P<rest>\S.*)$",
+    re.IGNORECASE | re.S,
+)
+
+
+def _cn_numeral(k: int, digits: str) -> str:
+    ones, ten = digits[:9], digits[9]
+    if 1 <= k <= 10:
+        return digits[k - 1]
+    if 11 <= k <= 19:
+        return ten + ones[k - 11]
+    if 20 <= k <= 99:
+        t, o = divmod(k, 10)
+        return ones[t - 1] + ten + (ones[o - 1] if o else "")
+    return str(k)
+
+
+def renumber_chapter_token(text: str, k: int) -> str:
+    """Rewrite the chapter number inside ``text`` for chapter ``k`` in the same style (01->02, 一->二, 壹->贰)."""
+    m = _CHAPTER_NUM_TOKEN_RE.search(text)
+    if not m or k < 1:
+        return text
+    tok = m.group(0)
+    if tok.isdigit():
+        new = f"{k:02d}" if len(tok) == 2 else str(k)
+    elif tok[0] in _CN_DIGITS:
+        new = _cn_numeral(k, _CN_DIGITS)
+    else:
+        new = _cn_numeral(k, _CN_CAPITAL_DIGITS)
+    return text[: m.start()] + new + text[m.end():]
+
+
+def is_chapter_number_text(text: str) -> bool:
+    """A bare chapter number or its label ("01", "PART 01", "第一部分", "壹", "PART")."""
+    t = re.sub(r"\s+", "", str(text or ""))
+    return bool(t) and bool(_CHAPTER_NUM_ONLY_RE.match(t) or _CHAPTER_WORD_ONLY_RE.match(t))
+
+
+def _box4(x: dict[str, Any]) -> tuple[float, float, float, float]:
+    b = list(x.get("box_pt") or [0.0, 0.0, 0.0, 0.0]) + [0.0, 0.0, 0.0, 0.0]
+    return float(b[0] or 0.0), float(b[1] or 0.0), float(b[2] or 0.0), float(b[3] or 0.0)
+
+
+def _reading_order(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Top-to-bottom rows (centres within half a box height), left-to-right inside a row."""
+    def cy(x: dict[str, Any]) -> float:
+        b = _box4(x)
+        return b[1] + b[3] / 2.0
+
+    rows: list[list[dict[str, Any]]] = []
+    for it in sorted(slots, key=cy):
+        h = _box4(it)[3] or 20.0
+        if rows and abs(cy(it) - cy(rows[-1][0])) <= max(8.0, h * 0.5):
+            rows[-1].append(it)
+        else:
+            rows.append([it])
+    return [x for r in rows for x in sorted(r, key=lambda z: _box4(z)[0])]
+
+
+_TOC_ENTRY_SKIP_ROLES = frozenset({"toc_fixed", "section_num", "footer", "nav_tab", "single_char"})
+
+
+def _toc_entry_group(slots: list[dict[str, Any]], roles: dict[str, str]) -> list[dict[str, Any]]:
+    """The repeated entry titles of a TOC page, found by geometry: the largest set of short text boxes with the
+    same box height and type size (an inherited size matches anything)."""
+    cand = []
+    for x in slots:
+        txt = re.sub(r"\s+", "", str(x.get("text") or ""))
+        b = _box4(x)
+        if roles.get(str(x["slot_id"])) in _TOC_ENTRY_SKIP_ROLES or len(txt) < 2 or b[3] <= 0.0:
+            continue
+        if is_chapter_number_text(txt) or txt.upper() in _TOC_SLIDE_TRIGGER_TOKENS:
+            continue
+        cand.append(x)
+
+    def pt(x: dict[str, Any]) -> float | None:
+        v = x.get("max_pt")
+        return float(v) if v else None
+
+    def fits(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        ha, hb = _box4(a)[3], _box4(b)[3]
+        if abs(ha - hb) > max(6.0, 0.2 * max(ha, hb)):
+            return False
+        pa, pb = pt(a), pt(b)
+        return pa is None or pb is None or abs(pa - pb) <= 0.15 * max(pa, pb)
+
+    clusters: list[list[dict[str, Any]]] = []
+    for x in sorted(cand, key=lambda z: -(pt(z) or 0.0)):
+        for cl in clusters:
+            if all(fits(x, m) for m in cl):
+                cl.append(x)
+                break
+        else:
+            clusters.append([x])
+    if not clusters:
+        return []
+
+    def rank(cl: list[dict[str, Any]]) -> tuple[int, int, float, float]:
+        lens = [len(re.sub(r"\s+", "", str(m.get("text") or ""))) for m in cl]
+        mean_len = sum(lens) / len(lens)
+        return (len(cl), 1 if mean_len <= 16 else 0, max((pt(m) or 0.0) for m in cl), -mean_len)
+
+    best = max(clusters, key=rank)
+    if len(best) < 2:
+        return []
+    return best + _lit_toc_entries(best, [x for x in cand if all(x is not m for m in best)], slots)
+
+
+def _lit_toc_entries(
+    entries: list[dict[str, Any]],
+    others: list[dict[str, Any]],
+    slots: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The highlighted entry of a highlight-TOC chapter page (Z-202: the current chapter at 36 pt / 52 pt high, the
+    rest at 24 pt / 37 pt), which the size clustering leaves out. Returned as copies flagged ``toc_lit``.
+
+    Admitted only when it sits on the entries' pitch grid at a free spot (one pitch before / after the list or in a
+    gap), is aligned with the list (same left edge or centre for a column, same top or centre for a row), is at most
+    twice the entries' type size, and - like every entry - has its own chapter number on its row. Without numbers on
+    the entries nothing is admitted: a bigger heading aligned above the list would look the same.
+    """
+    lay = toc_layout([_box4(e) for e in entries])
+    if lay["kind"] not in ("column", "row"):
+        return []
+    col = lay["kind"] == "column"
+    grid = [float(v) for v in (lay["row_pos"] if col else lay["col_pos"])]
+    # The smallest step is the pitch: the lit entry may leave a gap in the middle (rows 1, 2, 4 -> steps 79, 158).
+    pitch = min((b - a for a, b in zip(grid, grid[1:])), default=0.0)
+    if pitch <= 8.0:
+        return []
+    pts = sorted(float(e.get("max_pt") or 0.0) for e in entries if e.get("max_pt"))
+    pt_med = pts[len(pts) // 2] if pts else 0.0
+    hs = sorted(_box4(e)[3] for e in entries)
+    h_med = hs[len(hs) // 2]
+    numbers = [x for x in slots if x.get("box_pt") and is_chapter_number_text(str(x.get("text") or ""))]
+
+    def has_number(x: dict[str, Any]) -> bool:
+        bx, by, bw, bh = _box4(x)
+        for nb in numbers:
+            nx, ny, nw, nh = _box4(nb)
+            if col and abs((ny + nh / 2.0) - (by + bh / 2.0)) <= 0.5 * max(nh, bh) and abs(nx - bx) <= 280.0:
+                return True
+            if not col and abs((nx + nw / 2.0) - (bx + bw / 2.0)) <= 0.5 * max(nw, bw) and abs(ny - by) <= 120.0:
+                return True
+        return False
+
+    if sum(1 for e in entries if has_number(e)) * 2 < len(entries):
+        return []
+    left_ref = sorted(_box4(e)[0] for e in entries)[len(entries) // 2]
+    c_ref = sorted(_box4(e)[0] + _box4(e)[2] / 2.0 if col else _box4(e)[1] + _box4(e)[3] / 2.0 for e in entries)[
+        len(entries) // 2
+    ]
+    top_ref = sorted(_box4(e)[1] for e in entries)[len(entries) // 2]
+    k_last = round((grid[-1] - grid[0]) / pitch)
+    out: list[dict[str, Any]] = []
+    taken: set[int] = set()
+    for x in sorted(others, key=lambda z: -float(z.get("max_pt") or 0.0)):
+        bx, by, bw, bh = _box4(x)
+        if len(re.sub(r"\s+", "", str(x.get("text") or ""))) > 16:
+            continue
+        x_pt = float(x.get("max_pt") or 0.0)
+        if (pt_med and x_pt and not (0.5 * pt_med <= x_pt <= 2.0 * pt_med)) or bh > 2.2 * h_med:
+            continue
+        if col:
+            aligned = abs(bx - left_ref) <= max(8.0, 0.08 * bw) or abs(bx + bw / 2.0 - c_ref) <= max(8.0, 0.08 * bw)
+            pos = by + bh / 2.0
+        else:
+            aligned = abs(by - top_ref) <= max(8.0, 0.25 * bh) or abs(by + bh / 2.0 - c_ref) <= max(8.0, 0.25 * bh)
+            pos = bx + bw / 2.0  # a row's grid is its entries' centres
+        if not aligned:
+            continue
+        k = round((pos - grid[0]) / pitch)
+        if not -1 <= k <= k_last + 1 or k in taken or abs(pos - (grid[0] + k * pitch)) > 0.3 * pitch:
+            continue
+        if any(abs(pos - g) <= 0.5 * pitch for g in grid) or not has_number(x):
+            continue
+        taken.add(k)
+        out.append({**x, "toc_lit": True})
+    return out
+
+
+def _toc_owner(x: dict[str, Any], entries: list[dict[str, Any]]) -> int | None:
+    """Index of the entry a number / subtitle belongs to: the entry on its own row first (numbers sit beside their
+    title, sometimes far to the left on arc layouts), else the entry right above or below it in its column."""
+    x0, y0, w, h = _box4(x)
+    cx, cy = x0 + w / 2.0, y0 + h / 2.0
+    row: list[tuple[float, int]] = []
+    col: list[tuple[float, int]] = []
+    for i, it in enumerate(entries):
+        ix, iy, iw, ih = _box4(it)
+        icx, icy = ix + iw / 2.0, iy + ih / 2.0
+        v_ov = min(y0 + h, iy + ih) - max(y0, iy)
+        if v_ov >= 0.3 * min(h, ih) or abs(cy - icy) <= 0.35 * max(h, ih):
+            if abs(cx - icx) <= iw / 2.0 + 280.0:
+                row.append((abs(cx - icx), i))
+            continue
+        h_ov = min(x0 + w, ix + iw) - max(x0, ix)
+        if (h_ov >= 0.3 * min(w, iw) or abs(cx - icx) <= 0.25 * max(w, iw)) and abs(cy - icy) <= max(70.0, 2.2 * ih):
+            col.append((abs(cy - icy), i))
+    if row:
+        return min(row)[1]
+    if col:
+        return min(col)[1]
+    return None
+
+
+def _toc_number_owners(numbers: list[dict[str, Any]], entries: list[dict[str, Any]]) -> dict[str, int]:
+    """Owner entry of each TOC number, decided for the whole page at once: a template puts every number on the
+    same side of its title (left, right, above, below or inside), so the side that pairs numbers and entries one to
+    one wins over plain distance (a number can sit closer to the neighbouring entry than to its own)."""
+    if len(numbers) < 2:
+        return {}
+
+    def nearest(nb: dict[str, Any], side: str) -> int | None:
+        x0, y0, w, h = _box4(nb)
+        cx, cy = x0 + w / 2.0, y0 + h / 2.0
+        best: tuple[float, int] | None = None
+        for i, it in enumerate(entries):
+            ix, iy, iw, ih = _box4(it)
+            if side == "inside":
+                gap = 0.0 if (ix <= cx <= ix + iw and iy <= cy <= iy + ih) else None
+            elif side in ("right", "left"):
+                v_ov = min(y0 + h, iy + ih) - max(y0, iy)
+                if v_ov < 0.3 * min(h, ih) and abs(cy - (iy + ih / 2.0)) > 0.35 * max(h, ih):
+                    continue
+                gap = (ix - (x0 + w)) if side == "right" else (x0 - (ix + iw))
+                gap = gap if -0.3 * w <= gap <= 280.0 else None
+            else:
+                h_ov = min(x0 + w, ix + iw) - max(x0, ix)
+                if h_ov < 0.3 * min(w, iw) and abs(cx - (ix + iw / 2.0)) > 0.25 * max(w, iw):
+                    continue
+                gap = (iy - (y0 + h)) if side == "below" else (y0 - (iy + ih))
+                gap = gap if -0.3 * h <= gap <= max(70.0, 2.2 * ih) else None
+            if gap is not None and (best is None or gap < best[0]):
+                best = (gap, i)
+        return None if best is None else best[1]
+
+    need = max(2, (len(numbers) * 3 + 4) // 5)
+    best_map: dict[str, int] = {}
+    for side in ("inside", "right", "below", "left", "above"):
+        m = {str(nb["slot_id"]): o for nb in numbers if (o := nearest(nb, side)) is not None}
+        if len(set(m.values())) != len(m):
+            continue  # two numbers on one entry: not this side
+        if len(m) > len(best_map):
+            best_map = m
+    side_map = best_map if len(best_map) >= need else {}
+    # The per-entry offset rule (the one the rewriter uses to move an entry's decoration): every number sits at one
+    # common offset from its entry. It survives a number that is closer to the neighbouring title than to its own
+    # (25-蓝色模板: '02' right of entry 1 read as entry 2's), but it is used only when it owns at least as many
+    # numbers as the side scan, so a partial offset map never replaces a complete side map.
+    offset_map: dict[str, int] = {}
+    if len(entries) >= 2:
+        lay = toc_layout([_box4(e) for e in entries])
+        for key, _b, i in entry_decoration_owners(lay, [(str(nb["slot_id"]), _box4(nb)) for nb in numbers]):
+            if i not in offset_map.values():
+                offset_map[str(key)] = i
+    if len(offset_map) >= need and len(offset_map) >= len(side_map):
+        return offset_map
+    return side_map
+
+
+def _arc_list(items: list[dict[str, Any]]) -> bool:
+    """One entry per row whose left edges bow out and back (an arc / circle list): neither a column nor a slant."""
+    xs = [_box4(x)[0] for x in items]
+    ws = sorted(_box4(x)[2] for x in items)
+    tol = max(6.0, 0.15 * ws[len(ws) // 2])
+    if max(xs) - min(xs) <= tol:
+        return False
+    mid = xs[1:-1]
+    return bool(mid) and (min(mid) > max(xs[0], xs[-1]) + tol or max(mid) < min(xs[0], xs[-1]) - tol)
+
+
+def plan_toc_items(
+    slots: list[dict[str, Any]],
+    roles: dict[str, str],
+    n_chapters: int,
+) -> dict[str, Any] | None:
+    """Which TOC entries to keep for ``n_chapters`` chapters, which entry slots (with their numbers and
+    subtitles) to hide, and the numbers of kept entries to renumber 1..n. None without a repeated entry pattern."""
+    if n_chapters < 1:
+        return None
+    items = _toc_entry_group(slots, roles)
+    if not items:
+        return None
+    ordered = _reading_order(items)
+    n_items = len(ordered)
+    out: dict[str, Any] = {
+        "items": n_items, "chapters": n_chapters, "keep": [], "hide": [], "dropped": [], "renumber": {},
+    }
+    numbers = [
+        x for x in slots
+        if str(x["slot_id"]) not in {str(it["slot_id"]) for it in ordered}
+        and roles.get(str(x["slot_id"])) != "toc_fixed" and x.get("box_pt")
+        and is_chapter_number_text(str(x.get("text") or ""))
+    ]
+    # The template's own numbers set the entry order when every entry owns exactly one distinct number: a 2-column
+    # TOC numbered down its columns (01/02 left, 03/04 right) reads 01 -> 02 -> 03, not row by row.
+    number_owner = _toc_number_owners(numbers, ordered)
+    by_number = False
+    if len(number_owner) == n_items >= 2:
+        val_by_owner: dict[int, int] = {}
+        for nb in numbers:
+            sid_nb = str(nb["slot_id"])
+            cls_nb = classify_number(nb.get("text"))
+            if sid_nb in number_owner and cls_nb is not None:
+                val_by_owner[number_owner[sid_nb]] = int(cls_nb.value)
+        vals = [val_by_owner.get(i) for i in range(n_items)]
+        if None not in vals and len(set(vals)) == n_items and vals != sorted(vals):
+            perm = sorted(range(n_items), key=lambda i: vals[i])
+            new_index = {old_i: new_i for new_i, old_i in enumerate(perm)}
+            ordered = [ordered[i] for i in perm]
+            number_owner = {sid_nb: new_index[o] for sid_nb, o in number_owner.items()}
+            by_number = True
+    lit_ranks = [i + 1 for i, x in enumerate(ordered) if x.get("toc_lit")]
+    if lit_ranks:
+        # A highlight-TOC chapter page: which entry (1-based, reading order) the template lights up.
+        out["lit"] = [str(ordered[r - 1]["slot_id"]) for r in lit_ranks]
+        out["lit_rank"] = lit_ranks[0]
+    # Grid of r rows x c columns: a tall grid with fewer chapters than rows reads best as one column, otherwise
+    # row by row (a wide grid keeps its first row).
+    row_starts: list[float] = []
+    for x in ordered:
+        b = _box4(x)
+        cy = b[1] + b[3] / 2.0
+        if not row_starts or abs(cy - row_starts[-1]) > max(8.0, b[3] * 0.5):
+            row_starts.append(cy)
+    n_rows = len(row_starts)
+    n_cols = max(1, -(-n_items // max(1, n_rows)))
+    if n_chapters >= n_items or by_number:
+        keep = list(ordered)[:n_chapters]
+    elif n_cols >= 2 and n_rows > n_cols and n_chapters <= n_rows:
+        by_row: dict[int, list[dict[str, Any]]] = {}
+        for x in ordered:
+            b = _box4(x)
+            cy = b[1] + b[3] / 2.0
+            by_row.setdefault(min(range(n_rows), key=lambda i: abs(row_starts[i] - cy)), []).append(x)
+        first_col = [sorted(r, key=lambda z: _box4(z)[0])[0] for _i, r in sorted(by_row.items())]
+        keep = first_col[:n_chapters]
+    elif n_rows == n_items >= 3 and _arc_list(ordered):
+        # entries set along an arc cannot be re-spaced: keep the middle ones so the list stays centred on its arc
+        # (r7_aicc D014: 3 of 6 arc entries kept at the top left the lower half of the page empty)
+        start = (n_items - n_chapters) // 2
+        keep = ordered[start:start + n_chapters]
+    else:
+        keep = ordered[:n_chapters]
+    keep_ids = {str(x["slot_id"]) for x in keep}
+    kept_order = [x for x in ordered if str(x["slot_id"]) in keep_ids]
+    out["keep"] = [str(x["slot_id"]) for x in kept_order]
+    hidden_items = [x for x in ordered if str(x["slot_id"]) not in keep_ids]
+    out["dropped"] = [str(x["slot_id"]) for x in hidden_items]
+    item_ids = {str(x["slot_id"]) for x in ordered}
+    kept_rank = {str(x["slot_id"]): i + 1 for i, x in enumerate(kept_order)}
+    hide = [str(x["slot_id"]) for x in hidden_items]
+    for x in slots:
+        sid = str(x["slot_id"])
+        if sid in item_ids or roles.get(sid) == "toc_fixed" or not x.get("box_pt"):
+            continue
+        owner = number_owner[sid] if sid in number_owner else _toc_owner(x, ordered)
+        if owner is None:
+            continue
+        owner_id = str(ordered[owner]["slot_id"])
+        if owner_id not in keep_ids:
+            hide.append(sid)
+        elif is_chapter_number_text(str(x.get("text") or "")) and _CHAPTER_NUM_TOKEN_RE.search(str(x.get("text") or "")):
+            out["renumber"][sid] = kept_rank[owner_id]
+    out["hide"] = hide
+    return out
+
+
+MUST_FILL_MARK = "<必填："
+# The agreed de-identification stand-ins (a person -> 张三, an organisation -> 示例大学 / 示例团队 / 示例设计) and the
+# old scrubber's: template text holding one of them is a placeholder, never content to keep (privacy.vendor_lexicon).
+_FICTIONAL_VALUE_RE = FICTIONAL_VALUE_RE
+_LABEL_VALUE_RE = re.compile(r"^\s*(?P<label>[一-鿿A-Za-z]{1,8})\s*[：:]")
+_HINT_TAG_RE = re.compile(r"^(?P<tag>\[[^\]]*\])\s?(?P<sample>.*)$", re.S)
+_HINT_CAP_RE = re.compile(r"(?P<lines>\d+行)<=(?P<cap>\d+)字\]")
+
+
+def echo_unsafe(text: Any) -> bool:
+    """Template text a spec hint must not show as an example: vendor / studio marks, a pure credit line, or one of
+    the agreed fictional de-identification values."""
+    t = str(text or "")
+    return bool(t.strip()) and (
+        bool(find_vendor_hits(t)) or is_signature_line(t) or bool(_FICTIONAL_VALUE_RE.search(t))
+    )
+
+
+_MORE_LABELS_RE = re.compile(r"\s(?P<label>[一-鿿A-Za-z]{1,8})\s*[：:]")
+
+
+def must_fill_marker(text: Any, role_zh: str) -> str:
+    """'<必填：汇报人>' for '汇报人：半刻不晚' (the field's own label), '<必填：汇报人、指导老师>' for a credit line
+    holding several fields ('汇报人：张三   指导老师：李四'), else '<必填：{role}>'."""
+    t = str(text or "")
+    m = _LABEL_VALUE_RE.match(t)
+    if not m or echo_unsafe(m.group("label")):
+        return f"{MUST_FILL_MARK}{role_zh}>"
+    labels = [m.group("label")]
+    for m2 in _MORE_LABELS_RE.finditer(t, m.end()):
+        lb = m2.group("label")
+        if lb not in labels and not echo_unsafe(lb):
+            labels.append(lb)
+    return f"{MUST_FILL_MARK}{'、'.join(labels)}>"
+
+
+def _scrub_echo(val: Any, slot: dict[str, Any], role: str) -> tuple[Any, bool]:
+    """``val`` with every template example that `echo_unsafe` refuses replaced by a must-fill marker (the
+    ``[role | N行<=M字]`` tag is kept); a contract slot flagged ``must_fill`` / ``brand_scrubbed`` (the brand
+    scrubber replaced its vendor value) always gets the marker. Returns (value, flagged)."""
+    role_zh = ROLE_LABELS_ZH.get(role, "正文内容").split("-")[0]
+    text = str(slot.get("text") or "")
+    forced = bool(slot.get("must_fill") or slot.get("brand_scrubbed"))
+    if isinstance(val, list):
+        paras = [str(p).strip() for p in (slot.get("paragraphs") or []) if str(p).strip()]
+        out: list[Any] = []
+        hit = False
+        for i, v in enumerate(val):
+            src = paras[i] if len(paras) == len(val) else str(v)
+            if isinstance(v, str) and (forced or echo_unsafe(src)):
+                m = _HINT_TAG_RE.match(v)
+                out.append(f"{m.group('tag')} {must_fill_marker(src, role_zh)}" if m else must_fill_marker(src, role_zh))
+                hit = True
+            else:
+                out.append(v)
+        return out, hit
+    if not isinstance(val, str) or not (forced or echo_unsafe(text)):
+        return val, False
+    m = _HINT_TAG_RE.match(val)
+    if m and _HINT_CAP_RE.search(m.group("tag")):
+        return f"{m.group('tag')} {must_fill_marker(text, role_zh)}", True
+    cap = max(2, int(round(float((slot.get("budget_u") or [1.0, 8.0])[1]))))
+    return f"[{role_zh} | 1行<={cap}字] {must_fill_marker(text, role_zh)}", True
+
+
+def _retag_title(val: Any, sample: str | None, cap_cut: int) -> Any:
+    """A title hint with its example replaced by ``sample`` (None keeps it) and its 1-line cap cut by
+    ``cap_cut`` characters (the chapter prefix the engine writes in front)."""
+    if not isinstance(val, str):
+        return val
+    m = _HINT_TAG_RE.match(val)
+    if not m or not _HINT_CAP_RE.search(m.group("tag")):
+        return val
+    tag = m.group("tag")
+    if cap_cut > 0:
+        tag = _HINT_CAP_RE.sub(
+            lambda c: f"{c.group('lines')}<={max(1, int(c.group('cap')) - cap_cut)}字]", tag, count=1
+        )
+    return f"{tag} {m.group('sample') if sample is None else sample}".strip()
+
+
+def _deck_number_family(contract: dict[str, Any]) -> str | None:
+    """The numeral family the TOC and divider numbers use ('arabic', 'cn', 'cn_cap', 'circled', ...)."""
+    scenes = {
+        int(it["slide"]): str(it.get("target_scene") or "")
+        for it in contract.get("slide_scenes") or [] if isinstance(it, dict) and "slide" in it
+    }
+    fams: dict[str, int] = {}
+    for sl in contract.get("slides") or []:
+        s_no = int(sl.get("slide") or 0)
+        roles = {str(x.get("role_hint") or "") for x in sl.get("slots") or []}
+        if scenes.get(s_no) not in ("toc", "section_divider") and "toc_fixed" not in roles:
+            continue
+        for x in sl.get("slots") or []:
+            m = classify_number(x.get("text"))
+            if m is not None:
+                fams[m.style.family] = fams.get(m.style.family, 0) + 1
+    return max(fams, key=lambda f: fams[f]) if fams else None
 
 
 def build_spec_template(
@@ -2799,6 +4003,21 @@ def build_spec_template(
         for item in (contract.get("slide_scenes") or [])
         if isinstance(item, dict) and "slide" in item
     }
+    # Anchor decks whose subject imagery sits in picture slots (pool ``imagery_slots``) and that the topic does not
+    # name: their unreplaced subject photos are hidden at rewrite (``_auto_hide_stock_pics``; a filled pic stays).
+    try:
+        from ..scene_bank.anchor_pool import STOCK_PHOTO_MIN_AREA, stock_imagery_plan  # noqa: PLC0415
+
+        _stock_plan = stock_imagery_plan(contract) or {}
+        stock_hide_why = _stock_plan.get("reason")
+        # Pool ``subject_pics``: exactly these media pixel sizes come off (any role / size), nothing else of the look.
+        stock_only_px = _stock_plan.get("only_px")
+        # Big subject photos (imagery_slots decks): every content picture of 3 %+ of the slide, besides only_px.
+        stock_big = bool(_stock_plan.get("big_photos", stock_only_px is None))
+    except Exception:  # noqa: BLE001 - no pool data: nothing to hide
+        stock_hide_why, STOCK_PHOTO_MIN_AREA, stock_only_px, stock_big = None, 1.0, None, False
+    _anc = contract.get("anchor_deck")
+    stock_anchor_name = str((_anc.get("name") if isinstance(_anc, dict) else _anc) or "")
 
     def _role_tag_with_pt(eff_role: str, max_pt: float) -> str:
         pt_int = int(round(max_pt))
@@ -2905,6 +4124,17 @@ def build_spec_template(
         )
         if is_display_single_line:
             cap = _display_single_line_cap(eff_role, flow_len_pt, max_pt, b_hi, is_vertical=is_vert)
+            if eff_role in ("cover_title", "closing_title", "slide_title"):
+                # A giant title the template itself wraps (4 chars over 2 lines in a narrow box) keeps at least
+                # the template's own length: one-line physics alone would squeeze it to 1-2 chars.
+                phys_1 = max(1, int((flow_len_pt - 6.0) / (max_pt * pitch)))
+                orig_n = int(round(b_hi / 1.06))
+                n_lines = max(1, min(3, int(cross_span_pt / (max_pt * 1.05))))
+                if phys_1 <= 3 and orig_n > cap and orig_n <= phys_1 * n_lines:
+                    cap = min(orig_n, 12)
+                    if cap > phys_1:
+                        rows = -(-cap // phys_1)
+                        return f"[{role_pt_tag} | {rows}行<={cap}字] {orig_txt[:28]}".strip()
             return f"[{role_pt_tag} | 1行<={cap}字] {orig_txt[:28]}".strip()
 
         paras = [str(p).strip() for p in (slot.get("paragraphs") or []) if str(p).strip()]
@@ -2943,6 +4173,7 @@ def build_spec_template(
         cap_multi = max(4, min(raw_multi, phys_1line * est_lines))
         return f"[{role_pt_tag} | {est_lines}行<={cap_multi}字] {orig_txt[:32]}".strip()
 
+    chapters_list = [str(c).strip() for c in (contract.get("chapters") or []) if str(c).strip()]
     # Pre-classify per-slide scene flags and duplicate text counts so sync_groups honors post-attached slide_scenes
     slide_ctx_by_no: dict[int, dict[str, Any]] = {}
     for sl_pre in slides_list:
@@ -2978,11 +4209,7 @@ def build_spec_template(
             sc_name_pre == "cover"
             or (not sc_name_pre and not is_toc_pre and not is_closing_pre and s_no_pre == 1)
         )
-        nk_counts_pre: dict[str, int] = {}
-        for s_item in sl_slots_pre:
-            nk_i = norm_key(s_item.get("text") or "")
-            if nk_i:
-                nk_counts_pre[nk_i] = nk_counts_pre.get(nk_i, 0) + 1
+        nk_counts_pre = sync_text_counts(sl_slots_pre)
         slide_ctx_by_no[s_no_pre] = {
             "sc_name": sc_name_pre,
             "is_toc": is_toc_pre,
@@ -2994,33 +4221,52 @@ def build_spec_template(
     sync_out: dict[str, str] = {}
     synced_slot_ids: set[str] = set()
     sanitized_sync_groups: list[dict[str, Any]] = []
+    must_fill_sync: list[str] = []
+    # Sync groups honour post-attached slide_scenes: when the extractor fenced them without scenes
+    # (``sync_fenced_with_scenes`` False), re-run the safety fence per occurrence (TOC entries mirrored by a nav tab
+    # and side-nav columns keep their exemptions, see `sync_occurrence_allowed`). Layered twins (one text box drawn
+    # twice at one spot on one page) are not cross-page chrome and pass as they are.
+    refence_sync = contract.get("sync_fenced_with_scenes") is False
     for grp in contract.get("sync_groups") or []:
-        gid = grp["group_id"]
         occs = grp.get("occurrences") or []
-        valid_occs: list[dict[str, Any]] = []
-        per_sl_occ_cnt: dict[int, int] = {}
+        if grp.get("kind") == "layered_twin" or not refence_sync:
+            if occs:
+                sanitized_sync_groups.append(dict(grp))
+            continue
+        toc_sid = str(grp.get("toc_slot_id") or "")
+        metas_by_slide: dict[int, list[dict[str, Any]]] = {}
         for oc in occs:
-            s_oc = int(oc["slide"])
-            per_sl_occ_cnt[s_oc] = per_sl_occ_cnt.get(s_oc, 0) + 1
+            m_oc = slot_lookup.get((int(oc["slide"]), str(oc["slot_id"])))
+            if m_oc is not None:
+                metas_by_slide.setdefault(int(oc["slide"]), []).append(m_oc)
+        # A page showing the label at two different spots is not one nav label (shadow copies count once).
+        per_sl_spots: dict[int, int] = {}
+        for s_oc, metas in metas_by_slide.items():
+            spots: list[dict[str, Any]] = []
+            for m_oc in metas:
+                if not any(_same_spot(m_oc, o_m) for o_m in spots):
+                    spots.append(m_oc)
+            per_sl_spots[s_oc] = len(spots)
+        valid_occs: list[dict[str, Any]] = []
         for oc in occs:
             s_oc = int(oc["slide"])
             sid_oc = str(oc["slot_id"])
-            if per_sl_occ_cnt.get(s_oc, 0) != 1:
+            if per_sl_spots.get(s_oc, 1) != 1:
                 continue
             sl_meta = slot_lookup.get((s_oc, sid_oc))
             s_ctx = slide_ctx_by_no.get(s_oc)
             if sl_meta is not None and s_ctx is not None:
                 nk_oc = norm_key(sl_meta.get("text") or "")
-                if not _is_sync_eligible_slot(
-                    sl_meta,
-                    slide_idx=s_oc,
-                    total_slides=max(1, total_slides),
-                    slide_h=float(sh_pt),
-                    target_scene=str(s_ctx["sc_name"]),
-                    slide_is_toc=bool(s_ctx["is_toc"]),
-                    slide_is_closing=bool(s_ctx["is_closing"]),
-                    slide_nk_count=int(s_ctx["nk_counts"].get(nk_oc, 0)),
-                ):
+                fence_ctx = {
+                    "slide_idx": s_oc,
+                    "total_slides": max(1, total_slides),
+                    "slide_h": float(sh_pt),
+                    "target_scene": str(s_ctx["sc_name"]),
+                    "slide_is_toc": bool(s_ctx["is_toc"]),
+                    "slide_is_closing": bool(s_ctx["is_closing"]),
+                    "slide_nk_count": int(s_ctx["nk_counts"].get(nk_oc, 0)),
+                }
+                if not sync_occurrence_allowed(sl_meta, fence_ctx, toc_entry=bool(toc_sid) and sid_oc == toc_sid):
                     continue
             valid_occs.append(oc)
 
@@ -3032,15 +4278,43 @@ def build_spec_template(
         updated_grp["count"] = len(valid_occs)
         updated_grp["slide_span"] = sorted(distinct_valid_slides)
         updated_grp["occurrences"] = [{"slide": int(oc["slide"]), "slot_id": str(oc["slot_id"])} for oc in valid_occs]
+        if toc_sid and not any(str(oc["slot_id"]) == toc_sid for oc in valid_occs):
+            updated_grp["toc_slot_id"] = None
         sanitized_sync_groups.append(updated_grp)
+    # Per-page chapter labels are not deck chrome. A header label group made only of copies of one template page
+    # (a reused layout shows its own text twice), or two groups at the same spot with different template texts
+    # ('03 产品市场分析' on one page, '04 资本运作方式' on another: the template names each page's chapter there), would
+    # put one value on pages of different chapters. Those labels become per-page slots, filled per page's chapter.
+    chapter_label_sids = {
+        **{str(k): str(v) for k, v in (contract.get("chapter_label_slots") or {}).items()},
+        **dissolve_chapter_label_groups(sanitized_sync_groups, slot_lookup, scene_lookup),
+    }
+    if chapter_label_sids:
+        contract["chapter_label_slots"] = chapter_label_sids  # a rebuilt scaffold keeps them per page
+        sanitized_sync_groups = [
+            g for g in sanitized_sync_groups
+            if not any(str(o["slot_id"]) in chapter_label_sids for o in g.get("occurrences") or [])
+        ]
+    # Nav order after the fence: chapter k goes into the k-th surviving nav group.
+    if refence_sync or chapter_label_sids:
+        n_nav_left = 0
+        for grp in sanitized_sync_groups:
+            if grp.get("kind") == "nav":
+                n_nav_left += 1
+                grp["nav_index"] = n_nav_left
 
+    for grp in sanitized_sync_groups:
+        gid = grp["group_id"]
+        occs = grp.get("occurrences") or []
         caps: list[int] = []
         sync_role = "nav_tab"
         sync_pt = 14.0
-        for idx_oc, oc in enumerate(valid_occs):
+        occ_texts: list[str] = []
+        for idx_oc, oc in enumerate(occs):
             synced_slot_ids.add(str(oc["slot_id"]))
             sl_meta = slot_lookup.get((int(oc["slide"]), str(oc["slot_id"])))
             if sl_meta:
+                occ_texts.append(str(sl_meta.get("text") or ""))
                 bx = sl_meta.get("box_pt") or [0.0, 0.0, 120.0, 28.0]
                 is_v_oc = bool(sl_meta.get("is_vertical") or (float(bx[2]) <= 36.0 and float(bx[3]) >= 90.0))
                 flow_oc = float(bx[3]) if is_v_oc else float(bx[2])
@@ -3052,7 +4326,37 @@ def build_spec_template(
         b_hi_g = int(round(float((grp.get("budget_u") or [2.0, 8.0])[1])))
         eff_cap = min([b_hi_g] + caps) if caps else b_hi_g
         sample = str(grp.get("sample_text") or "").replace("\n", " ").strip()[:24]
-        sync_out[gid] = f"[{_role_tag_with_pt(sync_role, sync_pt)} | 1行<={max(2, eff_cap)}字] {sample}".strip()
+        if any(echo_unsafe(t) for t in [str(grp.get("sample_text") or ""), *occ_texts]):
+            sample = must_fill_marker(grp.get("sample_text"), ROLE_LABELS_ZH.get(sync_role, "导航").split("-")[0])
+            must_fill_sync.append(gid)
+        order_tag = ""
+        g_kind = grp.get("kind")
+        if g_kind == "layered_twin":
+            order_tag = f" | 第{int(occs[0]['slide'])}页同位叠层{len(occs)}份，写一次全部同步"
+        elif g_kind == "footer":
+            order_tag = " | 页脚，各页同步，写一次"
+        elif g_kind == "kicker":
+            order_tag = " | 页眉标签，各页同步，写一次"
+        elif grp.get("order_index"):
+            n_i = int(grp.get("nav_index") or grp["order_index"])
+            where = "目录与导航" if grp.get("toc_slot_id") else "导航"
+            ch_hint = f"，对应第{n_i}章「{chapters_list[n_i - 1]}」" if g_kind == "nav" and n_i <= len(chapters_list) else ""
+            order_tag = f" | {where}第{n_i}项{ch_hint}"
+            if g_kind == "nav" and chapters_list and gid not in must_fill_sync:
+                if n_i <= len(chapters_list):
+                    # Prefill the chapter name (its short form when the tab is short), not the template's label.
+                    sample = nav_short_label(str(chapters_list[n_i - 1]), float(max(2, eff_cap)))
+                else:
+                    sample = ""
+                    order_tag += f" | 本稿只有 {len(chapters_list)} 章，这一项留空即隐藏"
+        role_tag_s = _role_tag_with_pt(sync_role, sync_pt)
+        if sync_role == "nav_tab" and any(
+            (slot_lookup.get((int(o["slide"]), str(o["slot_id"]))) or {}).get("side_nav") for o in occs
+        ):
+            role_tag_s = role_tag_s.replace("顶部章节导航", "侧栏章节导航")
+        sync_out[gid] = f"[{role_tag_s}{order_tag} | 1行<={max(2, eff_cap)}字] {sample}".strip()
+        if g_kind == "nav" and chapters_list and not sample and "这一项留空即隐藏" in order_tag:
+            sync_out[gid] = ""  # a tab beyond the deck's chapters: empty hides every copy
 
     if "sync_groups" in contract:
         contract["sync_groups"] = sanitized_sync_groups
@@ -3104,8 +4408,96 @@ def build_spec_template(
     divider_plan_records: dict[int, dict[str, Any]] = {}
     chapter_offset_for_dividers = 0
 
+    # Chapter count: the labels, else the requested dividers (a template that lacks some still has those chapters),
+    # else the dividers placed.
+    n_chapters_tpl = len(chapters_list) or int(contract.get("chapter_count") or 0) or sum(
+        1 for it in scene_lookup.values() if str(it.get("target_scene") or "") == "section_divider"
+    )
+    div_counter = 0
+
+    # Deck numbering (outline first, else the placed dividers; nothing is guessed): which chapter every slide is in,
+    # the content-title prefix policy and the content-page chapter badges. The rewriter re-applies badges and title
+    # prefixes from spec["numbering"]; the spec shows them so the filler neither types nor copies numbers.
+    try:
+        num_plan: dict[str, Any] | None = plan_deck_numbering(contract)
+    except Exception:  # numbering is advisory here: a malformed contract must not break the scaffold
+        num_plan = None
+    if num_plan is not None and not num_plan.get("source"):
+        num_plan = None
+    # Undivided first chapter (main): content between the TOC and the first of 2-3 dividers, and a TOC listing more
+    # entries than there are dividers, make that content chapter 1 and the dividers chapters 2..D+1. Counting
+    # chapters from the dividers alone would number the first divider 1 and disagree with its TOC entry.
+    if (
+        num_plan is not None
+        and num_plan.get("source") == "dividers"
+        and has_pre_divider_content
+        and primary_toc_slide_no is not None
+        and divider_slide_nos
+    ):
+        n_target_pre = n_chapters_tpl
+        if not chapters_list and not int(contract.get("chapter_count") or 0) and n_chapters_tpl == num_dividers:
+            n_target_pre = num_dividers + 1
+        toc_sl_pre = next(
+            (sl for sl in contract.get("slides") or [] if int(sl.get("slide") or 0) == primary_toc_slide_no), None
+        )
+        toc_slots_pre = list((toc_sl_pre or {}).get("slots") or [])
+        toc_roles_pre = {
+            str(x["slot_id"]): _resolve_effective_role(
+                x, target_scene="toc", is_toc_slide=True, is_closing_slide=False, is_cover_slide=False
+            )
+            for x in toc_slots_pre
+        }
+        n_toc_entries_pre = len(_toc_entry_group(toc_slots_pre, toc_roles_pre)) if toc_slots_pre else 0
+        if n_target_pre > num_dividers and n_toc_entries_pre > num_dividers:
+            shifted: dict[str, dict[str, int]] = {}
+            for s_key, k_old in (num_plan.get("chapter_by_slide") or {}).items():
+                if k_old:
+                    shifted[str(s_key)] = {"chapter": int(k_old) + 1}
+            for s_mid, ctx_mid in slide_ctx_by_no.items():
+                if (
+                    primary_toc_slide_no < s_mid < divider_slide_nos[0]
+                    and not ctx_mid["is_cover"] and not ctx_mid["is_toc"] and not ctx_mid["is_closing"]
+                ):
+                    shifted[str(s_mid)] = {"chapter": 1}
+            try:
+                num_plan_shift = plan_deck_numbering(contract, spec={"slides": shifted})
+            except Exception:
+                num_plan_shift = None
+            if num_plan_shift is not None and num_plan_shift.get("source"):
+                num_plan = num_plan_shift
+    chapter_by_slide: dict[int, int] = {}
+    section_by_slide: dict[int, int] = {}
+    badge_values: dict[tuple[int, str], str] = {}
+    badge_tpl: dict[tuple[int, str], str] = {}
+    title_slot_by_slide: dict[int, str] = {}
+    title_prefix_by_slide: dict[int, dict[str, Any]] = {}
+    tp_policy = "none"
+    tp_style: dict[str, Any] | None = None
+    if num_plan is not None:
+        chapter_by_slide = {int(s): int(k) for s, k in (num_plan.get("chapter_by_slide") or {}).items() if k}
+        section_by_slide = {int(s): int(j) for s, j in (num_plan.get("section_by_slide") or {}).items() if j}
+        badge_values = {
+            (int(b["slide"]), str(b["slot_id"])): str(b["new_text"])
+            for b in num_plan.get("badges") or [] if b.get("new_text")
+        }
+        badge_tpl = {
+            (int(b["slide"]), str(b["slot_id"])): str(b.get("text") or "")
+            for b in num_plan.get("badges") or [] if b.get("new_text")
+        }
+        title_slot_by_slide = {int(s): str(t) for s, t in (num_plan.get("content_titles") or {}).items() if t}
+        title_prefix_by_slide = {int(s): p for s, p in (num_plan.get("title_prefixes") or {}).items()}
+        tp_policy = str(num_plan.get("title_prefix") or "none")
+        tp_style = num_plan.get("title_style")
+
+    def _chapter_title_value(orig: str, k: int, chapter: str) -> str:
+        m_k = _CHAPTER_TITLE_KICKER_RE.match(orig.strip())
+        return (renumber_chapter_token(m_k.group("k"), k) + chapter) if m_k else chapter
+
     slides_tpl: dict[str, Any] = {}
     section_divider_ordinal = 0
+    from .chapter_numbering import running_header_box as _rhb
+
+    running_header_box = _rhb(slides_list)
     for sl in slides_list:
         s_no = int(sl["slide"])
         sc_meta = scene_lookup.get(s_no) or {}
@@ -3250,6 +4642,7 @@ def build_spec_template(
                     kept_body_by_sid.pop(f_str, None)
                     if f_str not in auto_hide_slots:
                         auto_hide_slots.append(f_str)
+        must_fill_ids: list[str] = []
 
         for slot in sl_slots:
             sid = str(slot["slot_id"])
@@ -3268,6 +4661,11 @@ def build_spec_template(
                 )
             )
             if is_avatar_placeholder:
+                auto_hide_slots.append(sid)
+                continue
+            # A fading ghost word printed over the real title (the template's 'MING JIAOO' echo): decoration, hidden
+            # by default so the title is not split across it (see `_ghost_text` on the slide entry).
+            if slot.get("fade_ghost"):
                 auto_hide_slots.append(sid)
                 continue
             # Auto-hide synthetic outlined curve banners on closing slides or when overlapping real text slots (Case 10 S04 & S12)
@@ -3304,7 +4702,9 @@ def build_spec_template(
 
             if sid in fixed_cluster_member_ids:
                 orig_fixed = re.sub(r"\s+", " ", str(slot.get("text") or "")).strip()
-                slots_map[sid] = orig_fixed
+                slots_map[sid], hit = _scrub_echo(orig_fixed, slot, str(slot.get("role_hint") or ""))
+                if hit:
+                    must_fill_ids.append(sid)
                 slot_meta_by_sid[sid] = {
                     "slot": slot,
                     "box": bx,
@@ -3341,7 +4741,11 @@ def build_spec_template(
                         rec_max = min(rec_max, 12)
                     role_zh = ROLE_LABELS_ZH.get(eff_cl_role, "模块小标题")
                     cl_label = f"{role_zh}-自动合并{k_cnt}字框"
-                slots_map[sid] = f"[{cl_label} | 1行<={rec_max}字] {comb_txt}".strip()
+                slots_map[sid], hit = _scrub_echo(
+                    f"[{cl_label} | 1行<={rec_max}字] {comb_txt}".strip(), {**slot, "text": comb_txt}, eff_cl_role
+                )
+                if hit:
+                    must_fill_ids.append(sid)
                 slot_meta_by_sid[sid] = {
                     "slot": slot,
                     "box": ubx,
@@ -3420,7 +4824,9 @@ def build_spec_template(
             if sid in synced_slot_ids:
                 continue
 
-            slots_map[sid] = _slot_template_value(slot, eff_role)
+            slots_map[sid], hit = _scrub_echo(_slot_template_value(slot, eff_role), slot, eff_role)
+            if hit:
+                must_fill_ids.append(sid)
             slot_meta_by_sid[sid] = {
                 "slot": slot,
                 "box": bx,
@@ -3428,6 +4834,7 @@ def build_spec_template(
                 "text": orig_clean,
                 "max_pt": slot_max_pt,
             }
+
 
         # Cover Merged-Title Stray Single-Char Shielding: hide stray non-cluster 1-char boxes sitting in the cover title band
         if s_no == 1 and slots_map:
@@ -3556,8 +4963,138 @@ def build_spec_template(
                 if _csid not in kept_closing_set:
                     _hide_slot_and_followers(_csid)
 
+        toc_note = ""
+        chapter_note = ""
+        drop_entries_cfg: dict[str, Any] | None = None
+        race_toc_done = False
+        visible_slots = [
+            x for x in sl_slots
+            if str(x["slot_id"]) not in auto_hide_slots and str(x["slot_id"]) not in merged_follower_ids
+        ]
+        # Only a real TOC (or a highlight-TOC chapter page) gets entry alignment: a "目录" button in a nav bar
+        # makes is_toc_sl true on content pages too.
+        toc_heading_big = any(
+            re.sub(r"\s+", "", str(x.get("text") or "")).upper() in _TOC_SLIDE_TRIGGER_TOKENS
+            and (float(x.get("max_pt") or 0.0) >= 24.0 or _box4(x)[3] >= 0.08 * float(sh_pt))
+            for x in visible_slots
+        )
+        toc_page = is_toc_sl and (sc_name_cur in ("toc", "section_divider") or (not sc_name_cur and toc_heading_big))
+        if toc_page and n_chapters_tpl:
+            roles_now = {
+                str(x["slot_id"]): _resolve_effective_role(
+                    x, target_scene="toc", is_toc_slide=True, is_closing_slide=False, is_cover_slide=False
+                )
+                for x in visible_slots
+            }
+            # Without an outline, a TOC listing one chapter more than the dividers placed (content between the TOC
+            # and the first divider) keeps that first chapter: its divider is simply missing.
+            n_toc_target = n_chapters_tpl
+            no_outline_count = not chapters_list and not int(contract.get("chapter_count") or 0)
+            if no_outline_count and has_pre_divider_content and n_chapters_tpl == num_dividers:
+                n_toc_target = num_dividers + 1
+            toc_plan = plan_toc_items(visible_slots, roles_now, n_toc_target)
+            if toc_plan and n_toc_target > n_chapters_tpl and int(toc_plan["items"]) <= n_chapters_tpl:
+                n_toc_target = n_chapters_tpl
+                toc_plan = plan_toc_items(visible_slots, roles_now, n_toc_target)
+            if toc_plan:
+                race_toc_done = True
+                for h_sid in toc_plan["hide"]:
+                    if h_sid not in synced_slot_ids:
+                        _hide_slot_and_followers(h_sid)
+                dropped_entries = [d for d in toc_plan.get("dropped") or [] if d not in synced_slot_ids]
+                num_ranks = {
+                    r_sid: int(r_k) for r_sid, r_k in (toc_plan.get("renumber") or {}).items() if r_sid not in synced_slot_ids
+                }
+                if dropped_entries:
+                    # The rewriter removes each dropped entry's own ring/icon/pedestal and re-centres the list.
+                    drop_entries_cfg = {"keep": list(toc_plan["keep"]), "drop": dropped_entries, "numbers": num_ranks}
+                for r_sid, r_k in (toc_plan.get("renumber") or {}).items():
+                    if r_sid in slots_map and r_sid not in synced_slot_ids:
+                        r_txt = re.sub(r"\s+", " ", str((slot_lookup.get((s_no, r_sid)) or {}).get("text") or "")).strip()
+                        slots_map[r_sid] = renumber_chapter_token(r_txt, int(r_k))
+                for i_k, k_sid in enumerate(toc_plan["keep"]):
+                    if k_sid in slots_map and i_k < len(chapters_list) and k_sid not in merged_cluster_by_lead:
+                        orig_k = str((slot_lookup.get((s_no, k_sid)) or {}).get("text") or "")
+                        slots_map[k_sid] = _chapter_title_value(orig_k, i_k + 1, chapters_list[i_k])
+                n_items = int(toc_plan["items"])
+                if n_items > n_toc_target:
+                    toc_note = (
+                        f"模板目录有 {n_items} 项、本稿 {n_toc_target} 章：保留 {n_toc_target} 项"
+                        f"{'（已按章节预填）' if chapters_list else ''}，多余 {n_items - n_toc_target} 项连同编号已放进 hide_slots"
+                    )
+                elif n_items < n_toc_target:
+                    extra_titles = [
+                        chapters_list[i_x] if i_x < len(chapters_list) else f"[第{i_x + 1}章标题]"
+                        for i_x in range(n_items, n_toc_target)
+                    ]
+                    drop_entries_cfg = {"keep": list(toc_plan["keep"]), "drop": [], "extra": extra_titles, "numbers": num_ranks}
+                    toc_note = (
+                        f"模板目录只有 {n_items} 项、本稿 {n_chapters_tpl} 章：rewrite 会照最后一项（连编号和装饰）复制补齐，"
+                        f"drop_entries.extra 依次填第 {n_items + 1}-{n_toc_target} 章标题；版式不规则或页面放不下时"
+                        "rewrite 报告 toc_clone_skipped，再合并章节或换目录项更多的母版"
+                    )
+                # TOC -> divider pairing (main): which divider page each kept entry leads to, recorded for the
+                # rewriter's chapter-sequence healing (contract["chapter_plan"]).
+                if s_no == primary_toc_slide_no:
+                    chapter_offset_for_dividers = 1 if (has_pre_divider_content and n_toc_target > num_dividers) else 0
+                n_toc_final = len(toc_plan["keep"]) + len((drop_entries_cfg or {}).get("extra") or [])
+                for ch_idx_1b in range(1, n_toc_final + 1):
+                    k_sid = toc_plan["keep"][ch_idx_1b - 1] if ch_idx_1b <= len(toc_plan["keep"]) else None
+                    num_sid_k = next((r_sid for r_sid, r_k in num_ranks.items() if int(r_k) == ch_idx_1b), None)
+                    if k_sid is not None and k_sid in slots_map:
+                        k_meta = slot_meta_by_sid.get(k_sid) or {}
+                        pt_k = int(round(float(k_meta.get("max_pt") or 14.0)))
+                        div_target_slide: Optional[int] = None
+                        if num_dividers >= 1:
+                            div_arr_idx = ch_idx_1b - 1 - (chapter_offset_for_dividers if s_no == primary_toc_slide_no else 0)
+                            if 0 <= div_arr_idx < num_dividers:
+                                div_target_slide = divider_slide_nos[div_arr_idx]
+                        if div_target_slide is not None:
+                            slots_map[k_sid] = _rewrite_template_role_tag(
+                                slots_map[k_sid], f"第{ch_idx_1b}章目录项-对应第{div_target_slide}页过渡页 {pt_k}pt"
+                            )
+                        elif num_dividers >= 2 and ch_idx_1b == 1 and chapter_offset_for_dividers == 1:
+                            slots_map[k_sid] = _rewrite_template_role_tag(
+                                slots_map[k_sid], f"第1章目录项-对应第{s_no + 1}页首章正文 {pt_k}pt"
+                            )
+                    if s_no == primary_toc_slide_no:
+                        toc_plan_records.append({
+                            "chapter_index": ch_idx_1b,
+                            "toc_slide": s_no,
+                            "toc_slot_id": k_sid,
+                            "toc_num_slot_id": num_sid_k,
+                        })
+                # List the kept entries (number, then title) in chapter order 1..K in the hint (main): a column-major
+                # TOC otherwise reads 01, 03, 02 in slot order.
+                seq_keys: list[str] = []
+                for ch_idx_1b, k_sid in enumerate(toc_plan["keep"], start=1):
+                    num_sid_k = next((r_sid for r_sid, r_k in num_ranks.items() if int(r_k) == ch_idx_1b), None)
+                    for q_sid in (num_sid_k, k_sid):
+                        if q_sid is not None and q_sid in slots_map and q_sid not in seq_keys:
+                            seq_keys.append(q_sid)
+                cur_keys = list(slots_map)
+                seq_pos = [i_q for i_q, q_sid in enumerate(cur_keys) if q_sid in set(seq_keys)]
+                if len(seq_pos) == len(seq_keys) >= 2:
+                    for i_q, q_sid in zip(seq_pos, seq_keys):
+                        cur_keys[i_q] = q_sid
+                    slots_map = {q_sid: slots_map[q_sid] for q_sid in cur_keys}
+                lit_rank = toc_plan.get("lit_rank")
+                k_here = chapter_by_slide.get(s_no) or (div_counter + 1)
+                if sc_name_cur == "section_divider" and lit_rank and int(lit_rank) != k_here:
+                    lit_note = (
+                        f"本页是高亮目录式过渡页，模板高亮的是第 {lit_rank} 项，而本页是第 {k_here} 章：高亮会落在别的章节上。"
+                        f"用 swap-slide 换成高亮第 {k_here} 项的那张过渡页，或换成普通过渡页"
+                    )
+                    toc_note = f"{toc_note}；{lit_note}" if toc_note else lit_note
         # Multi-Column TOC Badge-Order Sorting, Chapter Count K Trimming & Pairing Metadata
-        if is_toc_sl and slots_map:
+        # Fallback when the elastic TOC engine above had no plan (chapter count unknown, no repeated entry pattern):
+        # skipped on a page whose known scene is not a TOC (a "目录" button in a nav bar flags content pages too).
+        if (
+            is_toc_sl
+            and slots_map
+            and not race_toc_done
+            and (not sc_name_cur or sc_name_cur in ("toc", "section_divider"))
+        ):
             toc_all_sids = list(slots_map.keys())
             toc_fixed_header_sids: list[str] = []
             toc_footer_sids: list[str] = []
@@ -3927,19 +5464,53 @@ def build_spec_template(
                         reordered_toc_slots[_rem_k] = _rem_v
                 slots_map = reordered_toc_slots
 
+        if is_closing_sl and not is_toc_sl:
+            # A chapter-divider layout reused as the closing page must not end the deck on "PART 04".
+            for x in visible_slots:
+                x_sid = str(x["slot_id"])
+                x_txt = re.sub(r"\s+", "", str(x.get("text") or ""))
+                if x_sid in slots_map and x_sid not in synced_slot_ids and is_chapter_number_text(x_txt):
+                    _hide_slot_and_followers(x_sid)
         # Annotate section_divider main chapter title slot & record divider chapter metadata
+        if sc_name_cur == "section_divider":
+            div_counter += 1  # highlight-TOC chapter pages count as chapters too
+        # The divider's chapter: the outline's when there is one (a chapter may have no divider), else its order
+        # (plus one when the TOC lists a first chapter that has no divider of its own).
+        div_k = chapter_by_slide.get(s_no) or (div_counter + chapter_offset_for_dividers)
         if is_section_divider_sl:
-            eff_div_ch = section_divider_ordinal + chapter_offset_for_dividers
+            eff_div_ch = div_k
             for _dsid_num, _dorig_num in divider_renumber_orig.items():
                 if _dsid_num in slots_map:
                     slots_map[_dsid_num] = _format_monotonic_section_num(_dorig_num, eff_div_ch)
+            num_ids: set[str] = {s_id for s_id in divider_renumber_sids if s_id in slots_map}
+            if not is_toc_sl:
+                # Other chapter numbers on the page follow the chapter too (a small "PART 01" beside the hero "01").
+                # Card enumerations stay: with a hero badge picked only numbers equal to it follow, without one only
+                # when every number on the page agrees.
+                race_nums = [
+                    (str(x["slot_id"]), re.sub(r"\s+", " ", str(x.get("text") or "")).strip())
+                    for x in visible_slots
+                    if str(x["slot_id"]) in slots_map and str(x["slot_id"]) not in synced_slot_ids
+                    and is_chapter_number_text(str(x.get("text") or ""))
+                ]
+                num_ids |= {x_sid for x_sid, _x_txt in race_nums}
+                hero_ords = {_parse_toc_ordinal_int(t_h) for t_h in divider_renumber_orig.values()} - {None}
+                page_ords = {_parse_toc_ordinal_int(x_txt) for _x_sid, x_txt in race_nums} - {None}
+                for x_sid, x_txt in race_nums:
+                    if x_sid in divider_renumber_sids or not _CHAPTER_NUM_TOKEN_RE.search(x_txt):
+                        continue
+                    x_ord = _parse_toc_ordinal_int(x_txt)
+                    if (hero_ords and x_ord in hero_ords) or (not hero_ords and len(page_ords) <= 1):
+                        slots_map[x_sid] = renumber_chapter_token(x_txt, eff_div_ch)
             div_num_primary_sid = next((s_id for s_id in slots_map if s_id in divider_renumber_sids), None)
             div_title_cands = [
                 s_id
                 for s_id in slots_map
                 if s_id not in divider_renumber_sids
+                and s_id not in num_ids
                 and slot_meta_by_sid.get(s_id, {}).get("eff_role") not in ("section_num", "toc_fixed", "footer", "nav_tab", "single_char")
                 and _parse_toc_ordinal_int(slot_meta_by_sid.get(s_id, {}).get("text", "")) is None
+                and re.search(r"\w", str(slot_meta_by_sid.get(s_id, {}).get("text") or ""))
             ]
             div_title_sid: Optional[str] = None
             if div_title_cands:
@@ -3952,22 +5523,73 @@ def build_spec_template(
                         float(slot_meta_by_sid[s_id]["box"][2]),
                     ),
                 )
+                # A Chinese line of similar size wins over an English one in bilingual titles.
+                if not re.search(r"[\u4e00-\u9fff]", str(slot_meta_by_sid[div_title_sid]["text"] or "")):
+                    cjk_title_cands = [
+                        s_id for s_id in div_title_cands
+                        if re.search(r"[\u4e00-\u9fff]", str(slot_meta_by_sid[s_id]["text"] or ""))
+                    ]
+                    if cjk_title_cands:
+                        cjk_top = max(cjk_title_cands, key=lambda s_id: float(slot_meta_by_sid[s_id]["max_pt"]))
+                        if float(slot_meta_by_sid[cjk_top]["max_pt"]) >= 0.7 * float(slot_meta_by_sid[div_title_sid]["max_pt"]):
+                            div_title_sid = cjk_top
                 d_pt_int = int(round(float(slot_meta_by_sid[div_title_sid]["max_pt"])))
-                if toc_plan_records and eff_div_ch <= len(toc_plan_records):
-                    div_tag = f"第{eff_div_ch}章过渡页主标题-须与目录第{eff_div_ch}项一致 {d_pt_int}pt"
+                if not is_toc_sl and 1 <= eff_div_ch <= len(chapters_list):
+                    # Outline known: the chapter name is pre-filled (keeping a "第一章、" style kicker in the box).
+                    slots_map[div_title_sid] = _chapter_title_value(
+                        str(slot_meta_by_sid[div_title_sid]["text"] or ""), eff_div_ch, chapters_list[eff_div_ch - 1]
+                    )
                 else:
-                    div_tag = f"第{eff_div_ch}章过渡页主标题 {d_pt_int}pt"
-                slots_map[div_title_sid] = _rewrite_template_role_tag(slots_map[div_title_sid], div_tag)
+                    if toc_plan_records and eff_div_ch <= len(toc_plan_records):
+                        div_tag = f"第{eff_div_ch}章过渡页主标题-须与目录第{eff_div_ch}项一致 {d_pt_int}pt"
+                    else:
+                        div_tag = f"第{eff_div_ch}章过渡页主标题 {d_pt_int}pt"
+                    slots_map[div_title_sid] = _rewrite_template_role_tag(slots_map[div_title_sid], div_tag)
             divider_plan_records[eff_div_ch] = {
                 "divider_slide": s_no,
                 "divider_title_slot_id": div_title_sid,
                 "divider_num_slot_id": div_num_primary_sid,
             }
+            if not is_toc_sl:
+                title_prefilled = bool(div_title_sid) and 1 <= eff_div_ch <= len(chapters_list)
+                chapter_note = (
+                    f"第 {eff_div_ch} 章过渡页：章节号与标题已按顺序预填，英文副标题请对应改写"
+                    if title_prefilled
+                    else f"第 {eff_div_ch} 章过渡页：章节号已按顺序预填，标题写第 {eff_div_ch} 章名称（与目录第 {eff_div_ch} 项一致）"
+                )
+
+        k_slide = chapter_by_slide.get(s_no)
+        if k_slide and sc_name_cur not in ("cover", "toc", "section_divider", "closing") and not toc_page:
+            ch_name = f"「{chapters_list[k_slide - 1]}」" if k_slide <= len(chapters_list) else ""
+            chapter_note = f"第 {k_slide} 章{ch_name}的内容页：章节徽标和标题编号由引擎写，标题只写标题本身"
+            for cl_sid in [x for x in slots_map if x in chapter_label_sids]:
+                slots_map[cl_sid] = chapter_label_value(
+                    slots_map[cl_sid], chapter_label_sids[cl_sid], k_slide,
+                    chapters_list[k_slide - 1] if k_slide <= len(chapters_list) else "",
+                )
+            # Chapter badges ('二' beside the title) are literal: the engine owns them, the filler keeps them.
+            for (b_slide, b_sid), b_val in badge_values.items():
+                if b_slide == s_no and b_sid in slots_map and b_sid not in synced_slot_ids:
+                    slots_map[b_sid] = b_val
+            t_sid = title_slot_by_slide.get(s_no)
+            if t_sid and t_sid in slots_map and t_sid not in synced_slot_ids:
+                # The example shows the title without the template's prefix ('02.XXXXX' -> 'XXXXX'); the cap leaves
+                # room for the prefix the engine adds under the deck policy.
+                tp_info = title_prefix_by_slide.get(s_no) or {}
+                rest = str(tp_info.get("rest") or "").strip() if str(tp_info.get("slot_id") or "") == t_sid else ""
+                if t_sid in must_fill_ids:
+                    rest = ""  # the must-fill marker stays; the template title is not an example
+                prefix = format_title_prefix(k_slide, section_by_slide.get(s_no), tp_policy, tp_style)
+                cut = math.ceil(cjk_units(prefix)) if prefix else 0
+                slots_map[t_sid] = _retag_title(slots_map[t_sid], rest[:28] if rest else None, cut)
 
         kept_boxes: list[tuple[float, float, float, float]] = list(kept_boxes_by_sid.values())
         kept_body_boxes: list[tuple[str, tuple[float, float, float, float]]] = list(kept_body_by_sid.items())
 
         default_hide_pics: list[int] = []
+        stock_hide_indices: list[int] = []
+        ph_art_indices: list[int] = []
+        stock_slide = bool(stock_hide_why) and str((scene_lookup.get(s_no) or {}).get("deck_name") or "") == stock_anchor_name
         pics_tpl: dict[str, Any] = {}
         pic_guide: dict[str, Any] = {}
         brand_badge_indices: list[int] = []
@@ -3975,6 +5597,7 @@ def build_spec_template(
         sci_body_collision_indices: list[int] = []
         overlapping_dup_indices: list[int] = []
         legacy_grid_indices: list[int] = []
+        decor_banner_indices: list[int] = []
         is_cover_or_closing = (s_no == 1) or (s_no == total_slides and s_no >= 4)
         is_sci_non_figure_structural = mode == "scientific" and (is_toc_sl or is_section_divider_sl or is_closing_sl)
 
@@ -3984,6 +5607,11 @@ def build_spec_template(
                 continue
             p_role_item = p.get("role")
             p_idx = int(p["pic_idx"])
+            if p.get("is_placeholder_art"):
+                ph_art_indices.append(p_idx)  # hidden at rewrite unless the filler gives a picture
+            if stock_slide and stock_only_px and tuple(int(v) for v in (p.get("pixel_size") or (0, 0))[:2]) in stock_only_px:
+                stock_hide_indices.append(p_idx)  # a listed off-topic subject picture (pool subject_pics), any role
+                continue
             if p_role_item == "donor_backdrop_overlay":
                 if mode != "scientific":
                     default_hide_pics.append(p_idx)
@@ -3991,6 +5619,11 @@ def build_spec_template(
             if p_role_item != "content_photo":
                 continue
             asp_p = float(p.get("aspect") or 1.0)
+            if asp_p >= 6.0 or (0.0 < asp_p <= 1.0 / 6.0):
+                # A banner / strip (e.g. 961x91pt) is template decoration: keep it, never demand a content image,
+                # but expose it in pic_guide so the filler can hide a donor school/company banner via hide_pics.
+                decor_banner_indices.append(p_idx)
+                continue
             is_brand_badge = p.get("sub_role") == "brand_or_badge"
             is_donor_portrait = p.get("sub_role") == "donor_portrait_or_badge"
             is_small_sticker_or_banner = bool(p.get("is_cutout_sticker")) or is_brand_badge or is_donor_portrait
@@ -4012,6 +5645,9 @@ def build_spec_template(
             )
             if is_edge_decor_strip:
                 continue
+            if (stock_slide and stock_big and not is_small_sticker_or_banner
+                    and p_area_eff >= STOCK_PHOTO_MIN_AREA * sw_pt * sh_pt):
+                stock_hide_indices.append(p_idx)  # the anchor's off-topic subject photo: hidden unless a pic is filled
             is_sci_body_collision = False
             if mode == "scientific" and kept_body_boxes and not is_small_sticker_or_banner:
                 px_b, py_b, pw_b, ph_b = pbx[0], pbx[1], max(1.0, pbx[2]), max(1.0, pbx[3])
@@ -4199,6 +5835,27 @@ def build_spec_template(
             }
         if default_hide_pics:
             default_hide_pics = sorted(set(default_hide_pics))
+        # Banners already hidden by default (e.g. as another photo's backing frame) need no keep-or-hide note.
+        decor_banners = {
+            str(b_idx): f"横幅装饰图（默认保留，不用填图）：如果上面印着别家学校/公司/品牌名称，把序号 {b_idx} 加入 hide_pics"
+            for b_idx in sorted(set(decor_banner_indices))
+            if b_idx not in default_hide_pics
+        }
+        if decor_banners:
+            pic_guide["decor_banners"] = decor_banners
+        stock_hide_indices = sorted(set(stock_hide_indices) - set(default_hide_pics))
+        if stock_hide_indices:
+            pic_guide["off_topic_stock_photos"] = {
+                "pic_indices": stock_hide_indices,
+                "note": f"原模板{stock_hide_why}：没在 pics 里填图的这几张会自动隐藏；要放自己的图就在 pics 里填（不用改 hide_pics）",
+            }
+        ph_art_indices = sorted(set(ph_art_indices) - set(default_hide_pics))
+        if ph_art_indices:
+            pic_guide["placeholder_art"] = {
+                "pic_indices": ph_art_indices,
+                "note": "这几张是灰色人像剪影/照片占位示意图：在 pics 里填图（matplotlib 图表/示意图或用户照片）；不填会自动隐藏，隐藏后看渲染图那块是否空得难看",
+            }
+            stock_hide_indices = sorted(set(stock_hide_indices) | set(ph_art_indices))
 
         charts_tpl: dict[str, Any] = {}
         for ch in sl.get("charts") or []:
@@ -4213,10 +5870,14 @@ def build_spec_template(
                 and kh_k <= 58.0
                 for (kx0, ky0, kw_k, kh_k) in kept_boxes
             )
-            cats = [str(x) for x in (ch.get("categories") or ["类别1", "类别2", "类别3", "类别4"])[:6]] or ["2023", "2024", "2025", "2026"]
+            # Pie / doughnut / line / radar / scatter templates keep their own chart type ("auto" = new data in the
+            # native chart): turning a 7-slice pie into 3D cylinders distorts the design and the data.
+            native_keep = str(ch.get("plot_kind") or "") in _NATIVE_KEEP_PLOT_KINDS
+            n_cat_cap = 12 if native_keep else 6
+            cats = [str(x) for x in (ch.get("categories") or ["类别1", "类别2", "类别3", "类别4"])[:n_cat_cap]] or ["2023", "2024", "2025", "2026"]
             ser_list = ch.get("series") or [{"name": "核心指标", "values": [10, 20, 30, 40][: len(cats)]}]
             charts_tpl[str(ci)] = {
-                "chart_type": default_chart_type,
+                "chart_type": "auto" if native_keep else default_chart_type,
                 "title": "" if has_hdr_slot else str(ch.get("title") or ""),
                 "unit": "",
                 "categories": cats,
@@ -4224,7 +5885,7 @@ def build_spec_template(
                     {"name": str(s.get("name") or f"系列{si+1}"), "values": list(s.get("values") or [0] * len(cats))[: len(cats)]}
                     for si, s in enumerate(ser_list[:3])
                 ],
-                "show_pedestal": mode == "flagship_3d",
+                "show_pedestal": mode == "flagship_3d" and not native_keep,
                 "show_trend_arrow": False,
             }
 
@@ -4236,12 +5897,104 @@ def build_spec_template(
                 "cells": tb.get("preview") or [["维度", "传统方案", "本方案"]],
             }
 
+        # Slot semantics (role / cap / card pairing / position / headline slot) so the filler maps outline items to
+        # slots without rendering first; swap-slide carries filled text over with the same structure.
+        sem_slots: dict[str, dict[str, Any]] = {}
+        for sem_sid, sem_val in slots_map.items():
+            sem_meta = slot_meta_by_sid.get(sem_sid)
+            if not sem_meta:
+                continue
+            sem_cap, sem_lines = parse_slot_cap(sem_val)
+            sem_slots[sem_sid] = {
+                "eff_role": sem_meta.get("eff_role"),
+                "box": sem_meta.get("box"),
+                "cap": sem_cap,
+                "lines": sem_lines,
+                "max_pt": sem_meta.get("max_pt"),
+                "text": sem_meta.get("text"),
+                "vertical": bool((sem_meta.get("slot") or {}).get("is_vertical")),
+            }
+        sem_chart_boxes = {
+            str(ch["chart_idx"]): tuple(float(v) for v in (ch.get("box_pt") or [0, 0, 0, 0]))
+            for ch in (sl.get("charts") or [])
+            if not ch.get("is_decorative") and str(ch.get("chart_idx", "")) in charts_tpl
+        }
+        sem_pic_boxes = {
+            str(p_s["pic_idx"]): tuple(float(v) for v in (p_s.get("fg_box_pt") or p_s.get("box_pt") or [0, 0, 0, 0]))
+            for p_s in (sl.get("replaceable_pics") or [])
+            if str(p_s.get("pic_idx", "")) in pics_tpl
+        }
+        try:
+            slot_info_out, cards_out, title_plan_out, cards_more_out = build_slot_info(
+                sem_slots, chart_boxes=sem_chart_boxes, pic_boxes=sem_pic_boxes, slide_size=(sw_pt, sh_pt),
+                header_box=running_header_box,
+                series_names=[
+                    str(se.get("name") or "")
+                    for c_k, c_t in charts_tpl.items() if c_k in sem_chart_boxes and isinstance(c_t, dict)
+                    for se in (c_t.get("series") or []) if isinstance(se, dict)
+                ],
+            )
+        except Exception:  # semantics are advisory: never break the scaffold
+            slot_info_out, cards_out, title_plan_out, cards_more_out = {}, [], None, []
+        chart_guide: dict[str, str] = {}
+        for ch in sl.get("charts") or []:
+            c_key = str(ch.get("chart_idx", ""))
+            if c_key not in charts_tpl:
+                continue
+            c_bx = sem_chart_boxes.get(c_key) or (0.0, 0.0, 0.0, 0.0)
+            hdr_sid = nearest_header_slot(
+                c_bx, {k: v["box"] for k, v in sem_slots.items()},
+                {k: str(v).split("|", 1)[0].strip() for k, v in slot_info_out.items()},
+            )
+            own_t = ch.get("has_own_title")
+            chart_guide[c_key] = chart_title_guide(
+                c_bx, bool(ch.get("title")) if own_t is None else bool(own_t),
+                bool(ch.get("value_axis_visible", True)), hdr_sid,
+            )
+
         sl_entry: dict[str, Any] = {}
         if sc_meta:
-            sl_entry["_scene"] = f"{sc_meta.get('target_scene', '')} | {sc_meta.get('deck_name', '')} p{sc_meta.get('orig_p', '')}"
+            deck_label = strip_vendor_tokens(str(sc_meta.get("deck_name") or ""))
+            sl_entry["_scene"] = f"{sc_meta.get('target_scene', '')} | {deck_label} p{sc_meta.get('orig_p', '')}"
+        if toc_note:
+            sl_entry["_toc"] = toc_note
+        if chapter_note:
+            sl_entry["_chapter"] = chapter_note
+        if chapter_by_slide.get(s_no):
+            sl_entry["_chapter_no"] = chapter_by_slide[s_no]
+        must_fill_now = [
+            m_sid for m_sid in dict.fromkeys(must_fill_ids)
+            if MUST_FILL_MARK in json.dumps(slots_map.get(m_sid), ensure_ascii=False)
+        ]
+        if must_fill_now:
+            sl_entry["_must_fill"] = (
+                "这些槽位的模板原文是模板作者署名/广告或示例人名单位，提示里已换成「<必填：…>」：写成本稿内容，"
+                "用不上就放进 hide_slots；原样留着 rewrite 会报禁词残留"
+            )
+            sl_entry["must_fill"] = must_fill_now
         sl_entry["slots"] = slots_map
+        if slot_info_out:
+            sl_entry["_slot_info"] = slot_info_out
+        if cards_out:
+            sl_entry["_cards"] = cards_out
+        if cards_more_out:
+            sl_entry["_cards_more"] = cards_more_out
+        if title_plan_out:
+            sl_entry["_title_plan"] = title_plan_out
+        if chart_guide:
+            sl_entry["_chart_guide"] = chart_guide
         if auto_hide_slots:
             sl_entry["hide_slots"] = auto_hide_slots
+        ghost_ids = [str(g["slot_id"]) for g in sl_slots if g.get("fade_ghost") and str(g["slot_id"]) in auto_hide_slots]
+        if ghost_ids:
+            sl_entry["_ghost_text"] = (
+                f"{'、'.join(ghost_ids)} 是主标题背后半透明渐隐的装饰字（模板原文「"
+                + "」「".join(str(g.get("text") or "") for g in sl_slots if str(g["slot_id"]) in ghost_ids)
+                + "」），已放进 hide_slots：整句标题只写进主标题位，不要拆成两段分写；"
+                "要保留装饰字就从 hide_slots 去掉它，只写同一标题的英文或拼音"
+            )
+        if drop_entries_cfg:
+            sl_entry["drop_entries"] = drop_entries_cfg
         if charts_tpl:
             sl_entry["charts"] = charts_tpl
         if tables_tpl:
@@ -4252,6 +6005,8 @@ def build_spec_template(
             sl_entry["pic_guide"] = pic_guide
         if default_hide_pics:
             sl_entry["hide_pics"] = default_hide_pics
+        if stock_hide_indices:
+            sl_entry["_auto_hide_stock_pics"] = stock_hide_indices
         slides_tpl[str(s_no)] = sl_entry
 
     max_chapter_idx = max(
@@ -4286,7 +6041,12 @@ def build_spec_template(
         and len(str(b).strip()) >= 2
         and norm_key(str(b)) not in _NEVER_DONOR_BRAND_NORMS
     ]
-    return {
+    # A must-fill marker the filler left in place is a leak the rewrite audit reports (vendor marks themselves are
+    # caught there by the shared vendor lexicon, with its guards; a literal word list here would flag '智慧灵活').
+    any_must_fill = bool(must_fill_sync) or any(v.get("must_fill") for v in slides_tpl.values())
+    if any_must_fill and MUST_FILL_MARK not in extra_forb:
+        extra_forb.append(MUST_FILL_MARK)
+    out_spec: dict[str, Any] = {
         "font_profile": contract.get("font_profile") or {},
         "contract": str(Path(contract_path).resolve()) if contract_path else str(contract.get("source_pptx") or ""),
         "extra_forbidden": extra_forb,
@@ -4294,3 +6054,25 @@ def build_spec_template(
         "sync_groups": sync_out,
         "slides": slides_tpl,
     }
+    if must_fill_sync:
+        out_spec["must_fill_sync"] = must_fill_sync
+    if num_plan is not None:
+        out_spec["numbering"] = {
+            "style": _deck_number_family(contract) or str((tp_style or {}).get("family") or "arabic"),
+            "title_prefix_policy": tp_policy,
+            "title_prefix": tp_policy,
+            "title_style": tp_style,
+            "chapter_by_slide": {str(s): k for s, k in sorted(chapter_by_slide.items())},
+            "section_by_slide": {str(s): j for s, j in sorted(section_by_slide.items())},
+            "content_titles": {str(s): t for s, t in sorted(title_slot_by_slide.items())},
+            "badges": [
+                {"slide": b_s, "slot_id": b_sid, "text": badge_tpl.get((b_s, b_sid), b_val), "new_text": b_val}
+                for (b_s, b_sid), b_val in sorted(badge_values.items())
+            ],
+            "allow_bare_prefix": bool(num_plan.get("allow_bare_prefix")),
+            "source": num_plan.get("source"),
+            "n_chapters": num_plan.get("n_chapters"),
+            "warnings": list(num_plan.get("warnings") or []),
+            "note": num_plan.get("note"),
+        }
+    return out_spec

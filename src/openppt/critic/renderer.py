@@ -226,9 +226,11 @@ def render_pptx_to_pngs(
                         ],
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",  # a localized COM error must not leave stdout None (cp936 decode error)
                         timeout=150,
                     )
-                if proc.returncode == 0 and proc.stdout.strip():
+                if proc.returncode == 0 and (proc.stdout or "").strip():
                     raw = proc.stdout.strip()
                     idx_br = raw.find("{")
                     idx_arr = raw.find("[")

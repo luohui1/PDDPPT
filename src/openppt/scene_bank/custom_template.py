@@ -551,6 +551,7 @@ def plan_and_materialize_custom_template(
 
     by_p = {int(s["p"]): s for s in prof["slides"]}
     picked_entries: list[tuple[str, dict[str, Any]]] = []
+    scene_gaps: list[dict[str, Any]] = []
 
     if slides:
         for pno in slides:
@@ -561,7 +562,7 @@ def plan_and_materialize_custom_template(
             picked_entries.append((sc_tag, s_meta))
     elif scenes:
         used_p: set[int] = set()
-        for raw_sc in scenes:
+        for req_idx, raw_sc in enumerate(scenes, start=1):
             canon_sc = SCENE_ALIASES.get(raw_sc, raw_sc)
             best_s = None
             best_score = -1e9
@@ -581,6 +582,10 @@ def plan_and_materialize_custom_template(
                 div_pool = [s for s in usable if s.get("sub_role") == "chapter_highlight_divider" and int(s["p"]) not in used_p]
                 if div_pool:
                     best_s = div_pool[0]
+            if best_s is None and canon_sc in ("toc", "section_divider"):
+                # Same rule as the built-in banks: never fake a TOC / chapter page from a content page.
+                scene_gaps.append({"requested_index": req_idx, "scene": canon_sc, "reason": "template_has_no_fitting_page"})
+                continue
             if best_s is None:
                 # Relaxed content fallback within user's own template (still excluding cover/closing/TOC/promo)
                 pool = [
@@ -647,6 +652,15 @@ def plan_and_materialize_custom_template(
             "cover_editable": True,
         },
         "slides": plan_slides,
+        "assembly_policy": {
+            "max_donors": 0,
+            "anchor_only": True,
+            "donor_decks": [],
+            "unique_decks": 1,
+            "requested_slides": len(scenes) if (scenes and not slides) else len(plan_slides),
+            "planned_slides": len(plan_slides),
+            "scene_gaps": scene_gaps,
+        },
     }
     recipe = {
         "mode": prof["inferred_mode"],

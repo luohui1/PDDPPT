@@ -279,9 +279,20 @@ def test_visual_constraints_saliency_crop_and_audit_gates(tmp_path: Path) -> Non
     dr = ImageDraw.Draw(wide_im)
     for k in range(8):
         dr.rectangle((630 + (k % 3) * 40, 80 + (k % 2) * 120, 665 + (k % 3) * 40, 145 + (k % 2) * 120), fill=(0, 220, 255), outline=(255, 210, 60), width=4)
-    cropped_blob, ext = composite_replacement_image(
+    # A 4:1 aspect mismatch (2:1 photo into a 1:2 frame) is contained since v0.6.0, never cover-cropped: the whole
+    # image is kept on a transparent canvas (PNG).
+    contained_blob, contained_ext = composite_replacement_image(
         wide_im,
         (60.0, 120.0, 150.0, 300.0),
+        blend_mode="raw",
+        is_dark_stage=False,
+        fit_mode="cover",
+    )
+    assert contained_ext == "png" and contained_blob
+    # Below a 2x mismatch cover still crops, and the saliency crop keeps the right-edge cluster.
+    cropped_blob, ext = composite_replacement_image(
+        wide_im,
+        (60.0, 120.0, 210.0, 200.0),  # 1.05:1 frame: a centred crop (x 190..610) would miss the x>=630 cluster
         blend_mode="raw",
         is_dark_stage=False,
         fit_mode="cover",
@@ -331,6 +342,13 @@ def test_visual_constraints_saliency_crop_and_audit_gates(tmp_path: Path) -> Non
     )
     assert omitted_audit["omitted_slots_count"] == 2
     assert {e["type"] for e in omitted_audit["errors"]} == {"omitted_content_photo"}
+
+    kept_audit = verify_visual_assets(
+        {"slides": {"5": {"pics": {"0": {"src": str(img1)}, "1": {"src": str(img2)}}, "keep_pics": [2, "3"]}}},
+        contract,
+        mode="flagship_3d",
+    )
+    assert kept_audit["omitted_slots_count"] == 0 and len(kept_audit["kept_slots"]) == 2
 
     clean_spec = {
         "slides": {

@@ -15,6 +15,8 @@ from lxml import etree as ET
 from PIL import Image
 
 from ..ooxml.package import A_NS, C_NS, P_NS, R_NS, REL_NS
+from ..ooxml.connectors import heal_package_connectors
+from ..ooxml.pp_blockers import heal_powerpoint_blockers
 from ..palettes import hex_to_oklch, oklch_to_hex, wcag_contrast
 from ..privacy.sanitizer import sanitize_pptx_zmap
 
@@ -29,8 +31,13 @@ REL_TYPE_TAGS = "http://schemas.openxmlformats.org/officeDocument/2006/relations
 CT_SLIDE = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
 AUDIO_VIDEO_EXTS = (".mp3", ".wav", ".m4a", ".wma", ".aac", ".ogg", ".mp4", ".avi", ".wmv", ".mov")
 BACKDROP_GRAFT_NAME = "openppt_backdrop_graft"
+# Parts that belong to one slide: charts (with workbook / style / colours), their userShapes drawings, OLE
+# embeddings, SmartArt, ActiveX. `_clone_part_recursive` keys them by the output slide's tag, so a page used twice
+# (layout re-use) gets its own copies; media and layouts stay shared.
+_SPLICE_TAG_RE = re.compile(r"^(?:(?:anc|dnr)\d+_\d+_)+")
 _PER_SLIDE_EXCLUSIVE_PREFIXES = (
     "ppt/charts/",
+    "ppt/drawings/",
     "ppt/embeddings/",
     "ppt/diagrams/",
     "ppt/activeX/",
@@ -701,8 +708,7 @@ def strip_audio_video_and_broken_slide_links(
         files_map[rels_p] = ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
         root = ET.fromstring(files_map[sp_path])
         if av_rids:
-            for t_el in list(root.findall(f"{{{P_NS}}}timing")):
-                root.remove(t_el)
+            strip_slide_timing(root)
             sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
             if sp_tree is not None:
                 for node in list(sp_tree.iter()):
@@ -733,9 +739,15 @@ def _gc_and_pack_pptx(
     files_map: dict[str, bytes],
     out_pptx: str | Path,
     max_raster_dim: int = 2048,
+    *,
+    scrub_vendor_text: bool = False,
 ) -> dict[str, Any]:
-    """Run privacy sanitization, BFS reachability garbage collection from `_rels/.rels`, and write compact `.pptx`."""
-    sanitize_pptx_zmap(files_map, title="OpenPPT Assembled Scaffold")
+    """Run privacy sanitization, BFS reachability garbage collection from `_rels/.rels`, and write compact `.pptx`.
+
+    ``scrub_vendor_text`` runs the field-level template-vendor text scrub; pass True only when the package holds
+    template text alone (assembly, before the AI fills it), never for a filled deck.
+    """
+    priv = sanitize_pptx_zmap(files_map, title="OpenPPT Assembled Scaffold", scrub_vendor_text=scrub_vendor_text)
     reachable: Set[str] = {"[Content_Types].xml", "_rels/.rels"}
     queue: list[str] = ["_rels/.rels"]
     visited_rels: Set[str] = set()
@@ -796,6 +808,10 @@ def _gc_and_pack_pptx(
         else:
             out_map[p] = files_map[p]
 
+    # Removed media shapes may have been connector glue targets: unglue (never delete) so PowerPoint opens the deck.
+    heal_package_connectors(out_map, {})
+    # Ink strokes whose part did not survive the splice, text in numeric chart caches: PowerPoint refuses both.
+    heal_powerpoint_blockers(out_map)
     out_p = Path(out_pptx)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(str(out_p), "w", compression=zipfile.ZIP_DEFLATED) as zout:
@@ -805,7 +821,101 @@ def _gc_and_pack_pptx(
         "parts_kept": len(out_map),
         "parts_dropped": max(0, len(files_map) - len(out_map)),
         "size_mb": round(out_p.stat().st_size / (1024 * 1024), 2),
+        "vendor_scrub": priv.get("vendor_scrub", {}),
     }
+
+
+def _layout_chain_ok(dest_map: dict[str, bytes], layout_part: str) -> bool:
+    """True when the layout, its master and the master's theme all exist in the destination package."""
+    if layout_part not in dest_map or _rels_path_for(layout_part) not in dest_map:
+        return False
+    for lr in ET.fromstring(dest_map[_rels_path_for(layout_part)]):
+        if lr.get("Type") == REL_TYPE_MASTER:
+            mp = _resolve_rel_target(layout_part, lr.get("Target", ""))
+            if mp in dest_map and _rels_path_for(mp) in dest_map:
+                for mr in ET.fromstring(dest_map[_rels_path_for(mp)]):
+                    if (mr.get("Type") or "").endswith("/theme") and _resolve_rel_target(mp, mr.get("Target", "")) in dest_map:
+                        return True
+    return False
+
+
+def _layout_master_part(fmap: dict[str, bytes], layout_part: str) -> str:
+    """Part name of the master a layout hangs under, or "" if unresolved."""
+    if _rels_path_for(layout_part) not in fmap:
+        return ""
+    for lr in ET.fromstring(fmap[_rels_path_for(layout_part)]):
+        if lr.get("Type") == REL_TYPE_MASTER:
+            return _resolve_rel_target(layout_part, lr.get("Target", ""))
+    return ""
+
+
+def _layout_theme_colors(fmap: dict[str, bytes], layout_part: str) -> bytes:
+    """The `<a:clrScheme>` of the theme a layout renders with (layout -> master -> theme), or b"" if unresolved."""
+    if _rels_path_for(layout_part) not in fmap:
+        return b""
+    for lr in ET.fromstring(fmap[_rels_path_for(layout_part)]):
+        if lr.get("Type") != REL_TYPE_MASTER:
+            continue
+        mp = _resolve_rel_target(layout_part, lr.get("Target", ""))
+        if _rels_path_for(mp) not in fmap:
+            return b""
+        for mr in ET.fromstring(fmap[_rels_path_for(mp)]):
+            if (mr.get("Type") or "").endswith("/theme"):
+                tp = _resolve_rel_target(mp, mr.get("Target", ""))
+                if tp in fmap:
+                    cs = ET.fromstring(fmap[tp]).find(f".//{{{A_NS}}}clrScheme")
+                    return ET.tostring(cs) if cs is not None else b""
+    return b""
+
+
+def _same_template_dest_layout(src_map: dict[str, bytes], src_slide_part: str, dest_map: dict[str, bytes]) -> Optional[str]:
+    """Find the deck's own copy of a source slide's layout when the slide comes from the anchor template's file.
+
+    Swapping in another page of the same template reads it from the template file, not from the assembled deck.
+    Re-parenting it onto the blank layout would drop whatever the layout draws (often the chapter header band),
+    so reuse the deck's copy of that layout. Templates with several masters repeat layout names, even identical
+    layout XML, under masters with different theme colours, so a candidate must sit under the source's master:
+    the same master part (the deck keeps the anchor template's part names; a re-coloured deck has rewritten theme
+    colours, so colours alone cannot tell) or, when part names differ, a master whose theme colours match.
+    Among those prefer the same part, then identical bytes, then the same name with the closest shape count.
+    (The deck's copy can differ slightly, e.g. a school logo group removed by de-identification.)
+    """
+    rels_p = _rels_path_for(src_slide_part)
+    if rels_p not in src_map:
+        return None
+    src_lay = None
+    for r in ET.fromstring(src_map[rels_p]):
+        if r.get("Type") == REL_TYPE_LAYOUT:
+            src_lay = _resolve_rel_target(src_slide_part, r.get("Target", ""))
+            break
+    if not src_lay or src_lay not in src_map:
+        return None
+
+    def _sig(xml: bytes) -> tuple[str, int]:
+        root = ET.fromstring(xml)
+        c_sld = root.find(f"{{{P_NS}}}cSld")
+        return ((c_sld.get("name") if c_sld is not None else "") or "", len(root.findall(f".//{{{P_NS}}}cNvPr")))
+
+    want = src_map[src_lay]
+    want_name, want_n = _sig(want)
+    want_colors = _layout_theme_colors(src_map, src_lay)
+    want_master = _layout_master_part(src_map, src_lay)
+    best: Optional[tuple[tuple[int, int, int, int], str]] = None
+    for k in sorted(dest_map):
+        if not (k.startswith("ppt/slideLayouts/slideLayout") and k.endswith(".xml")) or not _layout_chain_ok(dest_map, k):
+            continue
+        same_bytes = dest_map[k] == want
+        name, n = _sig(dest_map[k])
+        if not (same_bytes or (want_name and name == want_name)):
+            continue
+        # Identical layout XML can sit under several masters; it must hang under the source's master.
+        same_master = bool(want_master) and _layout_master_part(dest_map, k) == want_master
+        if not same_master and (not want_colors or _layout_theme_colors(dest_map, k) != want_colors):
+            continue
+        rank = (0 if same_master else 1, 0 if k == src_lay else 1, 0 if same_bytes else 1, abs(n - want_n))
+        if best is None or rank < best[0]:
+            best = (rank, k)
+    return best[1] if best else None
 
 
 def _pick_cleanest_existing_anchor_layout(
@@ -943,10 +1053,27 @@ def extract_inherited_bg_or_backdrops(
     return found_bg, bg_owner, backdrops
 
 
-def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
-    """Remove timing triggers, custDataLst/tags, creationId GUIDs, empty extLst, and duplicate cNvPr shape IDs."""
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+
+def strip_slide_timing(sl_root: ET._Element) -> int:
+    """Remove the slide's animation timing: the plain ``<p:timing>`` and an ``mc:AlternateContent`` that wraps one
+    (p14 decks put it in Choice + Fallback, which a direct ``findall(p:timing)`` never sees). Template animations
+    pointing at shapes the rewrite hid make PowerPoint refuse the file (0x80070570, S088 / r6_ev)."""
+    n = 0
     for t_el in list(sl_root.findall(f"{{{P_NS}}}timing")):
         sl_root.remove(t_el)
+        n += 1
+    for ac in list(sl_root.findall(f"{{{_MC_NS}}}AlternateContent")):
+        if ac.find(f".//{{{P_NS}}}timing") is not None:
+            sl_root.remove(ac)
+            n += 1
+    return n
+
+
+def _sanitize_slide_xml_tree(sl_root: ET._Element) -> None:
+    """Remove timing triggers, custDataLst/tags, creationId GUIDs, empty extLst, and duplicate cNvPr shape IDs."""
+    strip_slide_timing(sl_root)
     for tag_ln in ("custDataLst", "tags"):
         for el in list(sl_root.findall(f".//{{{P_NS}}}{tag_ln}")):
             if el.getparent() is not None:
@@ -2095,6 +2222,7 @@ def _scale_top_level_shapes_if_needed(sl_root: ET._Element, donor_sz: Tuple[int,
         _scale_shape_element_if_needed(ch, donor_sz, anchor_sz)
 
 
+
 def _clone_part_recursive(
     src_id: str,
     src_map: dict[str, bytes],
@@ -2122,7 +2250,9 @@ def _clone_part_recursive(
         return src_part
 
     dirname = posixpath.dirname(src_part)
-    basename = posixpath.basename(src_part)
+    # A part copied by an earlier splice ('anc6_1_chart1.xml') is re-spliced by every swap: drop the old copy tags
+    # so names stay short ('anc6_1_anc6_1_anc6_1_chart1.xml' grew one tag per swap).
+    basename = _SPLICE_TAG_RE.sub("", posixpath.basename(src_part)) or posixpath.basename(src_part)
     while True:
         idx = counter_ref[0]
         counter_ref[0] += 1
@@ -2354,6 +2484,13 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
             d_map, d_slides, d_def, d_ovr, d_sz = donor_cache[src_abs]
             if pno < 1 or pno > len(d_slides):
                 raise IndexError(f"Slide {pno} out of range 1..{len(d_slides)} in {src_abs}")
+            # A page of the anchor template read from the template file itself (a same-template swap) keeps the deck's
+            # copy of its layout and is not re-shelled like a page from another template.
+            same_tpl_layout = (
+                _same_template_dest_layout(d_map, d_slides[pno - 1], dest_map)
+                if src_abs != anchor_abs and str(item.get("source_role") or "") == "anchor"
+                else None
+            )
 
             orig_slide_part = d_slides[pno - 1]
             is_anchor = src_abs == anchor_abs
@@ -2442,7 +2579,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                         continue
                     saw_layout_rel = True
                     if not is_anchor:
-                        rel.set("Target", posixpath.relpath(clean_layout_path, "ppt/slides"))
+                        rel.set("Target", posixpath.relpath(same_tpl_layout or clean_layout_path, "ppt/slides"))
                     else:
                         tgt = _resolve_rel_target(orig_slide_part, rel.get("Target", ""))
                         lay_ok = False
@@ -2474,7 +2611,7 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
                 l_rel.set("Type", REL_TYPE_LAYOUT)
                 l_rel.set("Target", posixpath.relpath(clean_layout_path, "ppt/slides"))
 
-            if not is_anchor:
+            if not is_anchor and same_tpl_layout is None:
                 _scale_top_level_shapes_if_needed(sl_root, d_sz, anchor_sz)
                 if bg_mode == "donor":
                     inh_bg, bg_owner, inh_backdrops = extract_inherited_bg_or_backdrops(d_map, orig_slide_part)
@@ -2670,7 +2807,12 @@ def compose_pure_ooxml(recipe_or_path: dict[str, Any] | str | Path, out_pptx: st
         )
 
         strip_audio_video_and_broken_slide_links(dest_map, set(new_slide_paths), strip_av=True, drop_notes=True)
-        gc_stats = _gc_and_pack_pptx(dest_map, target_out, max_raster_dim=2048)
+        # Template text only at this point (the AI has not filled anything yet): scrub vendor marks field by field.
+        # A user's own --template is the user's text (their name, their copyright line): never rewritten field by
+        # field; metadata (names, theme, links, docProps) is still cleaned.
+        gc_stats = _gc_and_pack_pptx(
+            dest_map, target_out, max_raster_dim=2048, scrub_vendor_text=not bool(recipe.get("custom_user_template"))
+        )
 
         return {
             "out_pptx": str(Path(target_out).resolve()),

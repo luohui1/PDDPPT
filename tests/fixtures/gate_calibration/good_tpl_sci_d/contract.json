@@ -1,0 +1,1712 @@
+{
+ "mode": "scientific",
+ "slide_scenes": [
+  {
+   "slide": 1,
+   "target_scene": "cover",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 1
+  },
+  {
+   "slide": 2,
+   "target_scene": "toc",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 2
+  },
+  {
+   "slide": 3,
+   "target_scene": "section_divider",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 3
+  },
+  {
+   "slide": 4,
+   "target_scene": "general_layout",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 5
+  },
+  {
+   "slide": 5,
+   "target_scene": "patents_awards",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 20
+  },
+  {
+   "slide": 6,
+   "target_scene": "closing",
+   "deck_name": "【红】左侧导航栏研究生组会文献汇报PPT模板",
+   "orig_p": 31
+  }
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "part": "ppt/slides/slide1.xml",
+   "slots": [
+    {
+     "slot_id": "s01_t00",
+     "shape_idx": 0,
+     "dom_z": 4,
+     "shape_name": "文本框 24",
+     "box_pt": [
+      32.8,
+      5.7,
+      99.4,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献汇报"
+    },
+    {
+     "slot_id": "s01_t01",
+     "shape_idx": 1,
+     "dom_z": 0,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      138.0,
+      153.1,
+      684.0,
+      65.4
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.65,
+     "budget_u": [
+      9.1,
+      13.4
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究生组会文献汇报PPT模板"
+    },
+    {
+     "slot_id": "s01_t02",
+     "shape_idx": 2,
+     "dom_z": 2,
+     "shape_name": "文本框 22",
+     "box_pt": [
+      98.9,
+      236.5,
+      762.2,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 35.5,
+     "budget_u": [
+      25.6,
+      37.6
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献题目：PowerPoint template for literature report of group meeting"
+    },
+    {
+     "slot_id": "s01_t03",
+     "shape_idx": 3,
+     "dom_z": 6,
+     "shape_name": "文本框 27",
+     "box_pt": [
+      257.0,
+      353.0,
+      180.8,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.65,
+     "budget_u": [
+      5.5,
+      8.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇报人：XXX PPT"
+    },
+    {
+     "slot_id": "s01_t04",
+     "shape_idx": 4,
+     "dom_z": 7,
+     "shape_name": "文本框 29",
+     "box_pt": [
+      491.2,
+      353.0,
+      244.8,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.4,
+     "budget_u": [
+      8.9,
+      13.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇报时间：2022年12月22日"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 5,
+     "shape_name": "图形 26",
+     "box_pt": [
+      224.1,
+      349.9,
+      35.2,
+      35.2
+     ],
+     "aspect": 1.0,
+     "area_pt2": 1239.0,
+     "canvas_area_pt2": 1239.0,
+     "pixel_size": [
+      480,
+      480
+     ],
+     "alpha_frac": 0.891,
+     "grad_vis": 0.21,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      229.9,
+      353.9,
+      23.7,
+      27.2
+     ],
+     "media_part": "ppt/media/image1.png",
+     "has_svg_blip": true,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 2,
+   "part": "ppt/slides/slide2.xml",
+   "slots": [
+    {
+     "slot_id": "s02_t00",
+     "shape_idx": 0,
+     "dom_z": 21,
+     "shape_name": "文本框 100",
+     "box_pt": [
+      90.8,
+      59.4,
+      111.5,
+      65.4
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "目录"
+    },
+    {
+     "slot_id": "s02_t01",
+     "shape_idx": 1,
+     "dom_z": 1,
+     "shape_name": "文本框 1",
+     "box_pt": [
+      199.0,
+      95.8,
+      105.8,
+      29.1
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.85,
+     "budget_u": [
+      2.8,
+      4.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "Content"
+    },
+    {
+     "slot_id": "s02_t02",
+     "shape_idx": 2,
+     "dom_z": 4,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      204.3,
+      188.6,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s02_t03",
+     "shape_idx": 3,
+     "dom_z": 5,
+     "shape_name": "文本框 10",
+     "box_pt": [
+      261.3,
+      192.7,
+      159.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献基本信息"
+    },
+    {
+     "slot_id": "s02_t04",
+     "shape_idx": 4,
+     "dom_z": 7,
+     "shape_name": "文本框 16",
+     "box_pt": [
+      538.8,
+      188.6,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "02"
+    },
+    {
+     "slot_id": "s02_t05",
+     "shape_idx": 5,
+     "dom_z": 8,
+     "shape_name": "文本框 17",
+     "box_pt": [
+      595.8,
+      192.7,
+      135.7,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "背景与意义"
+    },
+    {
+     "slot_id": "s02_t06",
+     "shape_idx": 6,
+     "dom_z": 10,
+     "shape_name": "文本框 21",
+     "box_pt": [
+      206.3,
+      274.1,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "03"
+    },
+    {
+     "slot_id": "s02_t07",
+     "shape_idx": 7,
+     "dom_z": 11,
+     "shape_name": "文本框 28",
+     "box_pt": [
+      263.3,
+      278.2,
+      184.2,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "实验设计及方法"
+    },
+    {
+     "slot_id": "s02_t08",
+     "shape_idx": 8,
+     "dom_z": 13,
+     "shape_name": "文本框 45",
+     "box_pt": [
+      540.8,
+      274.1,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "04"
+    },
+    {
+     "slot_id": "s02_t09",
+     "shape_idx": 9,
+     "dom_z": 14,
+     "shape_name": "文本框 46",
+     "box_pt": [
+      597.8,
+      278.2,
+      159.9,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "实验数据分析"
+    },
+    {
+     "slot_id": "s02_t10",
+     "shape_idx": 10,
+     "dom_z": 16,
+     "shape_name": "文本框 49",
+     "box_pt": [
+      208.3,
+      359.6,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "05"
+    },
+    {
+     "slot_id": "s02_t11",
+     "shape_idx": 11,
+     "dom_z": 17,
+     "shape_name": "文本框 50",
+     "box_pt": [
+      265.3,
+      363.7,
+      135.7,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "结论及讨论"
+    },
+    {
+     "slot_id": "s02_t12",
+     "shape_idx": 12,
+     "dom_z": 19,
+     "shape_name": "文本框 53",
+     "box_pt": [
+      542.8,
+      359.6,
+      54.4,
+      46.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 32.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "06"
+    },
+    {
+     "slot_id": "s02_t13",
+     "shape_idx": 13,
+     "dom_z": 20,
+     "shape_name": "文本框 54",
+     "box_pt": [
+      599.8,
+      363.7,
+      135.7,
+      36.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "总结与启发"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 3,
+   "part": "ppt/slides/slide3.xml",
+   "slots": [
+    {
+     "slot_id": "s03_t00",
+     "shape_idx": 0,
+     "dom_z": 1,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      427.9,
+      89.6,
+      104.2,
+      94.5
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 72.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s03_t01",
+     "shape_idx": 1,
+     "dom_z": 4,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      423.2,
+      217.5,
+      113.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.2,
+     "budget_u": [
+      3.0,
+      4.5
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "PART ONE"
+    },
+    {
+     "slot_id": "s03_t02",
+     "shape_idx": 2,
+     "dom_z": 5,
+     "shape_name": "文本框 10",
+     "box_pt": [
+      351.6,
+      282.4,
+      256.9,
+      55.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 40.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献基本信息"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 4,
+   "part": "ppt/slides/slide5.xml",
+   "slots": [
+    {
+     "slot_id": "s04_t00",
+     "shape_idx": 0,
+     "dom_z": 3,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      16.2,
+      64.2,
+      95.3,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "基本信息"
+    },
+    {
+     "slot_id": "s04_t01",
+     "shape_idx": 1,
+     "dom_z": 9,
+     "shape_name": "文本框 1",
+     "box_pt": [
+      174.9,
+      55.1,
+      132.2,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.8,
+     "budget_u": [
+      4.2,
+      6.1
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "1.2 作者简介"
+    },
+    {
+     "slot_id": "s04_t02",
+     "shape_idx": 2,
+     "dom_z": 4,
+     "shape_name": "文本框 5",
+     "box_pt": [
+      16.2,
+      138.6,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "背景意义"
+    },
+    {
+     "slot_id": "s04_t03",
+     "shape_idx": 3,
+     "dom_z": 5,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      16.2,
+      213.0,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "设计方法"
+    },
+    {
+     "slot_id": "s04_t04",
+     "shape_idx": 4,
+     "dom_z": 6,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      16.2,
+      287.4,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "数据分析"
+    },
+    {
+     "slot_id": "s04_t05",
+     "shape_idx": 5,
+     "dom_z": 14,
+     "shape_name": "文本框 17",
+     "box_pt": [
+      248.3,
+      319.5,
+      117.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.65,
+     "budget_u": [
+      3.3,
+      4.9
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "姓名：XXX"
+    },
+    {
+     "slot_id": "s04_t06",
+     "shape_idx": 6,
+     "dom_z": 19,
+     "shape_name": "文本框 24",
+     "box_pt": [
+      478.6,
+      321.2,
+      117.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.65,
+     "budget_u": [
+      3.3,
+      4.9
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "姓名：XXX"
+    },
+    {
+     "slot_id": "s04_t07",
+     "shape_idx": 7,
+     "dom_z": 24,
+     "shape_name": "文本框 30",
+     "box_pt": [
+      708.8,
+      322.9,
+      117.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.65,
+     "budget_u": [
+      3.3,
+      4.9
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "姓名：XXX"
+    },
+    {
+     "slot_id": "s04_t08",
+     "shape_idx": 8,
+     "dom_z": 7,
+     "shape_name": "文本框 8",
+     "box_pt": [
+      16.2,
+      361.8,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "结论讨论"
+    },
+    {
+     "slot_id": "s04_t09",
+     "shape_idx": 9,
+     "dom_z": 13,
+     "shape_name": "文本框 16",
+     "box_pt": [
+      222.3,
+      347.6,
+      169.5,
+      62.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 18.2,
+     "budget_u": [
+      13.1,
+      19.3
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 2,
+     "text": "研究方向：临床医学\n高分文章：《XXXX》",
+     "paragraphs": [
+      "研究方向：临床医学",
+      "高分文章：《XXXX》"
+     ]
+    },
+    {
+     "slot_id": "s04_t10",
+     "shape_idx": 10,
+     "dom_z": 18,
+     "shape_name": "文本框 23",
+     "box_pt": [
+      452.6,
+      349.3,
+      169.5,
+      62.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 18.2,
+     "budget_u": [
+      13.1,
+      19.3
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 2,
+     "text": "研究方向：临床医学\n高分文章：《XXXX》",
+     "paragraphs": [
+      "研究方向：临床医学",
+      "高分文章：《XXXX》"
+     ]
+    },
+    {
+     "slot_id": "s04_t11",
+     "shape_idx": 11,
+     "dom_z": 23,
+     "shape_name": "文本框 29",
+     "box_pt": [
+      682.8,
+      351.0,
+      169.5,
+      62.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 18.2,
+     "budget_u": [
+      13.1,
+      19.3
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 2,
+     "text": "研究方向：临床医学\n高分文章：《XXXX》",
+     "paragraphs": [
+      "研究方向：临床医学",
+      "高分文章：《XXXX》"
+     ]
+    },
+    {
+     "slot_id": "s04_t12",
+     "shape_idx": 12,
+     "dom_z": 8,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      15.5,
+      436.2,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "总结启发"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 12,
+     "shape_name": "图片占位符 59",
+     "box_pt": [
+      239.7,
+      175.2,
+      134.6,
+      134.6
+     ],
+     "aspect": 1.0,
+     "area_pt2": 18117.2,
+     "canvas_area_pt2": 18117.2,
+     "pixel_size": [
+      176,
+      176
+     ],
+     "alpha_frac": 0.648,
+     "grad_vis": 9.35,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      254.2,
+      177.1,
+      113.2,
+      132.7
+     ],
+     "media_part": "ppt/media/image4.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 17,
+     "shape_name": "图片占位符 59",
+     "box_pt": [
+      470.0,
+      176.9,
+      134.6,
+      134.6
+     ],
+     "aspect": 1.0,
+     "area_pt2": 18117.2,
+     "canvas_area_pt2": 18117.2,
+     "pixel_size": [
+      176,
+      176
+     ],
+     "alpha_frac": 0.648,
+     "grad_vis": 9.35,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      484.5,
+      178.8,
+      113.2,
+      132.7
+     ],
+     "media_part": "ppt/media/image4.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 22,
+     "shape_name": "图片占位符 59",
+     "box_pt": [
+      700.3,
+      178.6,
+      134.6,
+      134.6
+     ],
+     "aspect": 1.0,
+     "area_pt2": 18117.2,
+     "canvas_area_pt2": 18117.2,
+     "pixel_size": [
+      176,
+      176
+     ],
+     "alpha_frac": 0.648,
+     "grad_vis": 9.35,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      714.8,
+      180.5,
+      113.2,
+      132.7
+     ],
+     "media_part": "ppt/media/image4.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 5,
+   "part": "ppt/slides/slide20.xml",
+   "slots": [
+    {
+     "slot_id": "s05_t00",
+     "shape_idx": 0,
+     "dom_z": 3,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      16.2,
+      64.2,
+      95.3,
+      31.5
+     ],
+     "role_hint": "nav_tab",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "基本信息"
+    },
+    {
+     "slot_id": "s05_t01",
+     "shape_idx": 1,
+     "dom_z": 9,
+     "shape_name": "文本框 1",
+     "box_pt": [
+      174.9,
+      55.1,
+      132.2,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.8,
+     "budget_u": [
+      4.2,
+      6.1
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "4.1 数据分析"
+    },
+    {
+     "slot_id": "s05_t02",
+     "shape_idx": 2,
+     "dom_z": 4,
+     "shape_name": "文本框 5",
+     "box_pt": [
+      16.2,
+      138.6,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "背景意义"
+    },
+    {
+     "slot_id": "s05_t03",
+     "shape_idx": 3,
+     "dom_z": 13,
+     "shape_name": "文本框 23",
+     "box_pt": [
+      504.8,
+      166.8,
+      64.3,
+      55.7
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 40.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s05_t04",
+     "shape_idx": 4,
+     "dom_z": 19,
+     "shape_name": "文本框 31",
+     "box_pt": [
+      745.6,
+      167.9,
+      64.3,
+      55.7
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 40.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "02"
+    },
+    {
+     "slot_id": "s05_t05",
+     "shape_idx": 5,
+     "dom_z": 5,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      16.2,
+      213.0,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "设计方法"
+    },
+    {
+     "slot_id": "s05_t06",
+     "shape_idx": 6,
+     "dom_z": 15,
+     "shape_name": "文本框 25",
+     "box_pt": [
+      494.0,
+      231.3,
+      75.1,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.0,
+     "budget_u": [
+      2.2,
+      3.2
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "小标题"
+    },
+    {
+     "slot_id": "s05_t07",
+     "shape_idx": 7,
+     "dom_z": 21,
+     "shape_name": "文本框 33",
+     "box_pt": [
+      734.8,
+      232.4,
+      75.1,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.0,
+     "budget_u": [
+      2.2,
+      3.2
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "小标题"
+    },
+    {
+     "slot_id": "s05_t08",
+     "shape_idx": 8,
+     "dom_z": 6,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      16.2,
+      287.4,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "数据分析"
+    },
+    {
+     "slot_id": "s05_t09",
+     "shape_idx": 9,
+     "dom_z": 7,
+     "shape_name": "文本框 8",
+     "box_pt": [
+      16.2,
+      361.8,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "结论讨论"
+    },
+    {
+     "slot_id": "s05_t10",
+     "shape_idx": 10,
+     "dom_z": 14,
+     "shape_name": "文本框 24",
+     "box_pt": [
+      488.0,
+      280.4,
+      199.9,
+      120.2
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 45.0,
+     "budget_u": [
+      32.4,
+      47.7
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "撰写毕业论文五个步骤：确立研究方向；查阅该领域的文献资料和论文；对研究的方向提出理论假设；"
+    },
+    {
+     "slot_id": "s05_t11",
+     "shape_idx": 11,
+     "dom_z": 20,
+     "shape_name": "文本框 32",
+     "box_pt": [
+      728.8,
+      281.5,
+      199.9,
+      120.2
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 45.0,
+     "budget_u": [
+      32.4,
+      47.7
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "撰写毕业论文五个步骤：确立研究方向；查阅该领域的文献资料和论文；对研究的方向提出理论假设；"
+    },
+    {
+     "slot_id": "s05_t12",
+     "shape_idx": 12,
+     "dom_z": 8,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      15.5,
+      436.2,
+      95.3,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "总结启发"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 10,
+     "shape_name": "图片 2",
+     "box_pt": [
+      166.0,
+      138.6,
+      277.0,
+      249.0
+     ],
+     "aspect": 1.112,
+     "area_pt2": 68973.0,
+     "canvas_area_pt2": 68973.0,
+     "pixel_size": [
+      480,
+      431
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 7.26,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image8.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 6,
+   "part": "ppt/slides/slide31.xml",
+   "slots": [
+    {
+     "slot_id": "s06_t00",
+     "shape_idx": 0,
+     "dom_z": 4,
+     "shape_name": "文本框 24",
+     "box_pt": [
+      32.8,
+      5.7,
+      99.4,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献汇报"
+    },
+    {
+     "slot_id": "s06_t01",
+     "shape_idx": 1,
+     "dom_z": 0,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      189.5,
+      153.1,
+      581.0,
+      65.4
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "敬请各位老师批评指正！"
+    },
+    {
+     "slot_id": "s06_t02",
+     "shape_idx": 2,
+     "dom_z": 2,
+     "shape_name": "文本框 22",
+     "box_pt": [
+      98.9,
+      236.5,
+      762.2,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 35.5,
+     "budget_u": [
+      25.6,
+      37.6
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "文献题目：PowerPoint template for literature report of group meeting"
+    },
+    {
+     "slot_id": "s06_t03",
+     "shape_idx": 3,
+     "dom_z": 6,
+     "shape_name": "文本框 27",
+     "box_pt": [
+      257.0,
+      353.0,
+      180.8,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.65,
+     "budget_u": [
+      5.5,
+      8.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇报人：XXX PPT"
+    },
+    {
+     "slot_id": "s06_t04",
+     "shape_idx": 4,
+     "dom_z": 7,
+     "shape_name": "文本框 29",
+     "box_pt": [
+      491.2,
+      353.0,
+      244.8,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.4,
+     "budget_u": [
+      8.9,
+      13.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇报时间：2022年12月22日"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 5,
+     "shape_name": "图形 26",
+     "box_pt": [
+      224.1,
+      349.9,
+      35.2,
+      35.2
+     ],
+     "aspect": 1.0,
+     "area_pt2": 1239.0,
+     "canvas_area_pt2": 1239.0,
+     "pixel_size": [
+      480,
+      480
+     ],
+     "alpha_frac": 0.891,
+     "grad_vis": 0.21,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      229.9,
+      353.9,
+      23.7,
+      27.2
+     ],
+     "media_part": "ppt/media/image1.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    }
+   ],
+   "dead_solid_placeholders": []
+  }
+ ],
+ "slide_size_pt": [
+  960.0,
+  540.0
+ ],
+ "custom_user_template": false,
+ "anchor_deck": {
+  "name": "【红】左侧导航栏研究生组会文献汇报PPT模板"
+ }
+}

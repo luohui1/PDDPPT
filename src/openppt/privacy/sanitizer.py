@@ -15,6 +15,15 @@ import numpy as np
 from PIL import Image
 
 from ..ooxml.package import A_NS, CT_NS, P_NS, R_NS, REL_NS
+from .vendor_lexicon import (
+    SIGNATURE_LINE_RE,
+    VENDOR_ANYWHERE_RE,
+    VENDOR_META_RE,
+    VendorEdit,
+    clean_vendor_meta,
+    find_vendor_hits,
+    vendor_text_edits,
+)
 
 EMU_PER_PT = 12700.0
 
@@ -40,8 +49,11 @@ PERSON_ROLE_RE = re.compile(
 INSTITUTION_RE = re.compile(
     r"((?:中国科学院|中国工程院|中科院)|[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院|医院|研究所|研究院|重点实验室))"
 )
+# School / academy / logo-prompt corner text plus every template-vendor mark (vendor list: privacy.vendor_lexicon only).
 CORNER_BRAND_RE = re.compile(
-    r"((?:中国科学院|中国工程院|中科院)|[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|chinese\s*academy\s*of\s*sciences|your\s*logo|您的单位标志|单位标志|请输入\s*logo|添加\s*logo|^\s*logo\s*$|半刻不晚|寻创设计|像素答辩|慧灵办公|智慧树|熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT)",
+    r"((?:中国科学院|中国工程院|中科院)|[\u4e00-\u9fa5]{2,10}(?:大学(?!生|城|科)|学院)|zhong\s*guo.*xue\s*yuan|chinese\s*academy\s*of\s*sciences|your\s*logo|您的单位标志|单位标志|请输入\s*logo|添加\s*logo|^\s*logo\s*$|智慧树|"
+    + VENDOR_ANYWHERE_RE.pattern
+    + ")",
     re.IGNORECASE,
 )
 CONTEST_OR_UNIV_EMBLEM_RE = re.compile(
@@ -99,15 +111,11 @@ _EXEMPT_EMAIL_SUFFIXES: tuple[str, ...] = (
     ".localhost",
 )
 DATE_STAMP_RE = re.compile(r"^\s*20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s*$")
-MASTER_WATERMARK_RE = re.compile(
-    r"(熊猫办公|千库网|千图网|包图网|摄图网|稻壳儿|优品PPT|第一PPT|51ppt|tudou|iban|sheji99|半刻不晚|寻创设计|慧灵办公|像素答辩)",
-    re.IGNORECASE,
-)
+# Template-vendor / stock-site marks in text (single source: privacy.vendor_lexicon).
+MASTER_WATERMARK_RE = re.compile(VENDOR_ANYWHERE_RE.pattern, re.IGNORECASE)
 CORNER_LOGO_NAME_RE = re.compile(r"(logo|校徽|学校|badge|emblem|crest|seal|watermark|水印)", re.IGNORECASE)
-CNVPR_VENDOR_RE = re.compile(
-    r"(?:公众号|康帅|稻壳|包图|千图|觅知|淘宝|天猫|小红书|闲鱼|演界|六图|昵图|摄图|半刻不晚|亮亮图文|像素答辩)",
-    re.IGNORECASE,
-)
+# Vendor marks in shape names / alt text / theme & layout names / link targets (privacy.vendor_lexicon).
+CNVPR_VENDOR_RE = VENDOR_META_RE
 _TOP_RIGHT_LOGO_ATTR_RE = re.compile(r"(?:\blogo\b|校徽)", re.IGNORECASE)
 MIDDLE_DOT_RE = re.compile(r"\s*[\u00b7\u30fb]+\s*")
 
@@ -1708,7 +1716,7 @@ def _layer5_corner_logos_strip(zmap: dict[str, bytes]) -> tuple[int, int]:
 def _has_dirty_cnvpr_val(val: str) -> bool:
     if not val:
         return False
-    if CNVPR_VENDOR_RE.search(val) or MASTER_WATERMARK_RE.search(val) or PHONE_RE.search(val) or IDCARD_RE.search(val):
+    if CNVPR_VENDOR_RE.search(val) or PHONE_RE.search(val) or IDCARD_RE.search(val):
         return True
     for m in EMAIL_RE.finditer(val):
         if not _is_exempt_placeholder_email(m.group(0), val):
@@ -1716,8 +1724,48 @@ def _has_dirty_cnvpr_val(val: str) -> bool:
     return False
 
 
+# Cheap per-part pre-check on the part's joined text (false positives only cost the per-line pass).
+_VENDOR_TEXT_PREFILTER_RE = re.compile(
+    VENDOR_ANYWHERE_RE.pattern + "|" + SIGNATURE_LINE_RE.pattern + r"|不晚|睿创设计|素材设计|1982|十一|峭壁|宝玉|[:：]\s*PPT",
+    re.IGNORECASE,
+)
+
+
+def scrub_cnvpr_tree(root: ET._Element) -> int:
+    """Clean vendor / watermark / PII marks from every `cNvPr` (and hyperlink tooltip) under ``root``.
+
+    A dirty shape name becomes ``Shape <id>``; dirty alt text / title keeps its clean segments
+    (``照片占位｜…｜原页：半刻不晚｜…`` -> ``照片占位｜…｜…``) or is dropped. Returns the number of nodes changed.
+    """
+    scrubbed = 0
+    for node in root.iter():
+        ln = node.tag.split("}")[-1] if isinstance(node.tag, str) else ""
+        if ln in ("hlinkClick", "hlinkHover") and _has_dirty_cnvpr_val(node.get("tooltip", "")):
+            node.attrib.pop("tooltip", None)
+            scrubbed += 1
+            continue
+        if ln != "cNvPr":
+            continue
+        node_dirty = False
+        if _has_dirty_cnvpr_val(node.get("name", "")):
+            node.set("name", f"Shape {node.get('id') or '1'}")
+            node_dirty = True
+        for attr in ("descr", "title"):
+            val = node.get(attr, "")
+            if not _has_dirty_cnvpr_val(val):
+                continue
+            cleaned = clean_vendor_meta(val)
+            if cleaned and not _has_dirty_cnvpr_val(cleaned):
+                node.set(attr, cleaned)
+            else:
+                node.attrib.pop(attr, None)
+            node_dirty = True
+        scrubbed += int(node_dirty)
+    return scrubbed
+
+
 def _scrub_cnvpr_watermarks(zmap: dict[str, bytes]) -> int:
-    """Scrub Selection Pane vendor/watermark/PII metadata from `<p:cNvPr>` attributes."""
+    """Scrub Selection Pane vendor/watermark/PII metadata from `<p:cNvPr>` attributes (see :func:`scrub_cnvpr_tree`)."""
     scrubbed = 0
     for part_name in sorted(list(zmap)):
         if not (
@@ -1726,21 +1774,269 @@ def _scrub_cnvpr_watermarks(zmap: dict[str, bytes]) -> int:
         ):
             continue
         root = _safe_parse_xml(zmap[part_name])
-        changed = False
-        for node in root.iter():
-            if node.tag.split("}")[-1] != "cNvPr":
-                continue
-            vals = (node.get("name", ""), node.get("descr", ""), node.get("title", ""))
-            if any(_has_dirty_cnvpr_val(v) for v in vals):
-                sid = node.get("id") or "1"
-                node.set("name", f"Shape {sid}")
-                node.attrib.pop("descr", None)
-                node.attrib.pop("title", None)
-                scrubbed += 1
-                changed = True
-        if changed:
+        n = scrub_cnvpr_tree(root)
+        if n:
+            scrubbed += n
             zmap[part_name] = _xml_bytes(root)
     return scrubbed
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Template-vendor scrub (privacy.vendor_lexicon is the only vendor list).
+#   * scrub_template_vendor_text: FIELD-level text fix of template text. Runs at assemble time, i.e. before the AI fills
+#     the deck, so it only ever sees template text; never call it on a filled deck.
+#   * _scrub_vendor_metadata / scrub_vendor_marks_zmap: theme / layout / section names and vendor hyperlinks. Never
+#     touches visible text, so it is safe on filled decks too.
+# ---------------------------------------------------------------------------------------------------------------------
+
+_VENDOR_TEXT_KIND_STAT = {
+    "signature": "signature_lines_cleared",
+    "label": "label_values_replaced",
+    "name": "names_replaced",
+    "org": "orgs_replaced",
+    "strip": "tokens_stripped",
+}
+
+
+def _paragraph_segments(p_el: ET._Element) -> list[list[ET._Element]]:
+    """`<a:t>` nodes of one paragraph, split at `<a:br/>` (each segment is one visual line)."""
+    segs: list[list[ET._Element]] = [[]]
+    for child in p_el:
+        ln = child.tag.split("}")[-1] if isinstance(child.tag, str) else ""
+        if ln == "br":
+            segs.append([])
+        elif ln in ("r", "fld"):
+            t_el = child.find(f"{{{A_NS}}}t")
+            if t_el is not None:
+                segs[-1].append(t_el)
+    return [sg for sg in segs if sg]
+
+
+def _apply_edits_to_runs(t_nodes: list[ET._Element], edits: list[VendorEdit]) -> None:
+    """Apply line-level span edits to the runs, keeping each untouched character in its own run (formatting kept);
+    a replacement lands in the run holding the first replaced character."""
+    texts = [t.text or "" for t in t_nodes]
+    owner: list[int] = []
+    starts: list[int] = []
+    for i, txt in enumerate(texts):
+        starts.append(len(owner))
+        owner.extend([i] * len(txt))
+    out = [""] * len(texts)
+    todo = sorted(edits, key=lambda e: e.start)
+    k = 0
+    idx = 0
+    while idx < len(owner):
+        if k < len(todo) and todo[k].start <= idx:
+            ed = todo[k]
+            k += 1
+            if ed.end <= idx:
+                continue
+            out[owner[idx]] += ed.repl
+            idx = ed.end
+            continue
+        run = owner[idx]
+        out[run] += texts[run][idx - starts[run]]
+        idx += 1
+    for t_el, old, new in zip(t_nodes, texts, out):
+        if old != new:
+            t_el.text = new
+
+
+def _shape_has_text(sp: ET._Element) -> bool:
+    return any((t.text or "").strip() for t in sp.iter(f"{{{A_NS}}}t"))
+
+
+def scrub_template_vendor_text(zmap: dict[str, bytes], *, scope: str = "all") -> dict[str, int]:
+    """Field-level vendor scrub of TEMPLATE text (slide / layout / master runs, table cells, SmartArt, chart text).
+
+    Per visual line (privacy.vendor_lexicon.vendor_text_edits): a line that only advertises a vendor is cleared and its
+    shape hidden once it has no text left; ``负责人：半刻不晚`` keeps the label and gets 张三 / 示例大学 / 示例团队;
+    ``半刻不晚大学`` -> ``示例大学``; a vendor inside other text is stripped. Assemble-time only (before the AI fills
+    the deck) — never run it on user-written text. ``scope``: "slides" (slides, SmartArt, charts), "layouts"
+    (layouts, masters) or "all".
+    """
+    stats = {v: 0 for v in _VENDOR_TEXT_KIND_STAT.values()}
+    stats["shapes_hidden"] = 0
+    for part_name in sorted(list(zmap)):
+        if not part_name.endswith(".xml") or "/_rels/" in part_name:
+            continue
+        if part_name.startswith(("ppt/slides/", "ppt/diagrams/", "ppt/charts/")):
+            ctx = "slide"
+            if scope == "layouts":
+                continue
+        elif part_name.startswith(("ppt/slideLayouts/", "ppt/slideMasters/")):
+            ctx = "layout"
+            if scope == "slides":
+                continue
+        else:
+            continue
+        try:
+            root = _safe_parse_xml(zmap[part_name])
+        except Exception:
+            continue
+        if not _VENDOR_TEXT_PREFILTER_RE.search("\n".join(t.text or "" for t in root.iter(f"{{{A_NS}}}t"))):
+            continue
+        changed = False
+        touched_sps: list[ET._Element] = []
+        for p_el in list(root.iter(f"{{{A_NS}}}p")):
+            for seg in _paragraph_segments(p_el):
+                line = "".join(t.text or "" for t in seg)
+                edits = vendor_text_edits(line, context=ctx)
+                if not edits:
+                    continue
+                for _pass in range(2):  # a second pass catches a mark exposed by the first edit (rare)
+                    _apply_edits_to_runs(seg, edits)
+                    for ed in edits:
+                        stats[_VENDOR_TEXT_KIND_STAT.get(ed.kind, "tokens_stripped")] += 1
+                    edits = vendor_text_edits("".join(t.text or "" for t in seg), context=ctx)
+                    if not edits:
+                        break
+                changed = True
+                anc = p_el.getparent()
+                while anc is not None and anc.tag != f"{{{P_NS}}}sp":
+                    anc = anc.getparent()
+                if anc is not None and anc not in touched_sps:
+                    touched_sps.append(anc)
+        for sp in touched_sps:
+            if _shape_has_text(sp):
+                continue
+            if ctx == "layout" and sp.find(f".//{{{P_NS}}}ph") is not None:
+                continue  # an emptied layout placeholder prompt is invisible in the show; keep the placeholder
+            nv = sp.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+            if nv is not None and nv.get("hidden") != "1":
+                nv.set("hidden", "1")
+                stats["shapes_hidden"] += 1
+        if changed:
+            zmap[part_name] = _xml_bytes(root)
+    return stats
+
+
+def _clean_meta_name(val: str, fallback: str) -> str:
+    cleaned = clean_vendor_meta(val)
+    return cleaned if cleaned and not find_vendor_hits(cleaned, where="name") else fallback
+
+
+def _scrub_vendor_metadata(zmap: dict[str, bytes]) -> dict[str, int]:
+    """Theme / colour / font scheme names, slide-layout-master cSld names, section names and external hyperlinks that
+    carry a vendor mark (``8_51PPT模板网 www.51pptmoban.com``, ``OfficePLUS``, ``http://www.51pptmoban.com/``)."""
+    stats = {"theme_names": 0, "layout_names": 0, "section_names": 0, "hyperlinks_removed": 0}
+    for part_name in sorted(list(zmap)):
+        if not part_name.endswith(".xml") or "/_rels/" in part_name:
+            continue
+        is_theme = part_name.startswith("ppt/theme/")
+        is_sld = part_name.startswith(("ppt/slides/", "ppt/slideLayouts/", "ppt/slideMasters/"))
+        if not (is_theme or is_sld or part_name == "ppt/presentation.xml"):
+            continue
+        if is_sld and not any(
+            find_vendor_hits(m.group(1), where="name")
+            for m in re.finditer(rb'<p:cSld[^>]*?\sname="([^"]*)"'.decode(), zmap[part_name].decode("utf-8", "ignore"))
+        ):
+            continue
+        try:
+            root = _safe_parse_xml(zmap[part_name])
+        except Exception:
+            continue
+        changed = False
+        if is_theme:
+            for el in root.iter():
+                ln = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
+                if ln in ("theme", "themeOverride", "clrScheme", "fontScheme", "fmtScheme") and find_vendor_hits(
+                    el.get("name", ""), where="name"
+                ):
+                    el.set("name", _clean_meta_name(el.get("name", ""), "Office" if ln != "theme" else "Office Theme"))
+                    stats["theme_names"] += 1
+                    changed = True
+        elif is_sld:
+            c_sld = root.find(f"{{{P_NS}}}cSld")
+            if c_sld is not None and find_vendor_hits(c_sld.get("name", ""), where="name"):
+                fallback = "自定义版式" if part_name.startswith("ppt/slideLayouts/") else ""
+                new_name = _clean_meta_name(c_sld.get("name", ""), fallback)
+                if new_name:
+                    c_sld.set("name", new_name)
+                else:
+                    c_sld.attrib.pop("name", None)
+                stats["layout_names"] += 1
+                changed = True
+        else:
+            for el in root.iter():
+                if el.get("name") and find_vendor_hits(el.get("name", ""), where="name"):
+                    el.set("name", _clean_meta_name(el.get("name", ""), "默认节"))
+                    stats["section_names"] += 1
+                    changed = True
+        if changed:
+            zmap[part_name] = _xml_bytes(root)
+
+    for rp in sorted(list(zmap)):
+        if not rp.endswith(".rels"):
+            continue
+        owner = _owner_of_rels(rp)
+        try:
+            r_root = _safe_parse_xml(zmap[rp])
+        except Exception:
+            continue
+        bad: set[str] = set()
+        for rel in list(r_root):
+            if rel.get("TargetMode") == "External" and find_vendor_hits(rel.get("Target", ""), where="name"):
+                bad.add(rel.get("Id", ""))
+                r_root.remove(rel)
+        if not bad:
+            continue
+        zmap[rp] = _xml_bytes(r_root)
+        stats["hyperlinks_removed"] += len(bad)
+        if owner in zmap and owner.endswith(".xml"):
+            try:
+                o_root = _safe_parse_xml(zmap[owner])
+            except Exception:
+                continue
+            if _detach_rel_refs(o_root, bad):
+                zmap[owner] = _xml_bytes(o_root)
+    return stats
+
+
+# Elements whose relationship attribute is required by the schema (or that mean nothing without their target): when
+# that relationship is removed the element goes too, else the part is invalid (c:externalData without r:id makes
+# PowerPoint ask to repair the file).
+_REL_DEPENDENT_ELEMENTS = frozenset({
+    "hlinkClick", "hlinkHover", "hlinkMouseOver",
+    "externalData", "videoFile", "audioFile", "quickTimeFile", "wavAudioFile", "snd",
+})
+
+
+def _detach_rel_refs(
+    root: ET._Element,
+    removed_ids: set[str],
+    *,
+    extra_elements: frozenset[str] = frozenset(),
+    drop_optional_attrs: bool = True,
+) -> bool:
+    """Drop references to removed relationships from an owner part: elements that need their relationship
+    (``_REL_DEPENDENT_ELEMENTS`` plus ``extra_elements``) are removed; any other ``r:*`` attribute naming a removed
+    relationship (an optional one such as ``a:blip r:link``) is deleted when ``drop_optional_attrs``."""
+    dependent = _REL_DEPENDENT_ELEMENTS | extra_elements
+    changed = False
+    for node in list(root.iter()):
+        if not isinstance(node.tag, str):
+            continue
+        bad_attrs = [ak for ak, av in node.attrib.items() if ak.startswith(f"{{{R_NS}}}") and av in removed_ids]
+        if not bad_attrs:
+            continue
+        parent = node.getparent()
+        if node.tag.split("}")[-1] in dependent and parent is not None:
+            parent.remove(node)
+            changed = True
+        elif drop_optional_attrs:
+            for ak in bad_attrs:
+                del node.attrib[ak]
+            changed = True
+    return changed
+
+
+def scrub_vendor_marks_zmap(zmap: dict[str, bytes]) -> dict[str, int]:
+    """Vendor marks outside visible text: shape names / alt text, theme / layout / section names, vendor hyperlinks.
+
+    Never touches slide text, so it is safe on a filled deck (visible template text is cleaned at assemble time by
+    :func:`scrub_template_vendor_text`; what the filler left behind is reported by the audit instead)."""
+    return {"cnvpr_scrubbed": _scrub_cnvpr_watermarks(zmap), **_scrub_vendor_metadata(zmap)}
 
 
 def _layer6_slide_pii_scrub(zmap: dict[str, bytes]) -> int:
@@ -1994,13 +2290,8 @@ def _scrub_broken_and_local_path_rels(zmap: dict[str, bytes]) -> int:
                         if ed.get(f"{{{R_NS}}}id") in bad_rids and ed.getparent() is not None:
                             ed.getparent().remove(ed)
                             ow_changed = True
-                    for node in list(ow_root.iter()):
-                        for ak, av in list(node.attrib.items()):
-                            if ak.startswith(f"{{{R_NS}}}") and av in bad_rids:
-                                if node.tag.endswith(("hlinkClick", "hlinkHover", "externalData", "oleObj")) and node.getparent() is not None:
-                                    node.getparent().remove(node)
-                                    ow_changed = True
-                                    break
+                    if _detach_rel_refs(ow_root, bad_rids, extra_elements=frozenset({"oleObj"}), drop_optional_attrs=False):
+                        ow_changed = True
                     if ow_changed:
                         zmap[owner] = _xml_bytes(ow_root)
                 except Exception:
@@ -2014,8 +2305,13 @@ def sanitize_pptx_zmap(
     title: str = "OpenPPT Presentation",
     scrub_slide_pii: bool = False,
     strip_corner_logos: bool = True,
+    scrub_vendor_text: bool = False,
 ) -> dict[str, Any]:
-    """Run 7-layer privacy sanitization in place on an OOXML part map."""
+    """Run 7-layer privacy sanitization in place on an OOXML part map.
+
+    ``scrub_vendor_text=True`` (assemble time only, before the AI fills the deck) also runs the field-level template
+    vendor scrub (:func:`scrub_template_vendor_text`); vendor marks in names / theme / links are always cleaned.
+    """
     deleted_parts = _layer1_docprops_rebirth(zmap, title=title)
 
     xlsx_scrubbed = 0
@@ -2029,9 +2325,16 @@ def sanitize_pptx_zmap(
     tracking_deleted, l3_rels = _layer3_tracking_purge(zmap)
     deleted_parts |= tracking_deleted
 
+    # Slide text first, so a corner "负责人：半刻不晚" is fixed in place instead of being dropped as a corner brand.
+    vendor_text = scrub_template_vendor_text(zmap, scope="slides") if scrub_vendor_text else {}
     corner_removed, l5_rels = _layer5_corner_logos_strip(zmap) if strip_corner_logos else (0, 0)
     master_removed, l4_rels = _layer4_master_layout_clean(zmap)
+    if scrub_vendor_text:
+        # Layout / master decorations with vendor text were removed by layer 4; fix what is left (placeholder prompts).
+        for k, v in scrub_template_vendor_text(zmap, scope="layouts").items():
+            vendor_text[k] = vendor_text.get(k, 0) + v
     cnvpr_scrubbed = _scrub_cnvpr_watermarks(zmap)
+    vendor_meta = _scrub_vendor_metadata(zmap)
     pii_runs = _layer6_slide_pii_scrub(zmap) if scrub_slide_pii else 0
     fonts_pruned, font_bytes_freed = _prune_embedded_fonts_in_zmap(zmap)
     broken_rels = _scrub_broken_and_local_path_rels(zmap)
@@ -2047,6 +2350,7 @@ def sanitize_pptx_zmap(
         "master_layout_shapes_removed": master_removed,
         "corner_logos_removed": corner_removed,
         "cnvpr_watermarks_scrubbed": cnvpr_scrubbed,
+        "vendor_scrub": {**vendor_text, **vendor_meta, "cnvpr_scrubbed": cnvpr_scrubbed},
         "slide_pii_runs_scrubbed": pii_runs,
         "embedded_fonts_removed": fonts_pruned,
         "embedded_font_bytes_freed": font_bytes_freed,

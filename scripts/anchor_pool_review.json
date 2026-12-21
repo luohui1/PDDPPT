@@ -1,0 +1,657 @@
+{
+ "_doc": "Visual verdicts for scripts/build_anchor_pool.py --augment. structure: ok = the TOC / closing the engine supplied (borrowed from a same-colour donor that passes donor_style, or the anchor's own page restyled = 母版页合成) rendered readable and native-looking in the v0.6.2 re-sweep (LibreOffice, 12-page outline, after the post-splice hot-swap); bad = borrowed pages clash (other colour, foreign photo) so the deck stays out of the pool. imagery / fx override anchor_pool.classify_imagery after looking at the preview sheet and the swept pages (\"tag:词,词\" = imagery of one subject, on-topic only when the topic names it).",
+ "_tone_doc": "r4 (2026-12-20): tone = how the deck feels, main tone first, judged from the preview sheet and renders: formal (正式政务), warm (暖色清新), tech (科技炫光), academic (学术素净), business (简约商务); decks without one get anchor_pool.classify_tone. subject_pics = {tag: [[w, h], ...]} media pixel sizes of template pictures showing a subject (tech screenshots) or a fictitious brand / contest mark (brand: hidden on every topic) — read off the Colab vault scan (r4/select/colab/scan.py). imagery_slots verdicts of r4 come from the same scan: no master / layout picture of 3 %+ carrying the subject.",
+ "D016": {
+  "imagery": [],
+  "fx": false,
+  "tone": ["tech"],
+  "tone_note": "dark blue light-wave neon look: tech-flashy, wrong for a tea brand (r3_tea) or a street office reporting to district leaders (r3_waste)",
+  "subject_pics": {"tech": [[382, 382], [568, 567], [458, 352], [1440, 769], [1439, 767], [1850, 823], [2048, 1586], [344, 282], [2048, 1016], [588, 358], [668, 375], [1362, 834], [446, 296], [960, 454], [753, 451]], "brand": [[312, 278]]},
+  "subject_pics_note": "media sheet of the cleaned deck: monitor mock-ups, heat-map / dashboard / gauge and code screenshots, 5G badge, globe = tech imagery (r3_waste P6 / P7); 312x278 = the template's fictitious company logo",
+  "note": "abstract blue wave background, no subject",
+  "dirty": {
+   "keep": false,
+   "token": "45-智星鸿运",
+   "evidence": "clean, all 25 pages render; ghost 'Part N' behind divider titles is the design"
+  }
+ },
+ "D060": {
+  "imagery": [],
+  "fx": false,
+  "note": "blue-white business cards, bridge photo on the cover only",
+  "dirty": {
+   "keep": true,
+   "token": "39-桥平科技",
+   "evidence": "v14 re-judged 2026-12-20: the P07 leader photo is gone (P21 portraits are grey silhouettes now), but P21 still carries a wall of 11 real road-and-bridge company logos (贵州桥梁, 中铁宝桥 ...) and the 桥平科技 brand mark sits on P07 / P21 and every header",
+   "full_render": "r4 2026-12-20: all 28 pages rendered (PowerPoint): confirmed — P21 logo wall of real bridge / road companies, 桥平科技 mark on the cover, every header and the closing, a green round organisation emblem top-right on the cover; P18 grey silhouettes only, no real portrait left"
+  },
+  "preview_sheet": "stale: the vault sheet (sha256 298586ec…) predates the v14 clean (shows the old P07); a fresh 28-page sheet from the r4 render is listed in r4/select/UPLOAD_PLAN.md"
+ },
+ "D161": {
+  "imagery": [
+   "party"
+  ],
+  "fx": false,
+  "note": "red-white party/government report look, field photos are incidental"
+ },
+ "D090": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成"
+ },
+ "D078": {
+  "imagery": [
+   "consumer:咖啡,茶,饮"
+  ],
+  "note": "封底本模板页合成；v0.6.2 复扫渲染看过",
+  "structure": "ok"
+ },
+ "D116": {
+  "imagery": [
+   "consumer:泡菜,食品,特产,腌"
+  ],
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "structure": "ok"
+ },
+ "D020": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成（浅蓝）；v0.6.2 复扫渲染看过",
+  "imagery_slots_rejected": "layout carries a DNA-strand corner motif and a pale lab-glassware wash on every page (seen in the r3 re-run renders): the medical look does not come off with the pictures"
+ },
+ "D075": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成（浅蓝）；v0.6.2 复扫渲染看过",
+  "imagery_slots_rejected": "layout carries a molecule / bubble motif and lab photo washes (layout pictures 17 % and 100 % of the slide): not neutralizable"
+ },
+ "D039": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "dirty": {
+   "keep": false,
+   "token": "38-绿之源",
+   "evidence": "clean light-blue business look; customer logos on P13"
+  },
+  "imagery": [],
+  "fx": false,
+  "imagery_note": "浅蓝水珠气泡，正文是通用蓝色图表页，不带环保主体，算通用"
+ },
+ "D118": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: no master / layout picture of 3 %+; earbuds, phone mock-ups, certificates and the blurred woman are slide pictures; the light-cyan header tabs and the abstract 3D swirl cover carry no subject",
+  "tone": ["business"],
+  "tone_note": "light cyan clean business with tab headers"
+ },
+ "D154": {
+  "structure": "ok",
+  "note": "原生目录和过渡页，封底本模板页合成"
+ },
+ "D125": {
+  "structure": "ok",
+  "note": "封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D084": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成，过渡页原生"
+ },
+ "D034": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过",
+  "layout_note": "r4 vault scan: slideLayout18 carries a 2PPT.COM / 爱PPT vendor ad picture; no slide uses that layout, so it never renders (kept out of the generic list anyway: eco photos and a customer-logo page)"
+ },
+ "D047": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: the only layout picture is a pale beige paper texture (slideLayout1); the girl on the cover, the blurred kids on the closing and the class photos are slide pictures; orange headers with section numbers carry no subject",
+  "tone": ["warm", "business"],
+  "tone_note": "warm orange-white, lively; fits consumer brands, volunteering, training"
+ },
+ "D063": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "clothes-pile / recycling photos are slide-level; mint-green business layouts carry no subject (a small green team mark sits in the header); r4 vault scan: master background light grey, one mint watercolour cloud layout",
+  "tone": ["warm", "business"],
+  "tone_note": "mint-green watercolour, fresh",
+  "subject_pics": {"brand": [[627, 607]]},
+  "subject_pics_note": "the small green team mark in every header (21 pages)"
+ },
+ "D065": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D066": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过",
+  "generic_rejected": "r4 preview review: P21 is a wall of real state-company logos (中国建材, 中国中铁, 中国电建, 中国铁建, 中国水电 ...), P19 carries CONCH logos, building-material photos on most pages: not offered as a generic deck"
+ },
+ "D079": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery": [],
+  "fx": false,
+  "imagery_note": "浅蓝商务页，封面校门、封底雪山都不带行业主体，算通用",
+  "tone": ["business", "formal"],
+  "tone_note": "light blue-white sober business"
+ },
+ "D082": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成"
+ },
+ "D095": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D099": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过",
+  "tone": ["formal", "warm"],
+  "tone_note": "red ribbons and clouds on a pale pink texture: government / public-welfare"
+ },
+ "D117": {
+  "structure": "ok",
+  "note": "目录本模板页合成，原生封底；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: no master / layout picture of 3 %+ (a plain white slide background repeats on 13 pages); circuit boards, mosquito products and the closing building photo are slide pictures; white pages with a dark-green header band and an ink-wash cover carry no subject",
+  "tone": ["formal", "business"],
+  "tone_note": "white with a dark-green band and ink-wash cover: sober, fits government / leader reports and project reports",
+  "subject_pics": {"brand": [[696, 153]]},
+  "subject_pics_note": "the 挑战杯 contest badge in every header (14 pages)"
+ },
+ "D123": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: the page background is a washed-out grey seascape (slideLayout2, 30 pages, reads as white); hands-and-globe cover / closing, equipment, document scans are slide pictures; caveat: slideLayout1 (1 page) carries a water-treatment machine picture",
+  "tone": ["business", "warm"],
+  "tone_note": "green-white with leaves, fresh business",
+  "subject_pics": {"brand": [[724, 435]]},
+  "subject_pics_note": "the fictitious 青山水务 logo in every header (31 pages)"
+ },
+ "D136": {
+  "structure": "ok",
+  "note": "目录、过渡页借同色 01-乡村振兴，原生封底；v0.6.2 复扫渲染看过"
+ },
+ "D024": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D006": {
+  "structure": "ok",
+  "note": "目录、过渡页借同色 12-薪火相传，封底本模板页合成"
+ },
+ "D170": {
+  "structure": "ok",
+  "note": "目录借 09-乡村振兴，同为浅绿水彩"
+ },
+ "D025": {
+  "structure": "ok",
+  "note": "目录、过渡页借同色 01-乡村振兴（浅绿），原生封底；v0.6.2 复扫渲染看过",
+  "dirty": {
+   "keep": true,
+   "token": "13-麦谷丰登",
+   "evidence": "P05 half-page blurred portrait"
+  }
+ },
+ "D120": {
+  "imagery": [],
+  "fx": false,
+  "note": "generic dark-blue business pitch pages (cover machine photo only)",
+  "dirty": {
+   "keep": true,
+   "token": "15-冠维科技",
+   "evidence": "vendor text gone; a '商业模式 PPT' product badge stays on cover P01 and closing P17; P09 portraits blurred"
+  }
+ },
+ "D008": {
+  "dirty": {
+   "keep": true,
+   "token": "17-蓝星慧聚",
+   "evidence": "photos mosaicked on P04/P06/P08/P10/P11 read as damaged pages"
+  },
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D076": {
+  "dirty": {
+   "keep": true,
+   "token": "36-矿井",
+   "evidence": "P03 is a CCTV news screenshot with a real anchor"
+  },
+  "structure": "ok",
+  "note": "目录借 46-智灾先锋，过渡页借 45-智星鸿运，同为深蓝；原生封底；v0.6.2 复扫渲染看过"
+ },
+ "D070": {
+  "dirty": {
+   "keep": true,
+   "token": "16-智慧医疗",
+   "evidence": "cover text '高端蓝色医疗风宣传模板' (template product title) left"
+  }
+ },
+ "D040": {
+  "dirty": {
+   "keep": true,
+   "token": "21-石破天金",
+   "evidence": "P02 leader photo; P03/P09/P20 mosaicked"
+  },
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D007": {
+  "dirty": {
+   "keep": true,
+   "token": "04-低碳时代 / D007",
+   "evidence": "v14 re-judged 2026-12-20: the podium speaker is gone, but P02 now shows a real government meeting hall (全国生态环境保护工作会议 banner) and P19 keeps real-name certificates (苏林萍, 山东大学 seals) next to a portrait",
+   "full_render": "r4 2026-12-20: all 20 pages rendered (PowerPoint): confirmed P02 meeting-hall photo with the 生态环境保护工作 banner and P19 portrait + certificate wall; new: P10 shows a real company business card (umicore 优美科（北美）技术总监); the 挑战杯 contest badge on the cover"
+  },
+  "preview_sheet": "stale: the vault sheet (sha256 b8d89e77…) predates the v14 clean (P02 still shows the old silhouette); a fresh 20-page sheet from the r4 render is listed in r4/select/UPLOAD_PLAN.md",
+  "structure": "ok",
+  "note": "目录借 46-智灾先锋，封底借 45-智星鸿运"
+ },
+ "D140": {
+  "dirty": {
+   "keep": true,
+   "token": "01-蒲公英教育",
+   "evidence": "grey person silhouette over the cover; P02/P05/P07 photos blurred to mush"
+  },
+  "structure": "ok",
+  "note": "封底借同色 01-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D017": {
+  "dirty": {
+   "keep": false,
+   "token": "10-高空外墙清洁无人机",
+   "evidence": "clean: no vendor text; team pages repeat one stock-model portrait; contest badge on cover"
+  },
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D062": {
+  "dirty": {
+   "keep": false,
+   "token": "28-一触即发",
+   "evidence": "clean: stock photos, contest badge"
+  }
+ },
+ "D014": {
+  "dirty": {
+   "keep": false,
+   "token": "34-汇星",
+   "evidence": "clean: carrier logos on P22 are brand badges; grey placeholder frames"
+  }
+ },
+ "D071": {
+  "dirty": {
+   "keep": false,
+   "token": "12-芯片科技",
+   "evidence": "clean: AI-rendered figures, contest badge"
+  }
+ },
+ "D107": {
+  "dirty": {
+   "keep": false,
+   "token": "05-驾培智链",
+   "evidence": "clean: one stock model repeated, '请输入' placeholders"
+  },
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D083": {
+  "dirty": {
+   "keep": false,
+   "token": "01-AI引领",
+   "evidence": "clean: robot imagery, 8 pages"
+  },
+  "structure": "ok",
+  "note": "目录借 46-智灾先锋，封底借 45-智星鸿运"
+ },
+ "D046": {
+  "dirty": {
+   "keep": false,
+   "token": "40-铁轨雄兵",
+   "evidence": "clean: '你的照片/你的证书' placeholder frames only"
+  },
+  "structure": "ok",
+  "note": "目录借 46-智灾先锋，封底借 45-智星鸿运，同为深蓝"
+ },
+ "D004": {
+  "dirty": {
+   "keep": false,
+   "token": "18-蓝色-生物科技",
+   "evidence": "clean: stock portraits, contest badge"
+  }
+ },
+ "D111": {
+  "dirty": {
+   "keep": false,
+   "token": "18-油有所治",
+   "evidence": "clean: names de-identified (兴辰); partner logos are brand badges; AI portraits"
+  },
+  "structure": "ok",
+  "note": "封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D103": {
+  "dirty": {
+   "keep": false,
+   "token": "11-针织大师",
+   "evidence": "clean: contract scans and customer logos only"
+  },
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D012": {
+  "dirty": {
+   "keep": false,
+   "token": "11-畅行有方",
+   "evidence": "clean: school crest on P22 only"
+  },
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D094": {
+  "dirty": {
+   "keep": false,
+   "token": "03-医心匠造",
+   "evidence": "clean: AI portraits, yellow image placeholders, contest badge"
+  },
+  "structure": "ok",
+  "note": "导航栏代目录，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "robot-arm cover photo and small device photos are slide-level; content pages are plain blue business cards with a nav bar"
+ },
+ "D133": {
+  "dirty": {
+   "keep": false,
+   "token": "25-绿色简约建设新时代美丽新农村",
+   "evidence": "clean rural photos, no people"
+  }
+ },
+ "D057": {
+  "dirty": {
+   "keep": false,
+   "token": "06-集蜂智翼",
+   "evidence": "clean: school crest on the cover only"
+  },
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "_dirty_doc": "v0.6.1 dirty list re-judged on LibreOffice renders of the cleaned vault (v13) plus a vendor-lexicon scan of text, names, tables and notes (0 hits in all 25). keep=true stays in cool_bank._KNOWN_DIRTY_FLAGSHIP_PENALTIES. Tokens 09-抗癌奇迹 (D158) and 25-蓝色模板 (D132) are retired decks; 藻类 matches no deck.",
+ "donor_veto": {
+  "_doc": "Structure pages ruled out as donors for every anchor after the round-2 sweep renders (donor_style veto).",
+  "D061": {
+   "pages": [
+    23
+   ],
+   "why": "浅底封底几乎空白，标题淡到看不清，橙色圆点外来"
+  },
+  "D030": {
+   "pages": [
+    30
+   ],
+   "why": "牙科爱心图形和品牌名，换到别的模板很突兀"
+  },
+  "D005": {
+   "pages": [
+    22
+   ],
+   "why": "封底是封面式标题字图（慧瞰农域）加无人机，换不掉"
+  },
+  "D150": {
+   "pages": [
+    15
+   ],
+   "why": "深蓝封底，标题是字图（医创先锋）加人物剪影，放到浅底模板上很突兀"
+  }
+ },
+ "D001": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D002": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D005": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来；v0.6.2 复扫渲染看过"
+ },
+ "D009": {
+  "structure": "ok",
+  "note": "封底借同色 19-深蓝基因安全；v0.6.2 复扫渲染看过"
+ },
+ "D010": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D011": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D013": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D018": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D019": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D021": {
+  "structure": "ok",
+  "note": "导航栏代目录，深蓝封底借 45-智星鸿运"
+ },
+ "D023": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D028": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来；v0.6.2 复扫渲染看过"
+ },
+ "D029": {
+  "structure": "ok",
+  "note": "封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D030": {
+  "structure": "bad",
+  "note": "原生封底是浅蓝页加一块空的灰色心形和品牌标，跟深色正文不搭"
+ },
+ "D031": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D032": {
+  "structure": "bad",
+  "note": "目录、过渡页压在浅色实景照片上，字看不清"
+ },
+ "D035": {
+  "structure": "ok",
+  "note": "目录、封底用本模板页合成，米色一致"
+ },
+ "D036": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D038": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋，封底借同色 19-深蓝基因安全；v0.6.2 复扫渲染看过"
+ },
+ "D041": {
+  "structure": "ok",
+  "note": "封底借同色 16-潜水衣；v0.6.2 复扫渲染看过"
+ },
+ "D042": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D049": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底借同色 16-潜水衣；v0.6.2 复扫渲染看过"
+ },
+ "D050": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D053": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来；v0.6.2 复扫渲染看过"
+ },
+ "D054": {
+  "structure": "ok",
+  "note": "封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D055": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D058": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D064": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成"
+ },
+ "D072": {
+  "structure": "ok",
+  "note": "目录借 06-码出未来，封底借 14-乡村振兴，同为深绿"
+ },
+ "D080": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D081": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底借同色 16-潜水衣；v0.6.2 复扫渲染看过"
+ },
+ "D085": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D086": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D087": {
+  "structure": "ok",
+  "note": "目录本模板页合成，过渡页、封底原生"
+ },
+ "D088": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成"
+ },
+ "D091": {
+  "structure": "ok",
+  "note": "封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D093": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D096": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D097": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D098": {
+  "structure": "ok",
+  "note": "目录、封底本模板页合成"
+ },
+ "D101": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D102": {
+  "structure": "ok",
+  "note": "目录本模板页合成，封底借同色 16-潜水衣；v0.6.2 复扫渲染看过"
+ },
+ "D104": {
+  "structure": "ok",
+  "note": "目录借同色 46-智灾先锋；v0.6.2 复扫渲染看过"
+ },
+ "D105": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来；v0.6.2 复扫渲染看过"
+ },
+ "D109": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来，封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D113": {
+  "structure": "ok",
+  "note": "目录借同色 06-码出未来；v0.6.2 复扫渲染看过"
+ },
+ "D114": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D121": {
+  "structure": "ok",
+  "note": "封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D139": {
+  "structure": "ok",
+  "note": "目录、过渡页、封底借同色 01-乡村振兴"
+ },
+ "D149": {
+  "structure": "bad",
+  "note": "结构页没问题，但库里第 2 页是打码的领导人照片、第 3 页有军人照，第 4 页占位字叠在一起；v14 清理清单里没有这套，先不进池",
+  "dirty": {
+   "keep": true,
+   "token": "11-安心居",
+   "evidence": "P02 blurred national-leader photo, P03 soldier photo among blurred photos, P04 overlapping placeholder text; not in the v14 clean-up list"
+  }
+ },
+ "D151": {
+  "structure": "ok",
+  "note": "封底借同色 14-乡村振兴；v0.6.2 复扫渲染看过"
+ },
+ "D157": {
+  "structure": "ok",
+  "note": "导航栏代目录，封底本模板页合成"
+ },
+ "D160": {
+  "structure": "ok",
+  "note": "目录本模板页合成；v0.6.2 复扫渲染看过"
+ },
+ "D146": {
+  "structure": "ok",
+  "note": "导航栏代目录，封底本模板页合成；v0.6.2 复扫渲染看过",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: master / layout pictures are pale blue gradients and a blue wave strip; the doctor and teeth on the cover, the coffee machine, car park and snow-mountain photos are slide pictures; blue tab headers carry no subject",
+  "tone": ["business"],
+  "tone_note": "light blue business with soft arcs",
+  "subject_pics": {"brand": [[211, 268]]},
+  "subject_pics_note": "the template's blue logo mark beside every header title (7 pages)"
+ },
+ "D056": {
+  "structure": "ok",
+  "note": "目录、过渡页借同色 01-乡村振兴，原生封底；v0.6.2 复扫渲染看过"
+ },
+ "D077": {
+  "structure": "ok",
+  "note": "目录、过渡页借同色 01-乡村振兴，原生封底；v0.6.2 复扫渲染看过",
+  "imagery": ["rural:茶,饮品,农,乡,田园,种植"],
+  "fx": false,
+  "imagery_note": "r4: tea gardens, teapots and tea-drinking models on every page (full-slide tea-garden backgrounds, so not imagery_slots): tea subject, on-topic for a tea / drinks brand or farming topic, held for others",
+  "tone": ["warm"]
+ },
+ "D067": {
+  "imagery": [
+   "care"
+  ],
+  "fx": false,
+  "imagery_note": "orange-white survey deck; cover photo of an elder's hands, nursing / dignity subject: care imagery, not a clinic",
+  "imagery_slots": true,
+  "imagery_slots_note": "r4 vault scan: no master / layout picture of 3 %+; the nurse-and-elder cover and the elder's-hands closing are slide pictures; orange headers with tab nav and 9 native charts carry no subject",
+  "tone": ["warm", "business"],
+  "tone_note": "saturated orange survey / data report"
+ }
+}

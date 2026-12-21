@@ -1,169 +1,152 @@
 ---
 name: openppt
-description: One-pass high-fidelity 3D flagship, real-paper academic, or custom-user-template .pptx generation with anti-homogenization catalog browsing, automatic split-char title merging, semantic slot roles, school emblem auto-fetching, custom PPTX deconstruction, single-slide hot-swap, and mandatory rendered visual acceptance.
+description: 用真实设计师模板做 .pptx（旗舰 3D 路演 / 学术科研 / 用户自带模板）：先写大纲，引擎从验证过的模板里直接推荐一套（pick），按大纲拼页，默认保留模板原色（可出配色候选给用户挑），AI 按槽位字数上限填写 spec，再按检查结果和渲染图逐页返修，待改项没清零就不交付。Use for any request to make a PPT / .pptx deck（答辩、开题、中期、基金、组会、路演、述职、工作总结）。
 ---
 
-# PDDPPT (OpenPPT Engine) High-Fidelity Execution Guide
+# openppt：让 AI 自己做出好 PPT
 
-> **使用范围说明**：本工具关联的公开云端母版与展示字体仅限个人学习与非营利学术科研使用，请勿用于商业用途（详见 [`LICENSE`](./LICENSE)）。
+> 使用范围：关联的公开云端母版与展示字体仅限个人学习与非营利学术科研使用，请勿商用（见 [`LICENSE`](./LICENSE)）。
 
-NEVER compute raw XML coordinates or draw flat synthetic boxes from scratch when real designer templates or a user's `.pptx` template are available. Follow this closed-loop workflow to preserve 100% of native designer colors, 3D lighting, calligraphy, and editable OOXML objects with **complete layout integrity, zero blank voids, and mandatory final visual verification**.
+分工：**你写内容、做审美决定；引擎做机械活**（选模板页、清理 XML、拼页、统一编号、导航高亮、图表坐标轴、清掉模板商标记）；检查器逐条告诉你第几页、错在哪、怎么改（`fix`）。`delivery_status.state` 不是 `deliverable` 就不交付（唯一例外：本机渲染不出图，见 ⑤）。不要自己算 XML 坐标、画平面方框代替模板页。下文工作目录统一用 `work/`。
 
-## Core Iron Rules
+## 0. 版本自检（每次先跑）
 
-1. **Page-Count Inquiry & Slide-by-Slide Outline Planning First (`先确认页数并规划逐页大纲，避免一律压缩成 7-8 页`)**:
-   - **Why**: Real presentations rarely fit in 7-8 crammed slides; stuffing an entire paper or roadshow into 7 slides causes overcrowded cards and skipped sections. `openppt assemble` natively supports **10, 15, 20, 25+ non-repeating slides** (repeating scene tags like `tech_architecture,process_workflow,tech_architecture` automatically selects distinct slides, and `section_divider` cleanly separates chapters).
-   - **When the user has NOT specified a slide count in interactive chat**:
-     - **Ask in ONE concise pre-assembly message** (if `--mode scientific`, combine the university/school-emblem question into this same message so you only ask once!):
-       1. Offer clear page-scale tiers matched to their material:
-          - **精简快报（6-8 页）**：3-5 分钟概念速览
-          - **标准路演 / 组会精读（12-16 页，推荐）**：10-15 分钟正式汇报，每页聚焦一个论点或实验模块
-          - **完整国赛 / 基金申请 / 学位答辩（18-25 页）**：按 4-5 大章节穿插 `section_divider` 分章过渡页，完整展开背景、架构、多组实验/消融、对比矩阵、商业/经费与路线图
-       2. Present a draft **Slide-by-Slide Outline (`P01..PNN`：页码 | 页面核心主题 | 拟用 `--scenes` 场景或用户模板页号)** for confirmation or adjustment before running `openppt assemble`.
-   - **When the user says "直接生成 / 全自动 / 不用问我" (or in non-interactive batch runs) without a slide count**:
-     - **Scale slide count dynamically by content richness (NEVER default blindly to 7-8 slides!)**:
-       - Concise pitch / single concept -> **10-12 slides**;
-       - Full research paper (`arXiv` / local PDF) or multi-module project doc -> **14-20 slides** (split motivation, overall framework, core sub-modules, main benchmark table, ablation charts, qualitative cases, and roadmap onto dedicated slides, inserting `section_divider` slides between chapters when `>= 14` slides).
-
-2. **Academic Presentations (`--mode scientific`) — Ask Affiliation & School Emblem Together with Outline**:
-   - When the user asks for an academic/scientific presentation (组会文献汇报、论文精读、开题/中期/毕业答辩、国自然/基金申报) in interactive chat and **has not specified** their university/institute or whether they want a school emblem:
-     - **Combine with Rule #1's outline confirmation**: *"另外请问本次汇报所属的高校/科研机构是哪里？是否需要在封面/页角放置校徽？（需要的话我会自动检索高清透明校徽；不需要则生成无校徽纯净版）"*
-     - **If they want a school emblem**: Run `openppt fetch-emblem "<学校或机构名>" -o <workdir>/emblem.png` and pass `--emblem <workdir>/emblem.png` to `openppt rewrite`.
-     - **If they prefer no emblem (or in non-interactive automated runs)**: Omit `--emblem` for a clean emblem-free layout.
-   - For published papers, ALWAYS run `openppt paper-figs <arxiv_id_or_pdf> -o <workdir>/paper_figs` first to extract real 300-DPI paper figures (`fig_01.png..`), captions, and benchmark metrics (`paper_digest.json`).
-
-3. **Three Template Modes, Default Single-Master Lock (`--max-donors 0`), & Optional Eva Brand Color Tuner**:
-   - **Mode A & B (Built-in 170 Flagship 3D + 201 Scientific Vaults)**:
-     - Always run `openppt catalog --topic "..." --mode flagship_3d|scientific --top-k 8` first (`<0.3s`). Pick an Anchor master with rich page coverage (`18-26` slides) so the whole presentation stays in **ONE unified designer visual language**.
-     - `openppt assemble` defaults to **`--max-donors 0`** (100% pure single-master cohesion: if the chosen Anchor master natively has chapter dividers, requesting 2-3 `section_divider` slides clones that native divider cleanly with sequential `01 -> 02 -> 03` numbering; if the Anchor master was designed **without** transition pages—such as top-navbar or `一、/二、/三、` banner templates—`openppt assemble` automatically omits `section_divider` rather than fabricating synthetic boxes!). Pass `--max-donors 1` ONLY when you intentionally want to borrow 1 same-color-family, same-polarity real designer transition/chart/table slide not present in the Anchor master.
-     - **Aesthetic & Color Restraint (`选版与配色克制铁律：拒绝高饱和杂色母版与彩虹图表`)**:
-       - When choosing an Anchor master from `catalog` / rendered thumbnails, prefer **low-clutter, single-hue-temperature, low-to-medium saturation masters** with clean negative space; avoid gaudy templates that mix 3+ clashing bright hues (e.g., bright orange + pink-purple + neon blue on busy sci-fi wallpaper, or glaring full-bleed `#0070C0` blocks).
-       - **Eva-for-PPTX Color Harmony (`colors.eva.design` 100..900 OKLCH Tuner)**: Keep `--style auto` by default (preserves native designer artwork untouched). When the user requests a specific brand hex (e.g. `#1E3A5F`), run `openppt palette --brand "#1E3A5F" --mode flagship_3d|scientific` or set `"style": "eva:#1E3A5F"` in `rewrite_spec.json`.
-   - **Mode C (User Provides Their Own `.pptx` Template)**:
-     - **NEVER modify the user's original `.pptx` file!**
-     - First deconstruct & render previews of the user's template:
-       `openppt inspect-template "<user.pptx>" -o <workdir>/tpl_profile --render`
-     - Read `<workdir>/tpl_profile/intro.md` and inspect `<workdir>/tpl_profile/renders/overview_grid.png` (appendix / copyright / icon-library pages are automatically marked `跳过`).
-     - Assemble non-destructively by explicit slide numbers (repeating a favorite layout slide like `4,4` is supported!) or by scenes:
-       `openppt assemble --template "<user.pptx>" --topic "..." --slides 1,2,4,7,11 -o <workdir>/assembled.pptx --contract <workdir>/contract.json --spec-template <workdir>/spec_template.json`
-   - **MANDATORY Post-Assemble Pre-Flight Check (`选版组装后必做一次合适度与风格统一初检`)**:
-     - Right after `openppt assemble` (BEFORE spending time writing `rewrite_spec.json`), inspect the returned `scaffold_review` (`donor_slides` + `per_slide_structure`) and run `openppt render <workdir>/assembled.pptx -o <workdir>/scaffold_renders` to view `<workdir>/scaffold_renders/overview_grid.png`:
-       1. **Style Unity (`整套风格是否统一`)**: Does every slide share a consistent background brightness, header chrome, and color mood? If any borrowed `donor` slide feels visually jarring or out-of-place, immediately replace it with an unused slide from the Anchor master (`openppt swap-slide ... --donor-query "<anchor_deck_name>"`) or re-assemble with `--max-donors 0`!
-       2. **Structure-to-Content Fit (`槽位结构是否装得下你的内容`)**: Does a 4-step workflow slide actually have 4 node groups (not 3)? Does a data/comparison slide actually carry the chart/table you planned? Does a slide demand 4 photos when you have none? Swap any ill-fitting slide via `openppt swap-slide` right now BEFORE authoring `rewrite_spec.json`!
-
-4. **Respect Semantic Slot Roles & Automatic Split-Character Title Merging (`杜绝“空空空空”与封底大字爆版`)**:
-   - Every slot in `spec_template.json` carries an explicit semantic role and font-size budget, such as:
-     - `"[封面主标题-自动合并4字框 | 1行<=10字] 智星鸿运"`
-     - `"[封底致谢主标语 52pt-勿填长正文 | 1行<=8字] 感谢您的观看"`
-     - `"[页眉主标题 24pt | 1行<=16字] ..."` / `"[模块小标题 16pt | 1行<=10字] ..."` / `"[正文内容 12pt | 3行<=42字] ..."`
-   - **Auto-Merged Split-Char Titles**: When a template splits its calligraphy cover/closing title into 3-6 single-char boxes, `spec_template.json` automatically collapses them into **ONE merged lead slot**. Write your full natural title (e.g. 4 chars `"智航低空"` OR 8-10 chars `"低空物流智能调度"`) directly into that single lead slot — the engine distributes `K` chars 1-per-box OR merges & expands the union bounding box automatically! **NEVER fill repeated single characters (`"空"`, `"空"`, `"空"`, `"空"`).**
-   - **Pre-Filled Fixed TOC & Numbering Tokens**: Literal values without `[...]` brackets in `spec_template.json` (such as `"目"`, `"录"`, `"CONTENTS"`, `"01"`, `"02"`, `"一"`, `"二"`) are fixed navigation tokens — **leave them as-is** so `"目录"` never turns into `"空空"`.
-   - **Chapter-Divider & Narrative Logic 1:1 Alignment (`严禁目录与过渡页脱节、跳号或顺序颠倒`)**:
-     - **Canonical Slide Sequence**: Structure `--scenes` as `cover` (第1页) -> `toc` (第2页) -> [若母版自带过渡页或开启 `--max-donors 1` 借用：每章开头放 `section_divider`] -> 各章内容页... -> `closing` (末页). If the chosen template uses a persistent chapter navbar or inline `一、/二、/三、` section banners instead of standalone transition slides, do NOT force-insert `section_divider` slides (and `openppt assemble --max-donors 0` automatically drops unsupported `section_divider` tags to keep 100% native designer aesthetics). Never put `toc` after content slides, never place two `section_divider` slides back-to-back without content slides between them, and never place an empty `section_divider` right before `closing`.
-     - **Edit `spec_template.json` In-Place & Preserve Pre-Trimmed `hide_slots` / `hide_pics`**: Always copy and fill `spec_template.json` directly into `rewrite_spec.json` rather than inventing new JSON field names. Keep the pre-populated `hide_slots` and `hide_pics` arrays intact (the engine automatically hides excess TOC rows beyond your `K` `section_divider` chapters and shields redundant closing cards), and fill chapter titles in strict `1..K` order following `[第k章目录项-对应第S页过渡页]` and `[第k章过渡页主标题-须与目录第k项一致]`.
-     - **Coherent Narrative Order**: Follow a natural logical progression — either `痛点与市场背景 -> 技术架构与流程 -> 实验验证与竞品对比 -> 商业落地与规划` OR `行业痛点 -> 技术架构与流程 -> 实验验证与竞品对比 -> 市场空间与商业模式`. **NEVER** sandwich a `market_charts` / `business_model` slide in the middle between `process_workflow` (technical method) and `experimental_results` (validation)!
-   - **Full-Contrast `toc` vs Chapter `section_divider` & Monotonic Numbering**: Never use a partial-highlight transition slide (where only `01` is bright and `02..05` are faint washed-out gray) as a standalone `toc` slide — swap it to a full-contrast `toc` or omit `toc`. Keep chapter/section numbers (`01 -> 02 -> 03` or `1.1 -> 2.1 -> 3.1`) strictly monotonic across slides, with every `toc` chapter title matching its corresponding `section_divider` title 1-to-1.
-   - **Display vs Body Separation & Natural 4-Char Headings (`严禁生硬截断三字残词`)**: Never stuff long body sentences into `>=28pt` display or `封底致谢主标语` slots; for `3-4字` heading slots, write natural complete 4-character phrases (`"硬核对标"`, `"核心壁垒"`, `"全域部署"`), **never** chop words into awkward 3-char fragments like `"硬核比"`; strip the `[...]` prefix when writing your final copy.
-
-5. **Zero Middle Dots**:
-   - NEVER output middle-dot characters (U+00B7 or U+30FB) anywhere in `rewrite_spec.json`. Use `" | "` or `" / "` instead.
-
-6. **Visual Sourcing (`required_visuals`) & Expressive 3D/2.5D Charts**:
-   - Fill every `"required_visuals"` entry with real topic visuals:
-     - `"layer_role": "paper_figure"` -> extracted `paper_figs/fig_*.png` (`"fit": "contain"`).
-     - `"layer_role": "floating_cutout"` -> centered 3D product/subject on a clean uniform solid studio backdrop (`#1E293B` or `#E2E8F0`, **never pitch-black smoke**); `u2net` neural cutout automatically isolates the subject onto the 3D stage. **Keep `"blend": "cutout"` and `"fit": "contain"` whenever pre-filled in `spec_template.json` — never change a cutout slot to `"fit": "cover"`** (which would paste a rectangular box over 3D pedestals or cards).
-     - `"layer_role": "framed_card"` -> luminous AI illustration or `openppt fetch-images --query "..." --dark-stage -o <workdir>/assets`. **Lock image background color to the slide**: on white academic slides, prompt `pure solid #FFFFFF white background, zero gray card border`; on dark 3D slides, match the exact slide navy/slate hex (or use `floating_cutout` transparent isolation) so images never look like mismatched dark-green or gray patches.
-   - **Sibling Card Groups & Partner Badges**: When a slide has aligned sibling image slots (`sibling_group_id`), replace or hide ALL siblings consistently (never replace only the middle card and leave unreplaced placeholder images on the sides). For placeholder logo badges (`brand_or_badge`), add them to `hide_pics` unless replacing with real user partner logos.
-   - **Z-Order Over-Text Warning**: If a picture carries a `z_order_note` warning that it originally sat above text slots, either hide it (`hide_pics`), supply a clean cutout, or verify after rewrite that the engine's auto-demotion kept foreground text 100% legible.
-   - **Chart Color & Style Restraint**: When a template slide already contains a clean native tonal chart, update its `categories` and `series` data in place without forcing unnecessary 3D pedestals (`"show_pedestal": false`) or rainbow multi-color series; keep multi-series charts in a unified tonal/analogous family with at most 1 focal highlight series, and **never duplicate identical chart series data across two charts**.
-
-7. **Mandatory Final Visual Acceptance, 10.0-Point Quality Gate (`>= 8.0`) & Single-Slide Hot-Swap (`低于 8.0 分严禁交付，必须按扣分项返修`)**:
-   - **`"hard_issues": 0` alone is NOT final acceptance!** Always pass `--render-dir <workdir>/renders` to `openppt rewrite` (run PowerPoint COM serially on Windows, never concurrent) and check BOTH `delivery_status.state` and **`quality_score`** (`10.0` 分制五维评分器 + 三条一票封顶红线):
-     - **五大扣分维度（基准 10.0 分）**：
-       1. **内容替换完整度（上限 `-3.5`）**：默认占位文本未替换 `-1.5/处`；非用户指定的跨页徽标未处理 `-1.5`；必填配图/尾页标题未替换 `-1.0/页`。
-       2. **极性与对比度（上限 `-2.0`）**：暗场混入纯白底页面（或亮场混入黑底）`-1.5/页`；局部背景低对比不可读 `-0.4/页`。
-       3. **排版与防撞（上限 `-2.0`）**：图片遮挡正文/图表轴重叠 `-0.5/处`；对比表高亮产品列被清空 `-1.5`；艺术字合字乱序 `-0.5/处`；孤字换行/溢出 `-0.2/处`。
-       4. **场景与结构匹配（上限 `-1.5`）**：场景错位（对比表缺表格、尾页误用数据表、流程页节点数不匹配）`-0.6/页`；删图后遗留空白底框或大面积留白 `-0.4/页`；页眉不一致/章节跳号 `-0.3/处`。
-       5. **视觉与数据质感（上限 `-1.0`）**：配图变形/低清/重复复用 `-0.3/处`；图表系列重复或未更新 `-0.5/处`；非高精图集单文件体积 `>30 MB` `-0.2`。
-     - **三条封顶红线**：
-       - **封顶 `6.5` 分**：整块默认占位图文未替换、暗场纯白底突兀页、对比表核心列空白、图片遮挡正文或遗留大片高饱和空白色块；
-       - **封顶 `7.5` 分**：存在非用户指定的跨页旧徽标；
-       - **封顶 `8.5` 分**：`hard_issues > 0`。
-     - **强制交付门禁（`score >= 8.0` 才允许交付）**：
-       - **`9.0-10.0`（直出级）** / **`8.0-8.9`（准交付级）**：视觉复核确认无误后可交付；
-       - **`< 8.0`（`7.0-7.9` 需返工级 / `< 7.0` 不及格）**：**严禁直接交付给用户！** 必须逐条执行 `quality_score.repair_actions`（用 `swap-slide` 换掉问题页、补入 `hide_pics` 或修正槽位），重跑 `openppt rewrite ... --render-dir` 直至 `quality_score.score >= 8.0`！
-   - **Visually inspect `<workdir>/renders/overview_grid.png`** (plus every `slide_00X.png` listed in `delivery_status.flagged_slides`, `rendered_visual_qa.flagged_slides`, or `audit.layout_warnings`) with your file-reading/vision tool!
-   - Check every slide for:
-     1. **Wrong slide structure** (e.g., a cover/divider/table-less page pulled for a comparison or data page);
-     2. **Blank half-slide voids, left/right column vertical asymmetry, or off-center banner headlines**;
-     3. **Text crowding, clipping, low contrast, or unnatural chopped headings**;
-     4. **Unreplaced placeholder imagery or redundant charts**.
-   - **Hot-Swap Any Flawed Slide in 1 Second (`openppt swap-slide`)**:
-     If Slide `K` has a bad layout, blank void, or crowding, do NOT rebuild the whole deck — swap ONLY Slide `K`:
-     ```bash
-     openppt swap-slide <workdir>/assembled.pptx \
-       --contract <workdir>/contract.json \
-       --slide K \
-       --scene <target_scene> \
-       --spec-template <workdir>/spec_template.json
-     ```
-     Update Slide `K` in `rewrite_spec.json` from the returned `new_slide_spec_template`, re-run `openppt rewrite ... --render-dir <workdir>/renders`, and re-check `overview_grid.png` before delivering!
-
----
-
-## Multi-Scale `--scenes` Planning Blueprints
-
-Choose and tailor `--scenes` to match the user's confirmed page count and narrative chapters (repeating a content scene tag automatically pulls distinct non-repeating slides):
-
-- **标准路演 14 页范式（`flagship_3d`，3 大章节配齐 3 张 `section_divider`）**:
-  `cover,toc,section_divider,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,business_model,closing`
-- **完整国赛路演 20 页范式（`flagship_3d`）**:
-  `cover,toc,section_divider,market_overview,pain_points,market_charts,section_divider,tech_architecture,process_workflow,core_advantages,experimental_results,comparison_table,section_divider,case_impact,business_model,finance_equity,section_divider,patents_awards,team_org,closing`
-- **学术论文精读 / 基金答辩 15 页范式（`scientific`）**:
-  `cover,toc,section_divider,pain_points,paper_overview,section_divider,method_pipeline,tech_architecture,core_advantages,section_divider,experiment_validation,ablation_study,comparison_table,timeline_roadmap,closing`
-
-## Standard Closed-Loop Workflow
-
-```bash
-# 00. Mandatory CLI Version Self-Check: ensure installed openppt Python package >= 0.6.1 (100% native designer TOC/closing + auto-omit/borrow unsupported section_divider without synthetic dark boxes + full-range WCAG heal + 36 elite palettes + 2-way calibrated scorer)!
-# (Updating SKILL.md alone does NOT update Python site-packages; if openppt < 0.6.1, upgrade the package first:)
-python -c "import openppt; v=tuple(int(x) for x in openppt.__version__.split('.')[:3]); assert v>=(0,6,1)" >/dev/null 2>&1 || pip install -U --force-reinstall "openppt[vault,render] @ git+https://github.com/luohui1/PDDPPT.git"
-
-# 0. Confirm target page count & slide-by-slide outline with user (+ school/emblem if academic); extract paper figs if needed
-openppt fetch-emblem "清华大学" -o work/emblem.png
-openppt paper-figs 2501.12948 -o work/paper_figs
-# (Optional) Preview or apply an Eva Design 100..900 perceptual PPTX palette from a brand hex or existing deck:
-# openppt palette --brand "#3366FF" --mode flagship_3d
-
-# 1A. Browse diverse cloud templates (OR 1B: openppt inspect-template user.pptx -o work/tpl --render)
-openppt catalog --topic "低空物流智能调度系统" --mode flagship_3d --top-k 8
-
-# 2. Assemble chosen template (--max-donors 0 is the default for 100% pure single-template visual unity!)
-openppt assemble \
-  --topic "低空物流智能调度系统" \
-  --mode flagship_3d \
-  --style auto \
-  --anchor-query "<chosen_deck_from_catalog>" \
-  --scenes cover,toc,section_divider,market_overview,pain_points,section_divider,tech_architecture,process_workflow,core_advantages,section_divider,experimental_results,comparison_table,business_model,closing \
-  -o work/assembled.pptx \
-  --contract work/contract.json \
-  --spec-template work/spec_template.json
-# (For user custom template: openppt assemble --template user.pptx --topic "..." --slides 1,2,3,4,4,6,7,9,11,12,14,16 -o work/assembled.pptx --contract work/contract.json --spec-template work/spec_template.json)
-
-# 2.5 Pre-Flight Scaffold Check: Inspect scaffold_review + render assembled.pptx overview BEFORE writing copy!
-openppt render work/assembled.pptx -o work/scaffold_renders
-# View work/scaffold_renders/overview_grid.png: if any slide has jarring donor style or mismatched node count, swap it first:
-# openppt swap-slide work/assembled.pptx --contract work/contract.json --slide K --donor-query "<chosen_deck_from_catalog>" --spec-template work/spec_template.json
-
-# 3. Fill spec_template.json -> rewrite_spec.json, rewrite in place, and render 1080p visual QA grid
-openppt rewrite work/assembled.pptx \
-  --spec work/rewrite_spec.json \
-  --contract work/contract.json \
-  --render-dir work/renders \
-  -o work/final.pptx
-# (Add --emblem work/emblem.png when user requested a university/institute emblem)
-
-# 4. MANDATORY: View work/renders/overview_grid.png! If Slide K is sparse/crowded/mismatched, hot-swap Slide K:
-openppt swap-slide work/assembled.pptx --contract work/contract.json --slide K --scene comparison_table --spec-template work/spec_template.json
-# Update Slide K in rewrite_spec.json and re-run Step 3 to confirm 100% visual perfection!
 ```
+openppt templates preview --help
+```
+- 打印出以 `usage:` 开头、写着 `templates preview` 和 `code` 参数的帮助才往下做（旧版会报 `invalid choice`）。skill 目录里自带引擎（如 `bin/openppt_race.py`）时，所有命令都用 `python "<skill 目录>/bin/<启动脚本>" <子命令>` 跑，不用系统里的 `openppt`；引擎输出（`fix`、`next`、`next_step`、`action`）里写的 `openppt <子命令> …` 也换成这个启动命令再跑。
+- 本文命令在 Git Bash 和 PowerShell 里写法相同：每条命令写成一行（不用 `\` 或反引号续行），路径和带逗号的参数加双引号，原样照抄，只把 `<…>` 占位换成实际值。
+- 没打印出帮助：**不要 pip 安装、升级或 `--force-reinstall`**（会改动用户的 Python 环境）。停下来告诉用户"当前 openppt 太旧，请在虚拟环境里装新版 openppt skill 包"，不要照本文硬跑。
+
+## 1. 五步流程
+
+### ① 写大纲（唯一事实来源，先查过再组装）
+- 用户没说页数就问一次：精简 6-8 / 标准 12-16（推荐）/ 完整 18-25 页。学术类同时问学校、要不要校徽。全自动时：路演 10-12 页，完整论文或项目 14-20 页。
+```
+openppt outline new --genre 路演 --pages 14 --topic "低空物流智能调度系统" -o "work/outline.json"
+openppt outline check "work/outline.json"
+```
+- `outline check` 输出 `"ok": true` 才往下；每条 error 按它的 `fix` 改。`--genre`：答辩 / 开题 / 中期 / 基金 / 组会 / 路演 / 述职；`--mode flagship_3d|scientific` 可覆盖默认。
+- 每页：`title` 写一句话结论（≤20 字，不要只写主题词）；`items` 写 2-6 条（`"要点"` 或 `{"head": "≤14字", "body": "≤60字"}`）；图表页写 `data`（categories、数值 series、unit、source；一页两个图表就写成列表 `[{…}, {…}]`）；对比页写 `table`（columns、rows、source）；数字没有来源的页标 `"illustrative": true`；`chapter` 从 1 开始。用不上的页删掉，`<…>` 占位全部换成真实内容。
+- 图片两种写法，都要先写进大纲再放进 spec 的 pics（否则报 `image_not_in_outline`）：照片、AI 生成或网上检索的图写 `images`（真实文件路径，长边 ≥800px，要先经用户同意）；自己用 matplotlib 画的图（用本页 data 或用户材料）写 `figures`：`[{"src": "work/fig_s04.png", "from": "本页 data"}]`。路径写 `work/x.png`、`x.png` 或绝对路径都行；文件在 assemble 前就要存在（先画一版草图），assemble 后按 ④ 的 `figure-style` 用图位尺寸重画、覆盖同一路径。
+- 有 `data` 的页要让数字真的画出来：落在带图表位的模板页上（`charts`），或画成 `figures`。整套有数据却一张图都没有，评委会判不及格。
+- 页序：封面 → 目录 → [每章开头一张过渡页] → 各章内容 → 封底。两张过渡页之间必须有内容页。叙事按"痛点/背景 → 方法/架构 → 实验/对比 → 落地/规划"推进。
+- 交互对话中：把大纲列成表（页码 | scene | 标题 | 要点数 | 图/数据）给用户确认后再组装。
+- 学术：要校徽就运行 `openppt fetch-emblem "清华大学" -o "work/emblem.png"`。汇报论文时先运行 `openppt paper-figs "2501.12948" -o "work/paper_figs"` 提取原图，再把路径写进 `images`。
+
+### ② 选模板（直接用 pick）
+```
+openppt templates suggest --outline "work/outline.json" --audience "区领导" --n 4
+```
+- `--audience` 写听众（区领导 / 投资人 / 消费者 / 新员工 / 评审专家），也可以写在大纲顶层 `audience`；它决定模板风格（tone：正式政务 / 暖色清新 / 科技炫光 / 学术素净 / 简约商务）。输出的 `tone_wanted.prefer` 是合适的风格，`avoid` 是要避开的（给领导、政务、茶饮、培训汇报都避开科技炫光）。还没大纲就把 `--outline "work/outline.json"` 换成 `--topic "<主题>"`（学术再加 `--mode scientific`）。命令可能要 1-5 分钟（stderr 每个候选一行进度），调用方超时至少给 400 秒。
+- **输出里的 `pick` 就是推荐结果：直接用 `pick.code` 去 assemble，不用逐张翻预览图。** `pick` 和 `pick.runner_up` 都带 `code`、`name`、`class`、`tone`、`imagery`、`preview`（预览图路径）和 `reason`（写明风格为什么合适）。告诉用户选了哪套（编号、名字、风格、`reason`）和备选 `runner_up`。只有用户要换风格，或打开 `pick.preview` 一眼就不合适时，才改用 `runner_up` 或其余 `candidates`；都不合适就 `--n 8` 多看几套，或 `openppt templates list --mode flagship_3d` 看全部。大纲有 `data` 时，不选 `reason` 里写「没有原生图表页」的模板。
+- 候选字段：`class`（A：目录、过渡页、封底都是母版原生；S：缺的由引擎用本模板页补齐或借同色系页；B：其余）、`tone`、`labels`（色系·深浅底·风格）、`imagery`（行业意象；`通用` = 不带行业意象）、`why`、`preview`、`quality_flag`。排序先看主题和风格贴合度，同一档里 A 优先。`imagery` 写「通用（X配图都在图片位，没给图时引擎自动隐藏）」的：行业照片、科技大屏截图、虚构品牌标会被自动隐藏，想保留画面就在 `pics` 里填自己的图。
+- 养老、护理这类照护主题不会推荐医疗产品模板；红色党建模板只在主题点名党建时排前面。不要为了好看用 `--anchor-query` 改选意象不符的模板（养老、政务、年度总结不选科技舞台或田园农业）；贴合的候选不足时如实告诉用户。
+- 组装后的渲染图里模板样图出现真人照片（尤其领导人肖像）、目录错乱、改不掉的水印：拉黑这套再换（名字写编号如 D012，或 `templates list --all` 里的 name）：`openppt templates block "<编号>" --reason "含真人照片"`（恢复用 `templates unblock`）。
+- 用户自带模板：先运行 `openppt inspect-template "user.pptx" -o "work/tpl" --render`，看 `work/tpl/intro.md` 和 `work/tpl/renders/overview_grid.png`；assemble 时加 `--template "user.pptx"`（不改原文件；可用 `--slides "1,2,4,4,7"` 按页号选）。
+- 整套只用一个模板（默认 `--max-donors 0`）。母版没有过渡页时，引擎先试借一张同色系真过渡页（其余页不变才借）；借不到时 assemble 在 stderr 打印「停一下」、结果里写 `pages_dropped`，**退出码 3**。这时不要往下填，三选一：换一套有原生过渡页的模板（A 类）重新 assemble；加 `--max-donors 1`；或从大纲删掉这些页再 assemble。库里带真过渡页的浅底模板几乎都是乡村振兴类：suggest 的 `why` 写着「没有原生过渡页」而你要用这套时，**assemble 之前**就把大纲里的 `section_divider` 页删掉（章节靠目录和标题编号 `numbering` 体现），省掉一次失败的 assemble。模板复核结论是「母版页合成」的，缺的目录 / 封底一律用本模板自己的页合成。
+- 下载模板时引擎自动挑最快的镜像，先在 stderr 播报大小和预计时间，大文件分段下载，坏缓存会自动重下。超时报 `VAULT_DOWNLOAD_DEADLINE`（默认 300 秒）时重跑同一命令；网络慢时把环境变量 `OPENPPT_DOWNLOAD_DEADLINE` 设成 900 再跑。
+
+### ③ 配色（默认保留模板原色）
+- 用户没提换色就跳过本步。用户要换色：先出色卡 PNG 给用户挑：
+```
+openppt palette --suggest --topic "低空物流智能调度系统" --stage dark --count 4 --swatch "work/palettes.png"
+openppt palette --seed "#1E6FD9" --variant all --swatch "work/palettes.png"
+```
+  第二条用于品牌色或校色。`--stage`：学术模板 `light`，深色旗舰 `dark`。用户选定后 assemble 加 `--color-scheme <key>`。先看效果：`openppt palette --apply "work/assembled.pptx" --name <key> -o "work/try.pptx"`，再 `openppt render "work/try.pptx" -o "work/try_png"`。严格品牌色阶：rewrite_spec 顶层写 `"style": "eva:#1E3A5F"`。色板名写错会报错并列出可用名，照着改。
+
+### ④ 组装 + 填写
+```
+openppt assemble --outline "work/outline.json" --anchor-query <code> -o "work/assembled.pptx" --contract "work/contract.json" --spec-template "work/spec_template.json"
+openppt render "work/assembled.pptx" -o "work/scaffold"
+openppt render "work/assembled.pptx" -o "work/slotmap" --slot-ids
+```
+- `<code>` 是 ② 的 `pick.code`；按需再加 `--color-scheme <key>`、`--template "user.pptx"`、`--max-donors 1`。assemble 在 stderr 每 30 秒打一行心跳（下载模板可能要几分钟），调用方超时至少给 600 秒，不要中途杀掉。
+- 自己画图（大纲 `figures`）必须先拿图位样式，对每个放 matplotlib 图的页运行：
+```
+openppt figure-style --contract "work/contract.json" --slide <页码> --py
+```
+  把打印的 rcParams 代码块原样贴在画图脚本最前面（已按图位尺寸设好 figsize、dpi、≥14pt 坐标轴字、模板主题色、文字色、透明背景、相框留边）；遵守它给的上限（纵轴刻度、横轴类别、系列数），数据更多就拆图或 swap-slide 换大图位的页。保存时不加 `bbox_inches="tight"`，覆盖大纲 `figures` 里的同一路径，spec 写 `"pics": {"<i>": {"src": "<该路径>", "fit": "contain"}}`。不加 `--py` 输出 JSON（每个图位的 `pic` 序号、`palette`、`frame_insets_pt`、`advice`）。
+- 写文案前先看 `work/scaffold/overview_grid.png`；填 spec 时逐页对照 `work/slotmap` 的槽位编号图：黄框是文字槽（「槽位id 角色<=字数 卡k」），灰色带 × 是默认隐藏，蓝色 sync 是跨页同步槽，橙 `pic i` 图位，绿 `chart i` 图表，紫 `table i` 表格。
+- 先看输出的 `scaffold_review` 和 `outline_fit`：`page_dropped` → 换模板或改这页 scene；`slots_extra` → 多出的槽放进 `hide_slots`；`slots_short` → 合并要点、拆页或 swap-slide；`photo_slots_extra` → 补图或放进 `hide_pics`；`chart_without_data` → 大纲补 `data` 或放进 `hide_charts`；`toc_needs_clone` → 填 `drop_entries.extra`；`divider_style_mismatch`、`template_page_reused` → 运行它 `fix` 里的 swap-slide 命令。
+- 风格突兀、结构装不下内容的页，写文案前就换掉（直接改 assembled.pptx、contract、spec_template，返回 `new_slide_spec_template`）：
+```
+openppt swap-slide "work/assembled.pptx" --contract "work/contract.json" --slide <页码> --scene comparison_table --spec-template "work/spec_template.json"
+```
+- swap-slide 不换回用过的版式；校验不过的候选自动撤回换下一个，全部不行报错（exit 3）、原稿不变。`--scene` 在本模板找不到时自动试相近场景，学术模板再试同色系兄弟模板的同场景页，输出里的 `scene_fallback` 说明换成了什么（借来的页带那套的页眉，渲染后看一眼）；`numbering.content_titles` 会自动改成新页的标题槽。已经开始填 `rewrite_spec.json` 后再换页，加 `--spec "work/rewrite_spec.json"`：已填内容按角色搬到新页，`carry_over.unplaced` 是放不下的，`carry_over.still_to_fill` 是还要补写或隐藏的槽。同一页换两次都不合适就换模板。
+- 把 `spec_template.json` 复制成 `rewrite_spec.json` 再填，所有顶层键（`numbering`、`sync_groups`、预填的 `hide_slots` / `hide_pics` 等）都保留，不自创字段名。每页以 `_` 开头的键是只读说明，原样留着、不要改：`_outline` 本页大纲；`_slot_info` 每槽一行「角色 | <=字数 | 卡k | 配 对应槽」；`_cards` 按阅读顺序列出卡片槽；`_title_plan` 标题位用法；`_chart_guide` 图表 title / unit 写在哪；`_ghost_text` 标题背后的渐隐装饰字；`_scene` 本页对应的模板页。角色：title 标题、subtitle 导语、heading 卡片小标题、body 正文、number 数字、label 小标签、chart_label 图上标注（数字或 2-6 字）、caption 图注；nav、footer、meta、fixed 不用填。每页遵守以下 10 条：
+  1. 每个槽位初始都是模板原文：改成本稿内容，或写 `""` 并放进 `hide_slots`。原文留着会被判为残留。
+  2. `<必填：…>`（`must_fill` / 顶层 `must_fill_sync`）是模板署名或样例人名：写本稿信息（汇报人、单位），或隐藏。
+  3. **先读每个槽位 `[...]` 里的字数上限**（如 `1行<=8字`），写完去掉 `[...]` 前缀。母版标题位普遍只放 4-9 字，这是常态：标题位写从大纲标题按原字序取的完整词（4 字槽写「核心壁垒」，不截成残词），完整的一句话结论写进 `_title_plan.headline_slot`；没有 headline_slot 就在本页加 `"headline": "完整结论"`。标题写长了或写了 `headline`，引擎先放进本页空着的 headline / 导语 / 副标题位；都放不下时 `spec_warnings` 给出可照抄的改法（某正文槽首行写法 / swap-slide 命令 / 删掉 headline），照做。整句标题写进主标题槽，不要拆一半到 `_ghost_text` 点名的装饰字槽（那个槽默认隐藏）。
+  4. **标题不要手写章节编号**（`01.`、`一、`），引擎按 `numbering` 自动加。目录条目、过渡页章节名、导航栏页签已按大纲预填（导航高亮由引擎按本页 `chapter` 自动移到本章），不要改；`目录`、`CONTENTS`、`01` 这类不带 `[...]` 的预填值原样保留。
+  5. 过渡页副标题、英文小字里还带模板名或模板原主题（如「XX 答辩模板」「BUSINESS REPORT」）的，改写成本章内容或写 `""` 隐藏。英文小字只写对应中文的英文翻译，不会译就隐藏。
+  6. 拆字标题（多个单字框合成一个主槽）只在主槽写完整短语。封面 2-4 字的大号艺术标题位只写一个能单独成立的完整短名称（品牌名、项目名，如「山野茶事」「垃圾分类」），绝不拆词；其余标题引擎自动移到下方标题行或副标题行。
+  7. 要点按大纲顺序写进并列槽位：第 k 条写进 `_cards` 的第 k 张卡，head 和 body 写进同一张卡的一对槽（「配」指向的槽）。卡片比要点多：把多出那张卡的槽（标题、正文、编号）**全部**放进 `hide_slots`，引擎删掉这张卡的边框、图标，剩下的卡重新居中；只藏一半会留下空卡。卡片不够就合并要点或 swap-slide。一页的内容位藏掉一大半（`slots_mostly_hidden`）就换页。卡片里只写一句会留下半张空卡（`empty_area`），每张卡写满到接近字数上限。
+  8. 图片：`pics.<i>.src` 写大纲里的真实图片路径；填不了的图位放进 `hide_pics`（还留着 `<FILL_…>` 占位的图位引擎会自动隐藏并给 warning）。同组兄弟图位（`sibling_group_id`）一起换或一起隐藏；文字排在图旁边的页没有图就 swap-slide，不要藏图留半页空白；占位徽标（`brand_or_badge`）没有用户的真 logo 就隐藏。模板的科技大屏截图、虚构品牌标在没填图时自动隐藏；隐藏后留了空洞就按 review_list 用 swap-slide 换页。故意保留某张模板图就在本页写 `"keep_pics": [<i>]`（只给检查器看）。
+  9. 校徽：rewrite_spec 顶层写 `"emblem": "work/emblem.png"`（用户校徽 / 单位标志，每个 logo 位置换一枚）；没有就写 `"emblem": "hide"`（去掉模板自带的校徽、印章和学校 / 公司字标组合，封面、封底一起）。不写等于 `"keep"`：只有用户自己的模板、标志就是用户单位的才保留。`rewrite --emblem` 会写进 spec 顶层，`score` 也收 `--emblem`。配图预填了 `"blend": "cutout"` 或 `"fit": "contain"` 的不要改；生成配图时锁定背景色与页面底色一致。
+  10. 数字：`charts.<i>` 填大纲的 `data`（不留 0、不留模板样例数），`tables.<i>` 填大纲的 `table`；不需要的放进 `hide_charts` / `hide_tables`。全文不用中间点「·」。
+     - 写法：`"charts": {"0": {"chart_type": "auto", "unit": "亿元", "categories": ["Q1", "Q2"], "series": [{"name": "营收", "values": [1.7, 2.1]}]}}`，键名照 spec_template 预填的写。
+     - `chart_type` 不写（等于 `"auto"`）：模板图表只在类型适合数据时保留（饼图 / 环图只用于合计约 100% 的占比，折线只用于时间序列），否则引擎按模板配色重画成柱状或条形并写进 `spec_warnings`。auto 的数据页在柱 / 条之间交替（保留的模板柱图也算），同一页的几个图保持同一方向。写了 `chart_type` 的图引擎不改：4 页都写同一种会得到 `chart_monotony` 建议。
+     - 坐标轴步长、范围、单位、图例和模板的辅助系列由引擎按你的数字重配；要显示的系列全写上并各写 `name`（不会被丢）。线宽至少 2.25pt；系列颜色在图背后的底色上太淡时换成看得清的主题色（`spec_warnings` 写明新颜色），想自己定就写 `"colors": ["#…"]`（照用，只提示）。模板的百分比格式用在非小数数据上会改回常规。`spec_warnings` 建议更短的类别名时照抄它给的 `"categories": [...]`。图表标题不写「示例」「示意」，数据性质写进页脚来源小字。
+     - 图表的 title / unit 按本页 `_chart_guide` 写。一页两个图表：大纲 `data` 写成列表，第 k 组对应第 k 个图表；只写了一组，多出的放进 `hide_charts`。
+     - 表格行数多于模板时 rewrite 复制模板数据行加行（最多 14 行）；还放不下，照 `spec_warnings` 拆到下一页。
+- `sync_groups`（导航、页脚、页眉标签）每组只写一次，引擎复制到每一处。要改文字颜色就写 `{"t": "文字", "col": "FFFFFF"}`。
+
+### ⑤ 检查与修改循环（不清零不交付）
+```
+openppt rewrite "work/assembled.pptx" --spec "work/rewrite_spec.json" --contract "work/contract.json" --render-dir "work/renders" -o "work/final.pptx"
+```
+- `rewrite` **没有 `--mode` 参数**（模式取自 contract）。`--emblem` 与顶层 `"emblem"` 同义。报 `SPEC_PAGE_MISMATCH`（exit 1）：某页 spec 是按别的模板页填的，用这次 assemble 的 spec_template 重填那页，或对换过的页运行 swap-slide 加 `--spec`；不要手改 `_scene`。
+- 先看 `spec_warnings`：写着「写进去后只有 X pt…」的照它加 `"sz"` 或缩到字数上限（结果顶层的 `text_below_gate` 列出全部这类条目）；导航、校徽、图表改型的说明看一眼即可。
+- 再读 `delivery_status`：rewrite / score / audit 的退出码等于 `delivery_status.exit_code`（有的 shell 把非 0 退出码一律显示成 1，以 JSON 为准）。`quality_score.score` 只有在 `review_list` 为空时才可能到 9.0 以上；还有任何一条待改项就封顶 8.9；一半左右的页都有待改项时封顶 6 上下。`advice_list` 是建议项（如 `chart_monotony`），不挡交付。rewrite 在 stderr 打印每一步用时，评分那步最久，调用方超时至少给 600 秒。
+- `blocked`（exit 2）：逐条读 `hard_list`（`slide` / `code` / `msg` / `fix`），**只按 `fix` 改对应那一页**，然后从 `assembled.pptx` 重跑 rewrite。
+- `visual_review_required`（exit 5）：逐条读 `review_list`，按每条 `fix` 改（写明了槽位、spec 键或完整的 swap-slide 命令），改完重跑，再打开这些页的 `work/renders/slide_00K.png` 确认改好了。低对比页（`low_contrast_text` / `unreadable_text`）一定打开渲染图亲眼看。
+- `below_quality_gate`（exit 4）：按 `quality_score.repair_actions` 修改，直到 `quality_score.score ≥ 8.0`。
+- `visual_unverified`（exit 0）：没渲染成功（需要 PowerPoint 或 LibreOffice）。有 `render_error` 时按 `next_step` 做：渲染器出错就关掉 PowerPoint 重跑一次；本机没有渲染器就照样交付，但告诉用户成品没经过渲染核验。LibreOffice 叠字是缺展示字体：先 `openppt fonts --sync`。
+- `deliverable`：再看一遍 `work/renders/overview_grid.png` 逐页确认：页面结构对不对；有没有半页空白、空卡片、左右栏高低不齐；文字拥挤、截断、对比度低、被线条压住；模板样图、旧校徽没换掉，或图表看不清、千篇一律。
+- 只改文字：改 spec 后直接重跑 rewrite。增减页或改 scene：重新 assemble。同一个问题改了两轮还在：swap-slide 换页，或换模板；不要靠删用户内容、改 contract 绕过检查。
+- 单独复核成品：`openppt score "work/final.pptx" --contract "work/contract.json" --spec "work/rewrite_spec.json" --render-dir "work/renders"`（学术稿加 `--mode scientific`；校徽设定不在 spec 里时加 `--emblem hide` 或校徽路径）。`openppt audit` 也收 `--contract` / `--spec`。
+
+## 2. 审美要点
+- 颜色克制：默认用模板原色；要换色就整套换。只用一个强调色，只给关键数字或结论，每页 1-2 处；红绿只表达图表含义。
+- 对比度：正文 ≥4.5:1，18pt 以上标题 ≥3:1；深底浅字，浅底深字。
+- 文字密度：每页 2-6 条要点，每条 ≤60 字且不超过槽位上限；放不下就拆页，不缩字号硬塞。卡片写满，不留半张空卡。
+- 一页只讲一个结论：标题（或 headline）直接写结论，要点、图片和数据都为它服务。
+- 图表：一页一种读法，相邻数据页换着用柱、条、环、面积图；图上文字投影能看清；不在标题里写「示例」。
+- 图片只用和内容相关的真实图片（长边 ≥800px），不拉伸、不重复；没有合适的图就隐藏图位，不留模板样图。
+- 全稿统一：页眉、导航、背景明暗一致；目录页、封底用母版原生页；页眉章节标签和导航名都用目录里的章名。
+- 数据可信：每个数字有来源；示意数据在页脚来源小字注明「示意」，不写进标题。
+
+## 3. 常见报错 → 怎么改（每条都先照它的 `fix` 做）
+
+| code | 意思 | 怎么改 |
+|---|---|---|
+| `outline_mismatch@Sxx`（`:page_dropped@Pnn`） | 成品和大纲对不上：标题、要点、图表或表格没进页，某页被丢掉 | 按 `fix` 改 spec 那一页；page_dropped 就 swap-slide 或换模板重新组装 |
+| `toc_number_mismatch` / `divider_number_mismatch` / `title_prefix_mixed` | 目录、过渡页、标题前缀的章号不一致 | 恢复 spec 预填的编号和 `_chapter` 值，删掉手写章号，交给 `numbering` |
+| `toc_chapter_not_in_body`（硬，挂在目录页） | 目录某章在正文里找不到 | 往 `fix` 列出的 nav_tab 槽写章名；或 `numbering` 写 `"title_prefix": "chapter"`；或大纲补过渡页后重新 assemble（加 `--max-donors 1`） |
+| `vendor_leak` / `template_text_leak` | 模板商标记 / 原模板文字残留 | 改写该槽位或写 `""` 并放进 `hide_slots`；版式、形状名里的：`openppt sanitize "work/final.pptx"` 后复核，还在就 swap-slide |
+| `must_fill_unfilled` | 还有没填的 `<必填：…>` | 写本稿信息（同步组改 `sync_groups`），用不上就隐藏 |
+| `unreadable_text` / `low_contrast_text` / `text_overflow` | 对比度低 / 文字溢出 | 打开渲染图：看不清就写 `{"t": "…", "col": "FFFFFF"}`（深底）或 `"1F2937"`（浅底）；文字缩到上限内或拆页 |
+| `small_body_text` / `small_title_text` / `small_table_text` | 正文 <11.5pt、标题 <16pt、表格 <10.5pt | 照 `fix` 原样写 `"sz"`（"t" 不变就只加字号）；给了字数或行数上限就先缩到上限内；标题放不下就把结论写进 headline，还放不下拆页 |
+| `empty_area@Sxx` | 版面半空：隐藏图位留洞、卡片只写了上半截、大块空白 | 按 `fix` 给图位放图，或把它点名的槽写满（有字数上限）；没有内容就运行 `fix` 里的 swap-slide 换紧凑版式 |
+| `omitted_content_photo` / `image_not_in_outline` / `image_not_used` | 图位还是模板样图 / pics 和大纲的图对不上 | 填真实图片或放进 `hide_pics`；大纲补 `figures` / `images` |
+| `chart_axis_unreadable` / `chart_data_invisible` | 刻度标签叠在一起（真叠字才是硬项，挤但读得出是待改）/ 数据画在透明系列里，图上一片空白 | 用当前引擎重跑 rewrite；这张图不在 spec 里就在 `charts.<i>` 填大纲 `data`，不要就放进 `hide_charts` |
+| `chart_axis_range` / `chart_legend_unfilled` / `chart_category_crowded` / `chart_font_small` | 轴范围不合数据 / 图例有没填的模板系列 / 类别标签挤 / 图上字 <8pt | 照 `fix`：检查数值单位、给每个系列写 `name`、照抄它给的较短 `"categories"`，重跑；`chart_font_small` 运行 `fix` 里的 swap-slide 换大图位 |
+| `chart_series_low_contrast` / `chart_number_format` | 系列颜色和背后底色太近或线太细 / 模板百分比格式把 2.1 显示成 210% | 在 `charts.<i>` 填大纲 `data` 后用当前引擎重跑 rewrite（自动修）；颜色想自己定就照 `fix` 写 `"colors"` |
+| `chart_too_small` | 一页多图隐藏了一部分，只剩一张小图 | 运行 `fix` 里的 swap-slide 换单张大图的版式，或把其余图表位填上真实数据（不要隐藏） |
+| `chart_monotony`（建议项） | 3 页以上图表同类型同配色 | 在 `advice_list`，不挡交付；有余力就按 `fix` 给点名的页改 `chart_type`（如 `progress_bar_2d`、`bar_3d`、`doughnut_2d`），或删掉 `chart_type` 交给 auto |
+| `chart_data_error` / `duplicate_chart_data` / `chart_category_mismatch` | 图表全是 0、两页数据相同、类别和大纲对不上 | `charts.<i>` 填大纲 `data`，类别照 `fix` 写 `"categories"` |
+| `sample_marker_visible` | 标题或图表标题里有「示例」「示意」「sample」，或残留 `<FILL_…>` | 照 `fix` 写去掉字样的标题；数据性质写进页脚来源小字 |
+| `template_emblem_kept` | 封面 / 目录 / 封底留着模板自带的校徽、印章、学校字标 | 顶层写 `"emblem": "<校徽PNG路径>"`，没有就写 `"emblem": "hide"`；已写了还报就照 `fix` 隐藏那个图位或 swap-slide |
+| `template_sample_image_kept` | 设备样机里还是模板截图，或屏幕图藏了、空外框还在 | 给 `pics.<i>.src` 换自己的图，或把截图和外框一起放进 `hide_pics`；故意保留写 `"keep_pics": [<i>]` |
+| `title_truncated` | 封面大字只显示半个词，或标题中间被删词 | 大字槽写一个能单独成立的整词，其余写第二个标题槽，完整题目放副标题，不拆词 |
+| `text_wall` | 整页密排小字，没有图、表、卡片分层 | 每页 3-5 条要点、每条 ≤30 字，细节拆到下一页（大纲加页）；或运行 `fix` 里的 swap-slide 换卡片版式 |
+| `table_font_mixed` / `parallel_size_mixed` / `text_spread` | 表格个别格子、并列条目里某一条被单独缩小 / 两端对齐把字拉散 | 把被缩小的格子、条目写短到和同组一样长，不要逐个写 `sz`；长数字串、英文串前加 `\n` |
+| `toc_order_mismatch` | 目录章序和正文章序对不上 | 目录条目按大纲章序写，或调整大纲页序后重新 assemble |
+| `slots_mostly_hidden` | 一页的内容位大半被隐藏，表格线、步骤框空架子还在 | 运行 `fix` 里的 swap-slide 换内容位和要点数相近的版式，或把要点写进这些槽位 |
+| `ghosted_text` / `shape_crosses_text` | 两段字叠成重影 / 装饰线、弧线穿过文字 | 照 `fix`：一个槽放进 `hide_slots`、另一个写完整，或两段都缩短；去掉本页 `"headline"`；不行就 swap-slide |
+| `header_not_in_toc` / `nav_toc_mismatch` / `nav_active_mismatch` | 页眉章节标签不是目录章名 / 导航名和目录不一致 / 导航高亮不是本页所属章 | 照 `fix` 把 `slots.<sid>` 写成目录章名（导航槽在 `sync_groups` 写一次）；高亮错位就核对大纲这页的 `chapter` 后重跑 |
+| `toc_sparse` | 目录项只占半页 | 运行 `fix` 里的 swap-slide 换目录页，或调整章数对上模板的目录位 |
+| `donor_style_clash` | 借来的页（多是封底）字体、配色和本套不搭 | 运行 `fix` 里的 swap-slide 换本套的页，或删掉这页重新 assemble |
+| `scene_mismatch` / `hollow_slide` / `cloned_dense_section_divider` | 页面结构和内容对不上 / 整页空 / 过渡页是密集页克隆 | 运行 `fix` 或 `action` 里的 swap-slide 命令；换不到就换模板 |
+| `split_title_chars` / `middle_dot` | 拆字标题逐框填字 / 文字里有「·」 | 只在主槽写完整短语；「·」改成「｜」 |

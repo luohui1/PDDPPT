@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from ..palettes import PALETTES, StyleMode, clamp_hex, derive_custom_palette, oklch_to_hex
+from ..palettes import PALETTES, StyleMode, clamp_hex, derive_custom_palette, get_palette, oklch_to_hex
 
 SHOT_ARCHETYPES: dict[str, dict[str, Any]] = {
     # --- Flagship 3D Hardware & Industrial Archetypes ---
@@ -533,6 +533,20 @@ def _resolve_palette_lock(
     elif mapped_style in PALETTES:
         pal = PALETTES[mapped_style]
         style_name = pal.name
+    elif mapped_style.startswith("designer:"):
+        # Designer palettes carry their own stage: image prompts follow the same tokens as the slides.
+        from ..palette_design import designer_tokens, parse_designer_style
+
+        parsed = parse_designer_style(mapped_style)
+        if parsed:
+            pal = designer_tokens(parsed[0], parsed[1])
+            style_name = mapped_style
+        else:
+            pal = PALETTES["nsfc_navy"] if eff_mode == "scientific" else PALETTES["neon_blue"]
+            style_name = pal.name
+    elif mapped_style.startswith("eva"):
+        pal = get_palette(mapped_style, mode=eff_mode)
+        style_name = mapped_style
     else:
         pal = PALETTES["nsfc_navy"] if eff_mode == "scientific" else PALETTES["neon_blue"]
         style_name = pal.name
@@ -1172,6 +1186,7 @@ def verify_visual_assets(
     replaced_slots: list[dict[str, int]] = []
     hidden_slots: list[dict[str, int]] = []
     omitted_slots: list[dict[str, int]] = []
+    kept_slots: list[dict[str, int]] = []
     checked_images = 0
     checked_screenshots = 0
     seen_hashes: list[tuple[int, int, int]] = []
@@ -1359,6 +1374,17 @@ def verify_visual_assets(
         if p_idx in hide_pics:
             hidden_slots.append({"slide": s_no, "pic_idx": p_idx})
             continue
+        keep_pics: set[int] = set()
+        for x in sl_spec.get("keep_pics") or []:
+            try:
+                keep_pics.add(int(x))
+            except (TypeError, ValueError):
+                continue
+        if p_idx in keep_pics and p_idx not in pics_norm:
+            # the spec keeps the template picture on purpose (SKILL.md: "keep_pics" for the checkers); r7_aicc S02
+            # still got omitted_content_photo for it
+            kept_slots.append({"slide": s_no, "pic_idx": p_idx})
+            continue
         if p_idx in pics_norm:
             pv = pics_norm[p_idx]
             if isinstance(pv, dict) and pv.get("hide"):
@@ -1405,6 +1431,7 @@ def verify_visual_assets(
         "replaced_slots": replaced_slots,
         "hidden_slots": hidden_slots,
         "omitted_slots": omitted_slots,
+        "kept_slots": kept_slots,
         "visual_issues": len(errors),
         "errors": errors,
         "warnings": warnings,

@@ -5,14 +5,19 @@ and enables 1-command single-slide replacement (`openppt swap-slide`) during vis
 """
 from __future__ import annotations
 
+from collections import Counter
 import io
 import json
+import math
+import os
+import time
 from pathlib import Path
 import re
 import shutil
 import tempfile
 from typing import Any, Sequence
 import zipfile
+import zlib
 
 from lxml import etree as ET
 import numpy as np
@@ -24,6 +29,7 @@ from ..assembler import (
     compose_pure_ooxml,
     harmonize_assembled_shell,
 )
+from ..errors import VaultError
 from ..ooxml.package import A_NS, C_NS, P_NS, R_NS
 from ..palettes import apply_color_transforms, composite_over_hex, get_palette, wcag_contrast
 from ..rewriter.slot_contract import (
@@ -36,7 +42,8 @@ from ..rewriter.slot_contract import (
     extract_slot_contract,
 )
 from ..visuals import compile_visual_constraints
-
+from .donor_style import structure_donor_verdict
+from .flagship_catalog import STRUCT_ROLES as _CATALOG_STRUCT_ROLES, apply_flagship_catalog
 _CLOSING_HDR_RE = re.compile(
     r"(?:^(?:感谢|衷心感谢|诚挚感谢|致谢|谢谢|敬请|欢迎(?:各位)?(?:老师|专家)?(?:批评|指导)|汇报完毕|报告完毕|THANK\s*YOU|THANKS|Q\s*&\s*A)"
     r"|(?:感谢聆听|感谢观看|衷心感谢|感谢(?:各位)?(?:专家|老师|评委|领导)|敬请(?:各位)?(?:专家|老师|评委)?(?:批评)?指正|谢谢观看|欢迎各位老师指导))",
@@ -44,6 +51,11 @@ _CLOSING_HDR_RE = re.compile(
 )
 _CLOSING_DISQUALIFY_HDR_RE = re.compile(
     r"(项目过程成果|论文成果|团队创新成果|经费预算|预算详情|参考文献（|^参考文献$)",
+    re.IGNORECASE,
+)
+_BACK_MATTER_RE = re.compile(
+    r"(^\s*(?:\d+(?:\.\d+)*\s*)?(?:参考文献|主要参考文献|引用文献|致\s*谢|REFERENCES?|BIBLIOGRAPHY|ACKNOWLEDG(?:E)?MENTS?)\s*$"
+    r"|\[序号\]|主要责任者|文献题名|\[文献类型标识\]|\[J\]\s*[.．]|\[M\]\s*[.．])",
     re.IGNORECASE,
 )
 _TOC_HDR_RE = re.compile(
@@ -222,6 +234,834 @@ def _count_meta(val: Any) -> int:
         return 0
 
 
+
+_NUMBERED_SUBSECTION_RE = re.compile(r"^\s*\d+(?:\.\d+)+")
+_TOC_WORD_RE = re.compile(r"(目\s*录|提\s*纲|CONTENTS?|CATALOG|INDEX)", re.IGNORECASE)
+_CHAPTER_KICKER_RE = re.compile(
+    r"^\s*(?:第\s*[一二三四五六七八九十0-9]+\s*(?:部分|章|节|篇)|PART\s*[0-9IVX]+|0?[1-9](?:\s|[.、/|｜:：\-—–]|$)"
+    r"|[一二三四五六七八九十]+\s*[、.]|[壹贰叁肆伍陆柒捌玖拾])",
+    re.IGNORECASE,
+)
+_DIVIDER_MAX_TEXT_UNITS = 70.0
+_DIVIDER_MAX_TEXT_UNITS_NUMBERED = 130.0
+_FLAGSHIP_DIVIDER_EXTRA_UNITS = 30.0
+_MISSING_STRUCTURE_PENALTY = {"toc": 8.0, "section_divider": 10.0}
+# Bank scenes that describe content; such a page only counts as a chapter divider with a giant chapter mark.
+_CONTENT_LABELS_FOR_DIVIDER = frozenset({
+    "pain_points", "market_overview", "tech_architecture", "team_org", "patents_awards", "case_impact",
+    "business_model", "comparison_table", "china_or_world_map", "process_workflow", "finance_equity",
+    "market_charts", "timeline_roadmap", "product_showcase", "core_advantages",
+})
+_FLAGSHIP_DIVIDER_MAX_PIC = 12  # flagship `pic` counts decorative renders too; galleries and award walls run higher
+_GEOMETRY_FILE = "chapter_page_geometry.json"
+# Bump when divider_geometry_ok or the measured page facts change: older remembered entries are re-measured.
+# v4: per-page index (parallel item count, real chart containers, table sizes) next to the divider verdicts.
+# v5: fillable content-photo slots per page (planner photo fit).
+# v6: deck chrome (side / header navigation repeated on many pages) no longer counts as parallel items.
+_GEOMETRY_RULE_VERSION = 6
+# Per-field versions. Remembered entries stay valid for planning while a re-measurement is pending: divider verdicts
+# and page facts from v4 on (v4/v5 may over-count items on decks with a side navigation), photo counts from v5 on.
+# Health carries its own version (``hv``, see template_health.HEALTH_VERSION) and is read only when current.
+# New measurements are always written as the current version.
+_GEOMETRY_MIN_READABLE_VERSION = 4
+_PHOTO_FACTS_MIN_VERSION = 5
+_BROKEN_TTL_S = 3 * 24 * 3600
+# Anchors whose measured template health is below this are not auto-picked (see template_health).
+HEALTH_FLOOR = 50.0
+_BLOCKLIST_FILE = "template_blocklist.json"
+# Deck chrome: a text box at the same spot on at least this share of the deck's slides, inside an edge band.
+_CHROME_MIN_SHARE = 0.35
+_CHROME_MIN_SLIDES = 3
+_CHROME_BAND_X = 0.22
+_CHROME_BAND_Y = 0.18
+
+
+def missing_structure_penalty(deck: dict[str, Any], requested: Sequence[str], mode: str) -> tuple[float, list[str]]:
+    """Anchor-ranking penalty for a deck that cannot really provide a requested TOC / chapter divider page.
+
+    With single-template planning such a scene is skipped, so an anchor that has the page should win among
+    otherwise similar candidates. (Chart pages are not penalised: scientific decks draw charts as pictures and the
+    rewriter inserts native charts, and a chart penalty pushed flagship choices toward decks without a TOC.)
+    """
+    missing: list[str] = []
+    for sc in dict.fromkeys(s for s in requested if s in _MISSING_STRUCTURE_PENALTY):
+        if not any(slide_meta_satisfies_scene(s, sc, mode=mode) for s in deck.get("slides") or []):
+            missing.append(sc)
+    return sum(_MISSING_STRUCTURE_PENALTY[m] for m in missing), missing
+
+
+def _slide_pic_count(slide_meta: dict[str, Any]) -> int:
+    """Content-picture count. The flagship ``pic`` field counts decorative 3D renders too, so it is not used."""
+    for key in ("pics", "n_pic"):
+        if key in slide_meta:
+            return _count_meta(slide_meta.get(key))
+    return 0
+
+
+_CONTENT_TITLE_DASH_RE = re.compile(r"\S\s*(?:——|—|–|--|┃|｜|\|)\s*\S")
+
+
+class NoEligibleSlideError(LookupError, ValueError):
+    """No structurally fitting replacement page exists; the deck is left unchanged."""
+
+
+def divider_structure_ok(slide_meta: dict[str, Any]) -> bool:
+    """A real chapter divider: no table/chart, at most 6 text boxes and little text.
+
+    Template banks label many content pages `section_divider` (budget tables, certificate shelves, paragraphs
+    under a chapter kicker); the label alone is never trusted. A page headed by a chapter number (第二部分 / 03 /
+    PART 2 / 肆) may carry a placeholder subtitle, so it gets a larger text allowance. The content-photo limit
+    applies to the scientific bank's `pics` count only: the flagship `pic` count includes decorative 3D renders.
+    """
+    if int(slide_meta.get("p", 0) or 0) == 1:
+        return False
+    if _count_meta(slide_meta.get("tables")) or _count_meta(slide_meta.get("charts")):
+        return False
+    n_t = _count_meta(slide_meta.get("n_t"))
+    if not (1 <= n_t <= 6):
+        return False
+    hdr = str(slide_meta.get("hdr") or "").strip()
+    if _CONTENT_TITLE_DASH_RE.search(hdr) and not _CHAPTER_KICKER_RE.match(hdr):
+        # "解决方案——产品展示" is a content page's title (chapter——page topic), not a chapter divider.
+        return False
+    limit = _DIVIDER_MAX_TEXT_UNITS_NUMBERED if _CHAPTER_KICKER_RE.match(hdr) else _DIVIDER_MAX_TEXT_UNITS
+    if "pics" not in slide_meta:
+        # Flagship dividers usually pair the Chinese chapter title with an English subtitle, which doubles u_sum.
+        limit += _FLAGSHIP_DIVIDER_EXTRA_UNITS
+        giant_mark = (
+            _count_meta((slide_meta.get("buckets") or {}).get("giant")) >= 1
+            or _count_meta(slide_meta.get("sc_big")) >= 1
+        )
+        if str(slide_meta.get("scene") or "") in _CONTENT_LABELS_FOR_DIVIDER and not giant_mark:
+            # "一、项目背景" heading a page of photos: a content page under a chapter header bar, not a divider.
+            return False
+        if not giant_mark and _count_meta(slide_meta.get("pic")) >= _FLAGSHIP_DIVIDER_MAX_PIC:
+            return False  # photo wall / media gallery under a short heading
+    u_sum = slide_meta.get("u_sum")
+    if u_sum is not None and float(u_sum or 0) > limit:
+        return False
+    return "pics" not in slide_meta or _count_meta(slide_meta.get("pics")) <= 3
+
+
+def toc_structure_ok(slide_meta: dict[str, Any]) -> bool:
+    """A real table of contents: early in the deck or titled 目录/CONTENTS, 3-20 text boxes, no table/chart/figure page."""
+    pno = int(slide_meta.get("p", 0) or 0)
+    if pno == 1:
+        return False
+    if _count_meta(slide_meta.get("tables")) or _count_meta(slide_meta.get("charts")):
+        return False
+    hdr = str(slide_meta.get("hdr") or "").strip()
+    if _NUMBERED_SUBSECTION_RE.match(hdr):
+        return False
+    n_t = _count_meta(slide_meta.get("n_t"))
+    if not (3 <= n_t <= 20):
+        return False
+    if "pics" in slide_meta and _count_meta(slide_meta.get("pics")) > 3:
+        return False
+    return pno <= 4 or bool(_TOC_WORD_RE.search(hdr))
+
+
+def _meta_looks_like_content(slide_meta: dict[str, Any]) -> bool:
+    if _count_meta(slide_meta.get("tables")) or _count_meta(slide_meta.get("charts")):
+        return True
+    if _NUMBERED_SUBSECTION_RE.match(str(slide_meta.get("hdr") or "").strip()):
+        return True
+    u_sum = slide_meta.get("u_sum")
+    return u_sum is not None and float(u_sum or 0) > 90.0
+
+
+def effective_slide_scene(slide_meta: dict[str, Any]) -> str:
+    """Bank scene label corrected by structure.
+
+    Mislabeled TOC/divider pages that are really content (table, chart, numbered sub-section header, paragraph
+    text) count as ordinary content pages. A TOC-labeled page that fails the TOC gate but is not content (mid-deck
+    chapter TOC repeat, template promo grid) keeps its label so it never lands in a content scene either.
+
+    Pages of a screened flagship deck (``cat_role`` from ``flagship_catalog.apply_flagship_catalog``) take the
+    catalog's role: its TOC / divider / closing pages are those scenes, and a page the bank labelled TOC / divider /
+    closing that the catalog does not list is a content page.
+    """
+    orig_sc = str(slide_meta.get("scene") or "")
+    cat_role = slide_meta.get("cat_role")
+    if isinstance(cat_role, str):
+        if cat_role:
+            return cat_role
+        if orig_sc in _CATALOG_STRUCT_ROLES:
+            return "general_layout"
+    if orig_sc == "toc" and not toc_structure_ok(slide_meta):
+        return "general_layout" if _meta_looks_like_content(slide_meta) else "toc"
+    if orig_sc == "section_divider" and not divider_structure_ok(slide_meta):
+        return "general_layout" if _meta_looks_like_content(slide_meta) else "section_divider"
+    return orig_sc
+
+
+def divider_geometry_ok(slide: dict[str, Any], slide_size_pt: Sequence[float]) -> bool | None:
+    """Judge a chapter-divider candidate from its real layout (a slide record of ``extract_slot_contract``).
+
+    A divider's chapter number or title is the page's main visual: large (>= 36 pt, or >= 28 pt and twice the
+    other text) and below the top header band. Content pages headed by a chapter bar ("一、项目背景" at 33 pt in
+    the top 15 %) or carrying two or more content photos fail. None when the page gives no usable text geometry
+    (inherited sizes/positions), so the caller keeps its metadata verdict.
+    """
+    sw, sh = (float(v) for v in (list(slide_size_pt) + [960.0, 540.0])[:2])
+    photos = [
+        p for p in slide.get("replaceable_pics") or []
+        if p.get("role") == "content_photo" and float(p.get("area_pt2") or 0.0) >= 0.025 * sw * sh
+        # Flagship dividers float 3D hero renders / cutouts; only framed photos mark a content page.
+        and not p.get("is_cutout_sticker") and not p.get("is_floating_hero")
+    ]
+    if len(photos) >= 2:
+        return False
+
+    slots = [x for x in slide.get("slots") or [] if str(x.get("text") or "").strip() and _bx(x)[3] > 0.0]
+    if not slots:
+        return None
+    biggest_box = max(slots, key=lambda x: _bx(x)[2] * _bx(x)[3])
+    if not float(biggest_box.get("max_pt") or 0.0):
+        return None  # the main title inherits its size from the layout: no reliable verdict
+    sized = [x for x in slots if float(x.get("max_pt") or 0.0) > 0.0]
+    top = max(sized, key=lambda x: float(x.get("max_pt") or 0.0))
+    top_pt = float(top.get("max_pt") or 0.0)
+    others = sorted(float(x.get("max_pt") or 0.0) for x in sized if x is not top)
+    ratio = top_pt / max(1.0, others[len(others) // 2]) if others else 2.0
+    bx = [float(v) for v in (top.get("box_pt") or [0, 0, 0, 0])[:4]]
+    cy = (bx[1] + bx[3] / 2.0) / max(1.0, sh)
+    if cy < 0.18 and top_pt < 60.0:
+        return False
+    return top_pt >= 36.0 or (top_pt >= 28.0 and ratio >= 2.0 and cy >= 0.2)
+
+
+def _geometry_store_path(cache_root: Path | None) -> Path | None:
+    try:
+        if cache_root is None:
+            from ..vault.credentials import get_cache_root
+
+            cache_root = get_cache_root()
+        root = Path(cache_root)
+        if root.name in ("ms_cool", "hf_scientific"):
+            root = root.parent  # planners may pass a vault sub-root; the verdicts live once per cache
+        return root / _GEOMETRY_FILE
+    except Exception:
+        return None
+
+
+# Parsed store per file, reused while the file is unchanged (the store also holds the OOXML page scans and is read
+# once per deck while planning).
+_GEOMETRY_STORE_MEMO: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
+def _load_geometry_store(cache_root: Path | None) -> dict[str, Any]:
+    """The page-measurement store as a fresh top-level dict (entries are shared: copy one before changing it)."""
+    path = _geometry_store_path(cache_root)
+    if path is None or not path.is_file():
+        return {}
+    try:
+        st = path.stat()
+        key = os.path.normcase(str(path))
+        hit = _GEOMETRY_STORE_MEMO.get(key)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return dict(hit[2])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+        _GEOMETRY_STORE_MEMO[key] = (st.st_mtime_ns, st.st_size, data)
+        return dict(data)
+    except Exception:
+        return {}
+
+
+def _bx(x: dict[str, Any]) -> list[float]:
+    return [float(v or 0.0) for v in (list(x.get("box_pt") or []) + [0.0, 0.0, 0.0, 0.0])[:4]]
+
+
+def _in_edge_band(b: Sequence[float], sw: float, sh: float) -> bool:
+    x, y, w, h = b
+    return (
+        x + w <= _CHROME_BAND_X * sw or x >= (1.0 - _CHROME_BAND_X) * sw
+        or y + h <= _CHROME_BAND_Y * sh or y >= (1.0 - _CHROME_BAND_Y) * sh
+    )
+
+
+def _same_spot(a: Sequence[float], b: Sequence[float]) -> bool:
+    return abs(a[0] - b[0]) <= 3.0 and abs(a[1] - b[1]) <= 3.0 and abs(a[2] - b[2]) <= 6.0 and abs(a[3] - b[3]) <= 6.0
+
+
+def deck_chrome_boxes(contract: dict[str, Any]) -> list[tuple[float, float, float, float]]:
+    """Boxes of deck chrome: text boxes inside an edge band (left / right 22 %, top / bottom 18 %) that sit at the
+    same spot on at least 35 % of the deck's slides (and on 3 or more). A side navigation listing every chapter
+    ("文献基本信息 / 背景与意义 / ...") repeats on each content page; it is not a page's cards or list rows."""
+    slides = contract.get("slides") or []
+    sw, sh = (float(v) for v in (list(contract.get("slide_size_pt") or []) + [960.0, 540.0])[:2])
+    reps: list[list[float]] = []
+    seen: list[set[int]] = []
+    for i, sl in enumerate(slides):
+        for x in sl.get("slots") or []:
+            b = _bx(x)
+            if not str(x.get("text") or "").strip() or b[2] <= 0.0 or b[3] <= 0.0 or not _in_edge_band(b, sw, sh):
+                continue
+            for j, r in enumerate(reps):
+                if _same_spot(b, r):
+                    seen[j].add(i)
+                    break
+            else:
+                reps.append(b)
+                seen.append({i})
+    need = max(_CHROME_MIN_SLIDES, math.ceil(_CHROME_MIN_SHARE * len(slides) - 1e-9))
+    return [(r[0], r[1], r[2], r[3]) for r, s in zip(reps, seen) if len(s) >= need]
+
+
+def mark_deck_chrome(contract: dict[str, Any]) -> int:
+    """Flag deck-chrome text slots (``deck_chrome``, see ``deck_chrome_boxes``) in place so per-page measures such
+    as ``_parallel_item_count`` skip them. Returns the number of flagged slots. Idempotent."""
+    boxes = deck_chrome_boxes(contract)
+    n = 0
+    for sl in contract.get("slides") or []:
+        for x in sl.get("slots") or []:
+            if boxes and str(x.get("text") or "").strip() and any(_same_spot(_bx(x), b) for b in boxes):
+                x["deck_chrome"] = True
+                n += 1
+            else:
+                x.pop("deck_chrome", None)
+    return n
+
+
+def _parallel_item_count(slots: list[dict[str, Any]]) -> int:
+    """Cards / list rows a content page repeats: the largest family of same-role text boxes with the same size and
+    type size (an inherited size matches any). Card titles decide; then KPI values, then card bodies. Slots flagged
+    as deck chrome (``mark_deck_chrome``: a side / header navigation on every page) are not items."""
+    for role in ("card_title", "kpi_value", "card_body"):
+        xs = [
+            x for x in slots
+            if x.get("role_hint") == role and str(x.get("text") or "").strip() and not x.get("deck_chrome")
+        ]
+        best = 0
+        for x in xs:
+            bx, px = _bx(x), float(x.get("max_pt") or 0.0)
+            n = 0
+            for y in xs:
+                by, py = _bx(y), float(y.get("max_pt") or 0.0)
+                if (
+                    abs(by[2] - bx[2]) <= max(6.0, 0.12 * bx[2])
+                    and abs(by[3] - bx[3]) <= max(4.0, 0.2 * bx[3])
+                    and (px <= 0.0 or py <= 0.0 or abs(py - px) <= 1.0)
+                ):
+                    n += 1
+            best = max(best, n)
+        if best >= 2:
+            return best
+    return 0
+
+
+def _pic_aspect(p: dict[str, Any]) -> float:
+    try:
+        return float(p.get("aspect") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def fillable_photo_count(slide: dict[str, Any]) -> int:
+    """Photo slots the filler must supply an image for (a slide record of ``extract_slot_contract``).
+
+    Mirrors the per-picture ``pics`` rules of ``build_spec_template``: content photos only, no SVG blips, no banners /
+    strips (aspect >= 6 or <= 1/6), no cut-out stickers and no brand / badge logos (those are hidden by default).
+    The v0.6 spec template also hides frames that overlap a larger kept one (>= 25 %), edge ribbons, and in
+    scientific mode pictures over body text or dense legacy thumbnail grids; those need the whole page, so this
+    count is an upper bound there (a ranking nudge and an outline hint, never a hard requirement).
+    """
+    n = 0
+    for p in slide.get("replaceable_pics") or []:
+        if p.get("has_svg_blip") or p.get("role") != "content_photo":
+            continue
+        asp = _pic_aspect(p)
+        if asp >= 6.0 or (0.0 < asp <= 1.0 / 6.0):
+            continue
+        if p.get("is_cutout_sticker") or p.get("sub_role") == "brand_or_badge":
+            continue
+        n += 1
+    return n
+
+
+def measure_page_facts(slide: dict[str, Any]) -> dict[str, Any]:
+    """What a page really holds, from its measured contract: parallel items (cards / list rows), chart containers,
+    table sizes and fillable photo slots. Bank metadata only guesses these from labels and counts."""
+    return {
+        "items": _parallel_item_count(slide.get("slots") or []),
+        "charts": len(slide.get("charts") or []),
+        "tdims": [[int(t.get("rows") or 0), int(t.get("cols") or 0)] for t in slide.get("tables") or []],
+        "photos": fillable_photo_count(slide),
+    }
+
+
+def count_fit_delta(slide_meta: dict[str, Any], want: int | None) -> float:
+    """Ranking nudge for a page whose measured parallel items match the content's item count: exact +10, one
+    spare slot 0, more spare slots -4 each, too few slots -6 each (an extra item would need squeezing in)."""
+    have = slide_meta.get("idx_items")
+    if not want or want < 2 or have is None:
+        return 0.0
+    have = int(have)
+    if have < 2:
+        return 0.0  # not a card / list layout: no opinion
+    if have == want:
+        return 10.0
+    if have > want:
+        return max(-12.0, 4.0 - 4.0 * (have - want))
+    return max(-18.0, -6.0 * (want - have))
+
+
+def photo_fit_delta(slide_meta: dict[str, Any], want: int | None) -> float:
+    """Ranking nudge for a page whose measured photo slots match the content's image count.
+
+    No images wanted: -5 per photo slot (an empty frame or a leftover template photo). Images wanted: exact +6,
+    each spare slot -5, each missing slot -4 (an image would be dropped); penalties floor at -12. Pages never
+    measured (no ``idx_photos``) and pages without a stated image count get no opinion.
+    """
+    have = slide_meta.get("idx_photos")
+    if want is None or have is None:
+        return 0.0
+    try:
+        want, have = int(want), int(have)
+    except (TypeError, ValueError):
+        return 0.0
+    if want < 0:
+        return 0.0
+    have = max(0, have)
+    if want == 0:
+        return max(-12.0, -5.0 * have)
+    if have == want:
+        return 6.0
+    if have > want:
+        return max(-12.0, -5.0 * (have - want))
+    return max(-12.0, -4.0 * (want - have))
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _merge_store_entry(
+    cache_root: Path | None, deck_rel: str, fields: dict[str, Any], drop: Sequence[str] = ()
+) -> None:
+    """Merge ``fields`` into the deck's store entry (other fields survive: a geometry re-measurement keeps the
+    health, a broken mark keeps both). Re-read right before writing and replace atomically: parallel sessions
+    share this file."""
+    path = _geometry_store_path(cache_root)
+    if path is None or not deck_rel:
+        return
+    try:
+        store = _load_geometry_store(cache_root)
+        entry = dict(store.get(deck_rel)) if isinstance(store.get(deck_rel), dict) else {}
+        for k in drop:
+            entry.pop(k, None)
+        entry.update(fields)
+        store[deck_rel] = entry
+        _write_json_atomic(path, store)
+    except OSError:
+        pass
+
+
+def _current_health_version() -> int:
+    from .template_health import HEALTH_VERSION
+
+    return HEALTH_VERSION
+
+
+def _health_current(h: Any) -> bool:
+    """A usable health record: current health version and a score (a failed measurement has no score)."""
+    return isinstance(h, dict) and h.get("hv") == _current_health_version() and isinstance(h.get("score"), (int, float))
+
+
+def _infer_health_mode(deck_rel: str, cache_root: Path | None) -> str:
+    """Scientific bank decks live under ``templates/`` of the hf_scientific vault; flagship decks elsewhere."""
+    root = Path(cache_root).name if cache_root is not None else ""
+    if root == "hf_scientific":
+        return "scientific"
+    if root != "ms_cool" and str(deck_rel or "").replace("\\", "/").startswith("templates/"):
+        return "scientific"
+    return "flagship_3d"
+
+
+def _measure_health(p: Path, contract: dict[str, Any], mode: str) -> dict[str, Any]:
+    from .template_health import HEALTH_VERSION, compute_template_health
+
+    try:
+        h = compute_template_health(p, contract, mode=mode)
+    except Exception as exc:
+        # Health is advice for ranking: a template it cannot read is still indexed, counts as unmeasured, and is
+        # not retried until the file or the health version changes.
+        return {"hv": HEALTH_VERSION, "score": None, "error": f"{type(exc).__name__}: {exc}"[:200]}
+    return {k: h[k] for k in ("hv", "score", "pen", "pages", "reasons") if k in h}
+
+
+def record_template_geometry(
+    pptx_path: str | Path, deck_rel: str, *, cache_root: Path | None = None, mode: str | None = None
+) -> dict[int, bool | None]:
+    """Measure every page of a downloaded template once and remember the divider verdicts by deck.
+
+    Bank metadata cannot see where a heading sits or how big it is; the verdicts let every later plan (anchor
+    ranking, page choice, swap-slide) skip pages that only look like dividers in the metadata. The template's
+    health (``template_health``: defects the engine cannot repair) is scored once per file and health version and
+    stored next to the verdicts (``deck_health``). ``mode`` ("flagship_3d" / "scientific") is inferred from the
+    deck path when omitted. A successful measurement clears an earlier broken-package mark.
+
+    The OOXML page scan (``inspect_pptx_slides_ooxml``: table rows / columns, charts, content photos, dead colour
+    blocks, TOC highlight, text) is stored for the deck as well, so ``index-pages`` warms every page measurement.
+    """
+    p = Path(pptx_path)
+    st = p.stat()
+    sig = f"{st.st_size}-{int(st.st_mtime)}"
+    hit = _load_geometry_store(cache_root).get(deck_rel)
+    hit = hit if isinstance(hit, dict) else {}
+    same_file = hit.get("sig") == sig
+    geo_ok = same_file and hit.get("v") == _GEOMETRY_RULE_VERSION and isinstance(hit.get("div"), dict)
+    h_old = hit.get("health")
+    health_ok = same_file and isinstance(h_old, dict) and h_old.get("hv") == _current_health_version()
+    if geo_ok and health_ok:
+        if hit.get("broken"):
+            _merge_store_entry(cache_root, deck_rel, {}, ("broken", "ts"))  # the package opened fine this time
+        _warm_page_scan(p, deck_rel, cache_root)
+        return {int(k): v for k, v in hit["div"].items()}
+    from ..rewriter.slot_contract import extract_slot_contract
+
+    contract = extract_slot_contract(p)
+    fields: dict[str, Any] = {"sig": sig}
+    if geo_ok:
+        verdicts = {int(k): v for k, v in hit["div"].items()}
+    else:
+        size = contract.get("slide_size_pt") or [960.0, 540.0]
+        verdicts = {int(sl["slide"]): divider_geometry_ok(sl, size) for sl in contract.get("slides") or []}
+        mark_deck_chrome(contract)
+        fields.update({
+            "v": _GEOMETRY_RULE_VERSION,
+            "div": {str(k): v for k, v in verdicts.items()},
+            "pages": {str(int(sl["slide"])): measure_page_facts(sl) for sl in contract.get("slides") or []},
+        })
+    if not health_ok:
+        fields["health"] = _measure_health(p, contract, mode or _infer_health_mode(deck_rel, cache_root))
+    _merge_store_entry(cache_root, deck_rel, fields, ("broken", "ts"))
+    _warm_page_scan(p, deck_rel, cache_root)
+    return verdicts
+
+
+def _warm_page_scan(p: Path, deck_rel: str, cache_root: Path | None) -> None:
+    """Store the OOXML page scan of a measured template (advice only: a scan failure never stops indexing)."""
+    try:
+        inspect_pptx_slides_ooxml(p, deck_rel=deck_rel, cache_root=cache_root)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def deck_health(deck_rel: str, *, cache_root: Path | None = None) -> dict[str, Any] | None:
+    """The stored health of a measured template (``{"hv", "score", "pen", "pages", "reasons"}``), or None when the
+    deck was never measured with the current health version."""
+    hit = _load_geometry_store(cache_root).get(str(deck_rel or ""))
+    h = hit.get("health") if isinstance(hit, dict) else None
+    return dict(h) if _health_current(h) else None
+
+
+def health_fields(deck: dict[str, Any]) -> dict[str, Any]:
+    """Health fields for catalog entries and plans, from ``apply_chapter_geometry``: score or None, source and the
+    Chinese reasons (each names the pages and what the engine cannot repair)."""
+    h = deck.get("health")
+    if isinstance(h, (int, float)):
+        return {"health": round(float(h), 1), "health_source": "measured", "health_reasons": list(deck.get("health_reasons") or [])}
+    return {"health": None, "health_source": "unmeasured", "health_reasons": []}
+
+
+def is_unhealthy(deck: dict[str, Any]) -> bool:
+    """Measured health below ``HEALTH_FLOOR`` (unmeasured decks are not unhealthy)."""
+    h = deck.get("health")
+    return isinstance(h, (int, float)) and float(h) < HEALTH_FLOOR
+
+
+def record_broken_template(deck_rel: str, reason: str, *, cache_root: Path | None = None) -> None:
+    """Remember a template whose package failed to open, so planners stop picking it as the anchor. Earlier
+    verdicts, page facts and health of the deck are kept."""
+    _merge_store_entry(cache_root, deck_rel, {"broken": str(reason)[:200], "ts": round(time.time())})
+
+
+# ---- template blocklist (user decision: never auto-pick, never borrow from) ----------------------------------------
+
+def _blocklist_path(cache_root: Path | None) -> Path | None:
+    # Next to the geometry store, so it follows the same cache root (and the same test isolation).
+    gp = _geometry_store_path(cache_root)
+    return gp.with_name(_BLOCKLIST_FILE) if gp is not None else None
+
+
+def _norm_template_key(s: Any) -> str:
+    s = str(s or "").strip().replace("\\", "/").lower()
+    return re.sub(r"\.pptx$", "", s)
+
+
+def _key_forms(s: Any) -> set[str]:
+    k = _norm_template_key(s)
+    return {k, k.rsplit("/", 1)[-1]} - {""}
+
+
+def load_template_blocklist(cache_root: Path | None = None) -> dict[str, dict[str, Any]]:
+    """``{key: {"reason", "ts"}}`` from ``<cache_root>/template_blocklist.json``; key = deck rel or deck name."""
+    path = _blocklist_path(cache_root)
+    if path is None or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): (v if isinstance(v, dict) else {"reason": str(v)}) for k, v in data.items() if str(k).strip()}
+
+
+def template_forms(deck: dict[str, Any]) -> set[str]:
+    """Every name a template answers to, normalised: rel, its file name, name, title and vault code (D012 / S003)."""
+    forms = _key_forms(deck.get("rel")) | {_norm_template_key(deck.get(f)) for f in ("name", "title", "code")}
+    forms.discard("")
+    return forms
+
+
+def match_templates(query: str, decks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decks the query names exactly (one of ``template_forms``; case-insensitive, ``.pptx`` optional)."""
+    q = _norm_template_key(query)
+    return [d for d in decks if q and q in template_forms(d)] if q else []
+
+
+def _entry_aliases(entry: Any) -> list[str]:
+    raw = entry.get("aliases") if isinstance(entry, dict) else None
+    return [str(a) for a in raw if str(a or "").strip()] if isinstance(raw, list) else []
+
+
+def _entry_forms(key: str, entry: Any) -> set[str]:
+    forms = set(_key_forms(key))
+    for alias in _entry_aliases(entry):
+        forms |= _key_forms(alias)
+    forms.discard("")
+    return forms
+
+
+def block_template(
+    key: str, reason: str, *, cache_root: Path | None = None, aliases: Sequence[str] = (),
+) -> None:
+    """Add a template to the blocklist: planners and catalogs never pick or borrow from it.
+
+    ``key`` is the deck rel (or name); ``aliases`` are the other names the user may give it later (name, vault code,
+    what was typed), so ``unblock_template`` matches whichever of them is used."""
+    key = str(key or "").strip()
+    if not key:
+        raise ValueError("block_template: empty template name")
+    path = _blocklist_path(cache_root)
+    if path is None:
+        raise OSError("block_template: no cache root")
+    data = load_template_blocklist(cache_root)
+    norm = _norm_template_key(key)
+    data = {k: v for k, v in data.items() if _norm_template_key(k) != norm}
+    entry: dict[str, Any] = {"reason": str(reason or "").strip() or "用户拉黑", "ts": round(time.time())}
+    names = [str(a).strip() for a in aliases if str(a or "").strip() and _norm_template_key(a) != norm]
+    if names:
+        entry["aliases"] = list(dict.fromkeys(names))
+    data[key] = entry
+    _write_json_atomic(path, data)
+
+
+def unblock_template(key: str, *, cache_root: Path | None = None, aliases: Sequence[str] = ()) -> bool:
+    """Remove a template from the blocklist. Matches the stored key, its file name or any alias stored with it
+    (case-insensitive, with or without ``.pptx``) against ``key`` and ``aliases`` (the other names of the same
+    template), so a template blocked by name unblocks by rel or code and the other way round. True when removed."""
+    query = {_norm_template_key(x) for x in [key, *aliases]} - {""}
+    path = _blocklist_path(cache_root)
+    if not query or path is None:
+        return False
+    data = load_template_blocklist(cache_root)
+    kept = {k: v for k, v in data.items() if not (query & _entry_forms(k, v))}
+    if len(kept) == len(data):
+        return False
+    _write_json_atomic(path, kept)
+    return True
+
+
+def blocked_entry(deck: dict[str, Any], blocklist: dict[str, dict[str, Any]]) -> tuple[str, str] | None:
+    """``(key, reason)`` when the deck's rel, file name, name or title equals a blocklist key or one of the names
+    stored with it (``aliases``: the deck's name and code when it was blocked)."""
+    if not blocklist:
+        return None
+    forms = _key_forms(deck.get("rel")) | {_norm_template_key(deck.get(f)) for f in ("name", "title")}
+    forms.discard("")
+    for k, v in blocklist.items():
+        if _norm_template_key(k) in forms or forms & {_norm_template_key(a) for a in _entry_aliases(v)}:
+            return k, str((v or {}).get("reason") or "用户拉黑")
+    return None
+
+
+def blocked_anchor_error(deck: dict[str, Any]) -> VaultError:
+    """The error for an ``anchor_query`` that names only blocked templates (with the unblock command)."""
+    name = str(deck.get("name") or deck.get("rel") or "")
+    key = str(deck.get("blocked_key") or name)
+    reason = str(deck.get("blocked") or "用户拉黑")
+    return VaultError(
+        "TEMPLATE_BLOCKED",
+        f"模板「{name}」在黑名单里（原因：{reason}）：openppt templates unblock \"{key}\" 后再用",
+        template=name, reason=reason,
+    )
+
+
+def apply_chapter_geometry(bank: dict[str, Any] | None, cache_root: Path | None = None) -> None:
+    """Copy remembered measurements onto the bank: divider verdicts (``div_geo_ok``) and page facts on pages, and
+    on decks ``broken`` (package failed to open, 3-day expiry), ``health`` / ``health_reasons`` (measured template
+    health, current health version only) and ``blocked`` / ``blocked_key`` (the user's template blocklist).
+    Remembered OOXML page scans (``inspect_pptx_slides_ooxml``) are copied onto their pages as well.
+    Pages and decks never measured stay unset; flags that no longer apply are removed (banks are cached).
+    The screened flagship catalog is applied too (``catalog_verdict`` on decks, ``cat_role`` on pages)."""
+    decks = (bank or {}).get("decks") or []
+    if not decks:
+        return
+    try:
+        apply_flagship_catalog(bank)
+    except Exception:  # noqa: BLE001 - a damaged catalog file must not stop planning
+        pass
+    store = _load_geometry_store(cache_root)
+    blocklist = load_template_blocklist(cache_root)
+    now = time.time()
+    for deck in decks:
+        blk = blocked_entry(deck, blocklist)
+        if blk:
+            deck["blocked_key"], deck["blocked"] = blk
+        else:
+            deck.pop("blocked", None)
+            deck.pop("blocked_key", None)
+        hit = store.get(str(deck.get("rel") or ""))
+        hit = hit if isinstance(hit, dict) else {}
+        health = hit.get("health")
+        if _health_current(health):
+            deck["health"] = float(health["score"])
+            deck["health_reasons"] = [str(r) for r in health.get("reasons") or []]
+        else:
+            deck.pop("health", None)
+            deck.pop("health_reasons", None)
+        if hit.get("broken") and now - float(hit.get("ts") or 0) < _BROKEN_TTL_S:
+            # Expires after 3 days: a re-uploaded or re-downloaded package gets another chance.
+            deck["broken"] = str(hit.get("broken"))
+            continue
+        deck.pop("broken", None)
+        scan = hit.get("scan") if hit.get("sv") == _OOXML_SCAN_VERSION else None
+        if isinstance(scan, dict):
+            # The remembered OOXML page scan (``inspect_pptx_slides_ooxml``): the same fields
+            # ``enrich_deck_slides_from_ooxml`` adds when the file is at hand.
+            for s in deck.get("slides") or []:
+                inf = scan.get(str(int(s.get("p", 0) or 0)))
+                if isinstance(inf, dict):
+                    _merge_scan_into_slide(s, inf)
+        v = hit.get("v")
+        readable = isinstance(v, int) and v >= _GEOMETRY_MIN_READABLE_VERSION
+        div = hit.get("div") if readable else None
+        if not isinstance(div, dict):
+            continue
+        pages = hit.get("pages") if isinstance(hit.get("pages"), dict) else {}
+        photos_ok = v >= _PHOTO_FACTS_MIN_VERSION
+        for s in deck.get("slides") or []:
+            key = str(int(s.get("p", 0) or 0))
+            dv = div.get(key)
+            if dv is None:
+                s.pop("div_geo_ok", None)
+            else:
+                s["div_geo_ok"] = bool(dv)
+            facts = pages.get(key)
+            if isinstance(facts, dict):
+                # Measured facts replace the bank's guesses: real chart containers and table sizes.
+                s["idx_items"] = int(facts.get("items") or 0)
+                s["idx_charts"] = int(facts.get("charts") or 0)
+                s["table_dims"] = [list(d) for d in facts.get("tdims") or []]
+                if photos_ok and "photos" in facts:
+                    s["idx_photos"] = int(facts.get("photos") or 0)
+
+
+def prefer_structure_complete(
+    candidates: list[tuple[float, int, dict[str, Any]]],
+    requested: Sequence[str],
+    mode: str,
+    window: float,
+) -> list[tuple[float, int, dict[str, Any]]]:
+    """When the user asked for a TOC / chapter dividers, keep only anchors that have them, if any such anchor
+    scores within ``window`` of the best one (otherwise the ranking penalty alone decides)."""
+    wanted = [sc for sc in dict.fromkeys(requested) if sc in _MISSING_STRUCTURE_PENALTY]
+    if not wanted or not candidates:
+        return candidates
+    top = max(c[0] for c in candidates)
+    complete = [c for c in candidates if not missing_structure_penalty(c[2], wanted, mode)[1]]
+    if complete and (top - max(c[0] for c in complete)) <= window:
+        return complete
+    return candidates
+
+
+def chapter_page_alternatives(bank: dict[str, Any] | None, requested: Sequence[str], mode: str, limit: int = 5) -> list[str]:
+    """Names of decks that can really provide the requested TOC / divider pages (for the gap message)."""
+    wanted = [sc for sc in dict.fromkeys(requested) if sc in _MISSING_STRUCTURE_PENALTY]
+    out: list[tuple[float, str]] = []
+    for deck in (bank or {}).get("decks") or []:
+        if wanted and not missing_structure_penalty(deck, wanted, mode)[1]:
+            out.append((float(deck.get("deck_cool_score") or 0.0), str(deck.get("name") or "")))
+    out.sort(key=lambda z: -z[0])
+    return [n for _s, n in out[:limit]]
+
+
+def mark_divider_continuations(bank: dict[str, Any] | None, cache_root: Path | None = None) -> None:
+    """Flag every page that continues a chapter opened by an earlier divider page of the same deck.
+
+    ``slide_meta_satisfies_scene`` has no deck context; the flag lets every caller (planners, fallbacks, anchor
+    re-use, swap-slide) reject such a page as a chapter divider. Idempotent; cached banks are marked once.
+    Remembered layout verdicts of downloaded templates (``record_template_geometry``) are applied on every call.
+    """
+    apply_chapter_geometry(bank, cache_root)
+    for deck in (bank or {}).get("decks") or []:
+        if deck.get("_divider_continuations_marked"):
+            continue
+        for s in deck.get("slides") or []:
+            if is_divider_continuation(s, deck):
+                s["divider_continuation"] = True
+        deck["_divider_continuations_marked"] = True
+
+
+def _deck_has_source_layout(src_pptx: Any, slide_no: int, deck_pptx: Any) -> bool:
+    """True when the deck carries the source page's own layout (same master), so the page can keep it as-is."""
+    from ..assembler.ooxml_splicer import _ordered_slide_paths, _read_zip_map, _same_template_dest_layout
+
+    try:
+        src_map = _read_zip_map(str(src_pptx))
+        slides = _ordered_slide_paths(src_map)
+        if not 1 <= slide_no <= len(slides):
+            return False
+        return _same_template_dest_layout(src_map, slides[slide_no - 1], _read_zip_map(str(deck_pptx))) is not None
+    except Exception:
+        return False
+
+
+def is_divider_continuation(slide_meta: dict[str, Any], deck: dict[str, Any] | None) -> bool:
+    """True when an earlier page of the same deck already opens this chapter (same header), i.e. this is a body page."""
+    if not deck:
+        return False
+    if str(slide_meta.get("sub_role") or "") == "chapter_highlight_divider":
+        return False  # the TOC repeated with one chapter highlighted is the chapter's own divider
+    hdr = str(slide_meta.get("hdr") or "").strip()
+    pno = int(slide_meta.get("p", 0) or 0)
+    if len(hdr) < 2:
+        return False
+    for other in deck.get("slides") or []:
+        o_p = int(other.get("p", 0) or 0)
+        if not (1 < o_p < pno) or str(other.get("hdr") or "").strip() != hdr:
+            continue
+        if str(other.get("scene") or "") == "toc" or effective_slide_scene(other) == "toc":
+            continue  # pages headed like the TOC are not continuations of a chapter
+        kicker = _CHAPTER_KICKER_RE.match(hdr)
+        titled_kicker = bool(kicker) and len(re.sub(r"[\W\d_]+", "", hdr[kicker.end():])) >= 2
+        if divider_structure_ok(other) or titled_kicker:
+            # A numbered chapter title ("03 项目成果展示") already shown on an earlier page means this page sits inside
+            # that chapter; it cannot be the chapter's opening divider even if its own metadata looks sparse
+            # (bank picture counts miss grouped images such as a certificate shelf). A bare number ("04") is not
+            # enough: a body page's biggest text can be the same digit as the real divider's.
+            return True
+    return False
+
+
+
 def analyze_slide_tables_meta(
     tables_val: Any,
     slide_meta: dict[str, Any] | None = None,
@@ -229,42 +1069,88 @@ def analyze_slide_tables_meta(
     """Return `(table_count, has_valid_2_to_10_col_table, has_invalid_col_table)`.
 
     Strictly enforces `2 <= cols <= 10` and rejects slides carrying `> 10`-column Gantt schedule tables
-    or `1`-column list tables whenever column dimensions are available.
+    or `1`-column list tables whenever column dimensions are available. A valid comparison table also needs
+    `>= 3` rows when row counts are known (header + 1 row or a 1x1 layout frame compares nothing), and tables on
+    a timeline / schedule page (scene `timeline_roadmap` / `roadmap_timeline`, or a Gantt / work-plan title such
+    as 甘特 / 进度 / 实施计划 / 里程碑) never count as comparison tables: an 8-column Gantt chart passes the column
+    rule. `has_invalid_col_table` stays a column verdict only.
     """
-    meta = slide_meta or {}
+    n_tb, n_cmp, has_invalid = _evaluate_tables(tables_val, slide_meta or {})
+    return n_tb, n_cmp > 0, has_invalid
+
+
+_TIMELINE_TABLE_SCENES = frozenset({"timeline_roadmap", "roadmap_timeline"})
+
+
+def _is_schedule_table_page(meta: dict[str, Any]) -> bool:
+    """A schedule page (gantt / work plan / milestones) holds coloured bars, not values to compare."""
+    if str(meta.get("scene") or "") in _TIMELINE_TABLE_SCENES:
+        return True
+    hdr = str(meta.get("hdr") or "")
+    return bool(hdr and (_SCHEDULE_HDR_RE.search(hdr) or _GANTT_OR_NON_COMPARISON_TABLE_RE.search(hdr)))
+
+
+def _known_table_dims(tables_val: Any, meta: dict[str, Any]) -> tuple[list[tuple[int | None, int]] | None, int]:
+    """``(dims, n_tables)`` with ``dims = [(rows or None, cols), ...]``; ``dims`` is None when no sizes are known.
+
+    Measured sizes win: ``table_dims`` (page index / OOXML scan / scientific bank; an empty list means the page
+    was measured without tables), then main's scanned ``table_cols`` (with ``table_rows`` when present), then the
+    sizes on the bank's table records (``rows``/``r``, ``cols``/``c``)."""
+    td = meta.get("table_dims")
+    if isinstance(td, (list, tuple)):
+        dims_m: list[tuple[int | None, int]] = []
+        for d in td:
+            if isinstance(d, (list, tuple)) and len(d) >= 2:
+                try:
+                    dims_m.append((int(d[0]), int(d[1])))
+                except (TypeError, ValueError):
+                    continue
+        if dims_m or not td:
+            return dims_m, len(dims_m)
     explicit_cols = meta.get("table_cols")
     if isinstance(explicit_cols, (list, tuple)) and explicit_cols:
         cols_ints = [int(c or 0) for c in explicit_cols]
-        has_wide = any(c > 10 for c in cols_ints)
-        has_valid = (not has_wide) and any(2 <= c <= 10 for c in cols_ints)
-        has_invalid = has_wide or not has_valid
-        return len(cols_ints), has_valid, has_invalid
-
+        rows = meta.get("table_rows")
+        rows_ok = isinstance(rows, (list, tuple)) and len(rows) == len(cols_ints)
+        return [(int(rows[i] or 0) if rows_ok else None, c) for i, c in enumerate(cols_ints)], len(cols_ints)
     if isinstance(tables_val, (list, tuple)):
-        if not tables_val:
-            return 0, False, False
-        cols_list: list[int] = []
+        dims_b: list[tuple[int | None, int]] = []
         for item in tables_val:
-            if isinstance(item, dict):
-                c_val = item.get("cols") if item.get("cols") is not None else item.get("c")
-                if c_val is not None:
-                    cols_list.append(int(c_val or 0))
-        if cols_list:
-            has_wide = any(c > 10 for c in cols_list)
-            has_valid = (not has_wide) and any(2 <= c <= 10 for c in cols_list)
-            has_invalid = has_wide or not has_valid
-            return len(tables_val), has_valid, has_invalid
-        return len(tables_val), True, False
+            if not isinstance(item, dict):
+                continue
+            c_val = item.get("cols") if item.get("cols") is not None else item.get("c")
+            if c_val is None:
+                continue
+            r_val = item.get("rows") if item.get("rows") is not None else item.get("r")
+            try:
+                dims_b.append((int(r_val) if r_val is not None and str(r_val).strip() != "" else None, int(c_val or 0)))
+            except (TypeError, ValueError):
+                continue
+        return (dims_b if dims_b else None), len(tables_val)
+    return None, _count_meta(tables_val)
 
-    n_tb = _count_meta(tables_val)
+
+def _evaluate_tables(tables_val: Any, meta: dict[str, Any]) -> tuple[int, int, bool]:
+    """``(table_count, comparison_table_count, has_invalid_col_table)`` shared by ``analyze_slide_tables_meta`` and
+    ``comparison_table_count``."""
+    dims, n_tb = _known_table_dims(tables_val, meta)
     if n_tb <= 0:
-        return 0, False, False
-    max_tc = meta.get("max_table_cols")
-    if max_tc is not None:
-        mc = int(max_tc or 0)
-        if mc > 10 or (mc > 0 and mc < 2):
-            return n_tb, False, True
-    return n_tb, True, False
+        return 0, 0, False
+    schedule = _is_schedule_table_page(meta)
+    if dims is None:
+        max_tc = meta.get("max_table_cols")
+        if max_tc is not None:
+            mc = int(max_tc or 0)
+            if mc > 10 or (mc > 0 and mc < 2):
+                return n_tb, 0, True
+        return n_tb, (0 if schedule else n_tb), False
+    cols = [c for _r, c in dims]
+    has_wide = any(c > 10 for c in cols)
+    has_invalid = has_wide or not any(2 <= c <= 10 for c in cols)
+    if has_wide or schedule:
+        return n_tb, 0, has_invalid
+    n_cmp = sum(1 for r, c in dims if 2 <= c <= 10 and (r is None or r >= 3))
+    return n_tb, n_cmp, has_invalid
 
 
 def has_parallel_portrait_grid(
@@ -601,6 +1487,20 @@ def normalize_scene_sequence(
     return cur, repairs
 
 
+def _catalog_struct_verdict(slide_meta: dict[str, Any], role: str) -> bool | None:
+    """Screened flagship deck (``cat_role`` from ``flagship_catalog.apply_flagship_catalog``): the catalog says which
+    pages are its TOC / chapter dividers / closing, so it decides those roles. A divider measured on the real file
+    as a content page (``div_geo_ok`` False) stays out. None for pages without a catalog role (the rules decide)."""
+    cat_role = slide_meta.get("cat_role")
+    if not isinstance(cat_role, str):
+        return None
+    if slide_meta.get("skip") or str(slide_meta.get("scene") or "") in ("template_promo", "instruction_help"):
+        return False
+    if role == "section_divider" and slide_meta.get("div_geo_ok") is False:
+        return False
+    return cat_role == role
+
+
 def is_true_closing_meta(
     slide_meta: dict[str, Any],
     *,
@@ -609,10 +1509,14 @@ def is_true_closing_meta(
     """Hard `closing` validator:
     - `p > 1`, `0` charts, `0` tables, `1..5` fillable text slots
     - Rejects 10-20 card achievement grids, patent tables, institution walls, and baked multi-bitmap closing pages
+    - Pages of a screened flagship deck follow the catalog (``cat_role``, see ``_catalog_struct_verdict``)
     """
     pno = int(slide_meta.get("p", 0) or 0)
     if pno <= 1:
         return False
+    cat = _catalog_struct_verdict(slide_meta, "closing")
+    if cat is not None:
+        return cat
     orig_sc = str(slide_meta.get("scene") or "")
     if orig_sc in ("cover", "toc", "section_divider", "template_promo", "instruction_help") or bool(slide_meta.get("skip")):
         return False
@@ -685,10 +1589,14 @@ def is_true_toc_meta(
     - Must contain explicit TOC keywords OR a clean monotonic numbered chapter list (`01..0K` / `PART 1..K`, `K >= 3`)
     - Never matches target-customer, financing/equity, problem/pain-point, or university/affiliation pages
     - Rejects partial-highlight / active-chapter TOC slides
+    - Pages of a screened flagship deck follow the catalog (``cat_role``, see ``_catalog_struct_verdict``)
     """
     pno = int(slide_meta.get("p", 0) or 0)
     if pno <= 1:
         return False
+    cat = _catalog_struct_verdict(slide_meta, "toc")
+    if cat is not None:
+        return cat
     orig_sc = str(slide_meta.get("scene") or "")
     sub_role = str(slide_meta.get("sub_role") or "")
     if orig_sc in ("cover", "closing", "section_divider", "template_promo", "instruction_help") or bool(slide_meta.get("skip")):
@@ -769,15 +1677,28 @@ def is_true_section_divider_meta(
     - Content photos `<= 1` (never 4/8 certificate shelf or photo wall)
     - Concise fillable text slots: `1..5` slots and total budget `<= 48`
     - Prominent chapter large text / number: `max_pt >= 20pt`
+    - Second check on the real layout (page index of ``record_template_geometry``): a page measured as a
+      header-bar title / photo page (``div_geo_ok`` False) or continuing a chapter an earlier page already opened
+      (``divider_continuation``, see ``mark_divider_continuations``) is no divider; nor is the deck's own TOC page
+    - Pages of a screened flagship deck follow the catalog (``cat_role``, see ``_catalog_struct_verdict``)
+    - Flagship pages (bank ``pic`` count includes decorative renders): a page labelled with a content scene, or a
+      photo wall (``pic`` >= 12), needs a giant chapter mark (``buckets.giant`` / ``sc_big``)
     """
     pno = int(slide_meta.get("p", 0) or 0)
-    if pno <= 1:
+    if pno == 1:  # a meta without a page number (0) is not known to be the cover
         return False
+    cat = _catalog_struct_verdict(slide_meta, "section_divider")
+    if cat is not None:
+        return cat
     orig_sc = str(slide_meta.get("scene") or "")
     if orig_sc in ("cover", "closing", "template_promo", "instruction_help") or bool(slide_meta.get("skip")):
         return False
     if bool(slide_meta.get("has_dead_color_block")):
         return False
+    if slide_meta.get("div_geo_ok") is False or slide_meta.get("divider_continuation"):
+        return False
+    if orig_sc == "toc" and is_true_toc_meta(slide_meta, mode=mode):
+        return False  # the deck's main TOC page is not a chapter divider
 
     hdr = str(slide_meta.get("hdr") or "").strip()
     preview_joined = " ".join(str(x) for x in (slide_meta.get("preview_texts") or []))
@@ -795,6 +1716,18 @@ def is_true_section_divider_meta(
     n_tb = _count_meta(slide_meta.get("tables"))
     if n_ch > 0 or n_tb > 0:
         return False
+
+    giant_mark = (
+        _count_meta((slide_meta.get("buckets") or {}).get("giant")) >= 1
+        or _count_meta(slide_meta.get("sc_big")) >= 1
+    )
+    if mode != "scientific" and "pics" not in slide_meta and not giant_mark:
+        # Measured on the flagship bank: "一、项目背景" heading a page of photos, or a gallery / award wall under a
+        # short heading, is a content page under a chapter header bar, not a divider.
+        if orig_sc in _CONTENT_LABELS_FOR_DIVIDER:
+            return False
+        if _count_meta(slide_meta.get("pic")) >= _FLAGSHIP_DIVIDER_MAX_PIC:
+            return False
 
     if slide_meta.get("fillable_budget_u") is not None:
         budget_u = float(slide_meta["fillable_budget_u"] or 0.0)
@@ -839,7 +1772,7 @@ def is_true_section_divider_meta(
         return False
     if orig_sc != "section_divider" and _NON_TOC_CONTENT_HDR_RE.search(hdr) and not has_div_ordinal:
         return False
-    if orig_sc != "section_divider" and not has_div_ordinal and mpt_val < 34.0:
+    if orig_sc != "section_divider" and not has_div_ordinal and mpt_val < 34.0 and not giant_mark:
         return False
 
     return True
@@ -851,27 +1784,34 @@ def slide_meta_satisfies_scene(
     *,
     mode: str = "flagship_3d",
 ) -> bool:
-    """Hard structural gate preventing mislabeled cover/TOC/divider/closing/Gantt/CV slides from entering mismatched scenes."""
+    """Hard structural gate preventing mislabeled cover/TOC/divider/closing/Gantt/CV slides from entering mismatched scenes.
+
+    TOC / divider / closing pages must pass the strict validators (``is_true_toc_meta`` /
+    ``is_true_section_divider_meta`` / ``is_true_closing_meta``, which follow the flagship catalog where it has a
+    say and use the measured page index as a second divider check). Content scenes read the bank label corrected
+    by structure and catalog (``effective_slide_scene``); a page the catalog lists as a structure page is never a
+    content page.
+    """
     pno = int(slide_meta.get("p", 0) or 0)
-    orig_sc = str(slide_meta.get("scene") or "")
+    raw_sc = str(slide_meta.get("scene") or "")
+    orig_sc = effective_slide_scene(slide_meta)
     sub_role = str(slide_meta.get("sub_role") or "")
     hdr = str(slide_meta.get("hdr") or "").strip()
     preview_joined = " ".join(str(x) for x in (slide_meta.get("preview_texts") or []))
     all_txt = str(slide_meta.get("all_text") or "")
     hdr_corpus = f"{hdr} {preview_joined} {all_txt}".strip()
     n_t = _count_meta(slide_meta.get("n_t"))
-    n_ch = _count_meta(slide_meta.get("charts"))
+    n_ch = chart_count(slide_meta)
     n_tb, has_valid_tbl, has_invalid_tbl = analyze_slide_tables_meta(slide_meta.get("tables"), slide_meta)
     n_pic = _count_meta(slide_meta.get("pics") if "pics" in slide_meta else (slide_meta.get("pic") if "pic" in slide_meta else slide_meta.get("n_pic")))
-    u_sum = float(slide_meta.get("u_sum") or 0.0)
     has_dead_block = bool(slide_meta.get("has_dead_color_block"))
     is_resume, has_p_grid = is_resume_or_portrait_slide_meta(slide_meta)
 
-    if orig_sc in ("template_promo", "instruction_help") or bool(slide_meta.get("skip")):
+    if raw_sc in ("template_promo", "instruction_help") or orig_sc in ("template_promo", "instruction_help") or bool(slide_meta.get("skip")):
         return False
 
     if target_scene == "cover":
-        return (pno == 1 or orig_sc == "cover") and not _NAV_HELP_OR_PROMO_RE.search(hdr_corpus)
+        return (pno == 1 or raw_sc == "cover") and not _NAV_HELP_OR_PROMO_RE.search(hdr_corpus)
     if pno == 1:
         return False
 
@@ -887,9 +1827,20 @@ def slide_meta_satisfies_scene(
     if target_scene == "section_divider":
         return is_true_section_divider_meta(slide_meta, mode=mode)
 
+    if _BACK_MATTER_RE.search(hdr):
+        # a reference list / acknowledgements page is back matter, never a content page (r7_thesis: S069 P27
+        # 「[序号]主要责任者.文献题名…」 landed as pain_points, P26 「5.4 致谢」 is labelled patents_awards)
+        return False
+    if isinstance(slide_meta.get("cat_role"), str) and slide_meta.get("cat_role"):
+        return False  # the catalog lists this page as the deck's TOC / divider / closing: never a content page
+    # The bank's own TOC / divider / closing / cover label keeps a page out of content scenes (v0.6.1), even when its
+    # structure says content (a dual-chart page mislabelled TOC): only the screened catalog (cat_role "") frees it.
+    catalog_says_content = isinstance(slide_meta.get("cat_role"), str) and not slide_meta.get("cat_role")
+
     # For ALL content scenes: strictly forbid cover, closing, TOC, promo/help, dead blocks, or 1-2 box section divider pages!
     if (
         orig_sc in ("cover", "closing", "toc", "section_divider", "template_promo", "instruction_help")
+        or (not catalog_says_content and raw_sc in ("cover", "closing", "toc", "section_divider"))
         or sub_role == "chapter_highlight_divider"
         or bool(slide_meta.get("is_partial_highlight_toc"))
         or has_dead_block
@@ -932,6 +1883,167 @@ def slide_meta_satisfies_scene(
         return n_ch >= 1 or (n_tb >= 1 and has_valid_tbl) or (n_pic >= 1 and n_t >= 4) or n_t >= 6
 
     return n_t >= 4 or (n_t >= 2 and (n_ch + n_tb + n_pic) >= 1)
+
+
+_NON_CONTENT_SCENES = frozenset({"cover", "closing", "toc", "section_divider", "template_promo", "instruction_help"})
+
+
+def chart_count(slide_meta: dict[str, Any]) -> int:
+    """Chart containers on a page: the measured count when the page was indexed, else the bank's."""
+    if slide_meta.get("idx_charts") is not None:
+        return int(slide_meta["idx_charts"])
+    return _count_meta(slide_meta.get("charts"))
+
+
+_SCHEDULE_HDR_RE = re.compile(r"甘特|进度|年度计划|实施计划|时间安排|日程|时间节点|里程碑")
+
+
+def comparison_table_count(slide_meta: dict[str, Any]) -> int:
+    """Tables fit to compare things, by the same rule as ``analyze_slide_tables_meta``: 2-10 columns and (when row
+    counts are known) >= 3 rows; a page holding a wider Gantt table counts none, and so does a timeline / schedule
+    page (gantt / work plan title or timeline scene). Measured / scanned sizes (``table_dims``, ``table_cols``)
+    win; then the bank's table sizes; with no sizes at all, the raw table count."""
+    return _evaluate_tables(slide_meta.get("tables"), slide_meta)[1]
+
+
+def reuse_anchor_layout_candidates(
+    slides: list[dict[str, Any]],
+    target_scene: str,
+    *,
+    mode: str,
+    reuse_counts: dict[int, int],
+    is_help: Any = None,
+) -> list[dict[str, Any]]:
+    """Rank the anchor deck's own pages for re-use once every fitting page is already placed.
+
+    Keeps a deck on its single master instead of borrowing from other templates. Pages that structurally
+    satisfy the scene come first, then generic content layouts; the least re-used page wins ties.
+    """
+    def _help(s: dict[str, Any]) -> bool:
+        if s.get("scene") in ("instruction_help", "template_promo") or s.get("skip"):
+            return True
+        return bool(is_help(s)) if callable(is_help) else False
+
+    pool: list[tuple[int, int, float, dict[str, Any]]] = []
+    for s in slides or []:
+        if _help(s):
+            continue
+        pno = int(s.get("p", 0) or 0)
+        orig_sc = str(s.get("scene") or "")
+        if target_scene == "cover":
+            if pno != 1:
+                continue
+            fits = 1
+        elif target_scene == "closing":
+            if _count_meta(s.get("tables")) or _count_meta(s.get("charts")):
+                continue
+            if not (pno == 1 or orig_sc == "closing" or slide_meta_satisfies_scene(s, "closing", mode=mode)):
+                continue
+            fits = 1 if orig_sc == "closing" else 0
+        elif target_scene in ("toc", "section_divider"):
+            if pno == 1 or not slide_meta_satisfies_scene(s, target_scene, mode=mode):
+                continue
+            fits = 1
+        else:
+            if pno == 1 or orig_sc in _NON_CONTENT_SCENES:
+                continue
+            fits = 1 if slide_meta_satisfies_scene(s, target_scene, mode=mode) else 0
+            if not fits and _count_meta(s.get("n_t")) < 4:
+                continue
+            # A chart / table scene re-uses a page that really holds a chart / comparison table first.
+            if target_scene in ("market_charts", "experimental_results") and chart_count(s):
+                fits = 2
+            elif target_scene == "comparison_table" and comparison_table_count(s):
+                fits = 2
+        pool.append((reuse_counts.get(pno, 0), -fits, -float(s.get("cool_score", 0.0) or 0.0), s))
+    # Structure fit first, then the least re-used page, then craft score.
+    pool.sort(key=lambda z: (z[1], z[0], z[2], int(z[3].get("p", 0) or 0)))
+    return [z[3] for z in pool]
+
+
+def assembly_policy_summary(
+    plan_slides: list[dict[str, Any]],
+    *,
+    max_donors: int,
+    requested: int,
+) -> dict[str, Any]:
+    """Describe how strictly a plan kept to one template, for the contract and the scaffold review."""
+    donor_decks = sorted({
+        str(ps.get("deck_name") or "")
+        for ps in plan_slides
+        if ps.get("source_role") == "donor" and ps.get("deck_name")
+    })
+    seen: dict[tuple[str, int], int] = {}
+    for ps in plan_slides:
+        key = (str(ps.get("deck_name") or ""), int(ps.get("orig_p") or 0))
+        seen[key] = seen.get(key, 0) + 1
+    reused = sorted({op for (_dn, op), n in seen.items() if n > 1})
+    return {
+        "max_donors": int(max_donors),
+        "anchor_only": int(max_donors) <= 0,
+        "donor_decks": donor_decks,
+        "unique_decks": 1 + len(donor_decks),
+        "requested_slides": int(requested),
+        "planned_slides": len(plan_slides),
+        "reused_anchor_layouts": reused,
+    }
+
+
+def align_requested_to_plan(requested_scenes: Sequence[str], plan: dict[str, Any] | None) -> list[int | None]:
+    """Brief-mode page-count guard: for every planned slide (``plan["slides"]`` in order), the 0-based index of the
+    requested page it serves, or None when no requested page matches.
+
+    Planners may place fewer pages than were requested: a TOC / divider the anchor lacks is skipped
+    (``assembly_policy.scene_gaps`` with a 1-based ``requested_index``) or omitted (main's
+    ``omitted_unsupported_section_divider``), and TOC / closing may be moved (``normalize_scene_sequence``). Code
+    that pairs requested pages (brief slides, outline pages, item / photo counts) with planned slides must go
+    through this instead of assuming equal lengths (``zip(..., strict=True)`` crashed on such briefs).
+    """
+    req = [str(s or "").strip() for s in requested_scenes or ()]
+    p = plan if isinstance(plan, dict) else {}
+    plan_slides = [s for s in (p.get("slides") or []) if isinstance(s, dict)]
+    policy = p.get("assembly_policy") if isinstance(p.get("assembly_policy"), dict) else {}
+    gaps: set[int] = set()
+    for g in (policy.get("scene_gaps") or p.get("scene_gaps") or []):
+        try:
+            gaps.add(int(g.get("requested_index")) - 1)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    kept = [i for i in range(len(req)) if i not in gaps]
+    try:
+        from .cool_bank import SCENE_ALIASES as aliases
+    except Exception:  # noqa: BLE001
+        aliases = {}
+
+    def _fits(i: int, ps: dict[str, Any]) -> bool:
+        tgt = str(ps.get("target_scene") or "")
+        r = req[i]
+        return tgt in (r, r.lower(), aliases.get(r, r), aliases.get(r.lower(), r))
+
+    if len(kept) == len(plan_slides) and all(_fits(i, ps) for i, ps in zip(kept, plan_slides)):
+        return list(kept)
+    # Ordered matching: each planned slide takes the next unused requested page of its scene.
+    out: list[int | None] = []
+    used: set[int] = set()
+    cursor = 0
+    for ps in plan_slides:
+        hit = next((i for i in kept if i >= cursor and i not in used and _fits(i, ps)), None)
+        if hit is None:  # moved page (TOC / closing): any unused requested page of that scene
+            hit = next((i for i in kept if i not in used and _fits(i, ps)), None)
+        if hit is not None:
+            used.add(hit)
+            cursor = max(cursor, hit + 1)
+        out.append(hit)
+    return out
+
+
+def requested_items_for_plan(
+    items: Sequence[Any], requested_scenes: Sequence[str], plan: dict[str, Any] | None, *, fill: Any = None
+) -> list[Any]:
+    """``items`` (one per requested page) re-ordered to the planned slides via ``align_requested_to_plan``; a slide
+    no requested page maps to gets ``fill``. The result always has one entry per planned slide."""
+    seq = list(items or ())
+    return [seq[i] if (i is not None and i < len(seq)) else fill for i in align_requested_to_plan(requested_scenes, plan)]
 
 
 def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str, Any]]:
@@ -986,6 +2098,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "data_table_or_chart_in_closing_scene",
+                    "basis": "structure",
                     "detail": f"第 {s_no} 页目标场景为 closing（封底致谢页），但实际混入了数据表格({len(real_tables)})或图表({len(real_charts)})",
                 })
                 continue
@@ -996,6 +2109,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "cover_reused_as_closing_scene",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页封底直接复用了 p1 封面页，违反独立封底规范",
                 })
                 continue
@@ -1014,27 +2128,48 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "dense_cards_in_closing_scene",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页封底包含 {len(clos_fillable)} 个可填文本框或成果墙文案（封底不应使用多卡片成果墙）",
                 })
                 continue
 
         if sc == "section_divider":
-            if real_charts or real_tables:
-                issues.append({
-                    "slide": s_no,
-                    "target_scene": sc,
-                    "reason": "table_or_chart_in_section_divider",
-                    "detail": f"第 {s_no} 页目标场景为 section_divider，但混入了图表({len(real_charts)})或表格({len(real_tables)})",
-                })
-                continue
+            # Every divider finding is reason "fake_section_divider"; ``kind`` names the check and ``basis`` says
+            # how to act: "structure" (table / chart) and "layout" (photo shelf, header-bar title measured on the
+            # real page, too many / too small text boxes) are repaired by swap-slide; "pictures" and "text"
+            # (assembly-time template text volume) only warn.
+            div_issue: dict[str, Any] | None = None
             eff_cpics = max(len(content_pics), int(ooxml_s.get("content_pics") or 0))
-            if eff_cpics > 2 or has_parallel_portrait_grid(all_pics) or bool(ooxml_s.get("has_portrait_grid")):
-                issues.append({
-                    "slide": s_no,
-                    "target_scene": sc,
-                    "reason": "cert_shelf_or_multi_pic_in_section_divider",
+            body_chars = len(re.sub(r"\s+", "", all_slide_text))
+            if real_charts or real_tables:
+                div_issue = {
+                    "kind": "table_or_chart_in_section_divider",
+                    "basis": "structure",
+                    "detail": f"第 {s_no} 页目标场景为 section_divider（章节过渡页），但混入了图表({len(real_charts)})或表格({len(real_tables)})",
+                }
+            elif eff_cpics > 2 or has_parallel_portrait_grid(all_pics) or bool(ooxml_s.get("has_portrait_grid")):
+                div_issue = {
+                    "kind": "cert_shelf_or_multi_pic_in_section_divider",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页目标场景为 section_divider，但包含 {eff_cpics} 张内容图/证书架，非章节过渡页",
-                })
+                }
+            if div_issue is None:
+                # Highlight-TOC chapter pages (a TOC copy with one entry lit) are judged as TOCs, not by their type
+                # sizes. The TOC heading must be a box of its own ("add your content" placeholder text is no TOC).
+                has_toc_heading = any(
+                    _TOC_WORD_RE.fullmatch(re.sub(r"\s+", "", str(s.get("text") or ""))) for s in vis_slots
+                )
+                if not has_toc_heading and divider_geometry_ok(sl, (sw_pt, sh_pt)) is False:
+                    div_issue = {
+                        "kind": "header_bar_layout_in_section_divider",
+                        "basis": "layout",
+                        "detail": (
+                            f"第 {s_no} 页目标场景为 section_divider（章节过渡页），但最大文字是顶部标题栏或字号偏小，"
+                            "实测为内容页版式"
+                        ),
+                    }
+            if div_issue is not None:
+                issues.append({"slide": s_no, "target_scene": sc, "reason": "fake_section_divider", **div_issue})
                 continue
             follower_ids: set[str] = set()
             for cl in (sl.get("char_clusters") or []):
@@ -1051,18 +2186,40 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 for s in fillable_slots
             )
             max_slot_pt = max([float(s.get("max_pt") or 0.0) for s in vis_slots] or [float(ooxml_s.get("max_pt") or 0.0)])
+            # A big-number divider with one description line (D137: 72pt numeral, title, ~40-char blurb) runs past
+            # 64 units; so does a template's own divider page the pool lists (source_role anchor).
+            native_div = str((slide_scene_meta.get(s_no) or {}).get("source_role") or "") == "anchor"
+            budget_cap = 110.0 if (native_div or (len(fillable_slots) <= 4 and max_slot_pt >= 40.0)) else 64.0
             if _PSEUDO_DIVIDER_SHOWCASE_RE.search(all_slide_text) or (
                 not (1 <= len(fillable_slots) <= 7)
-                or fillable_budget > 64.0
+                or fillable_budget > budget_cap
                 or (max_slot_pt > 0.0 and max_slot_pt < 20.0)
             ):
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
-                    "reason": "pseudo_section_divider",
+                    "reason": "fake_section_divider",
+                    "kind": "pseudo_section_divider",
+                    "basis": "layout",
                     "detail": (
-                        f"第 {s_no} 页伪章节过渡页：可填槽位={len(fillable_slots)} (需1..6)，"
-                        f"总预算={fillable_budget:.1f} (需<=56)，最大字号={max_slot_pt:.1f}pt (需>=20pt)"
+                        f"第 {s_no} 页伪章节过渡页：可填槽位={len(fillable_slots)} (需1..7)，"
+                        f"总预算={fillable_budget:.1f} (需<={budget_cap:.0f})，最大字号={max_slot_pt:.1f}pt (需>=20pt)"
+                    ),
+                })
+                continue
+            photos = len(content_pics) >= 2
+            if photos or len(vis_slots) > 14 or body_chars > 130:
+                # Two framed photos or a lot of template text: reported, not repaired (the text is the template's
+                # placeholder text from assembly time, not what will finally be written).
+                issues.append({
+                    "slide": s_no,
+                    "target_scene": sc,
+                    "reason": "fake_section_divider",
+                    "kind": "dense_section_divider",
+                    "basis": "pictures" if photos else "text",
+                    "detail": (
+                        f"第 {s_no} 页目标场景为 section_divider（章节过渡页），但实际像内容页："
+                        f"内容图{len(content_pics)}/文字框{len(vis_slots)}/字数{body_chars}"
                     ),
                 })
                 continue
@@ -1072,8 +2229,10 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
-                    "reason": "table_or_chart_in_toc_scene",
-                    "detail": f"第 {s_no} 页目录页混入了图表({len(real_charts)})或表格({len(real_tables)})",
+                    "reason": "fake_toc",
+                    "kind": "table_or_chart_in_toc_scene",
+                    "basis": "structure",
+                    "detail": f"第 {s_no} 页目录页混入了图表({len(real_charts)})或表格({len(real_tables)})，实际是内容/图示页",
                 })
                 continue
             vis_texts = [str(s.get("text") or "").strip() for s in vis_slots if str(s.get("text") or "").strip()]
@@ -1092,6 +2251,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "flowchart_or_diagram_in_toc_scene",
+                    "basis": "structure",
                     "detail": f"第 {s_no} 页目录页实际为科研流程图/机制图 (cxnSp={ooxml_s.get('cxn_sp', 0)})",
                 })
                 continue
@@ -1100,6 +2260,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "dead_color_block_in_toc_scene",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页目录页含大面积未暴露纯色死块 (#FFC000/#00B0F0)",
                 })
                 continue
@@ -1108,6 +2269,7 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "partial_highlight_divider_in_toc_scene",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页目录页为单章高亮其余发灰的局部过渡页",
                 })
                 continue
@@ -1125,7 +2287,22 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "non_toc_content_in_toc_scene",
+                    "basis": "layout",
                     "detail": f"第 {s_no} 页目录页缺少目录标识或有序章节列表，实际内容为正文页 ({joined_sample[:28]})",
+                })
+                continue
+            if len(content_pics) >= 2 or len(vis_slots) > 24:
+                # Framed photos or very many text boxes on a TOC: reported, not repaired.
+                issues.append({
+                    "slide": s_no,
+                    "target_scene": sc,
+                    "reason": "fake_toc",
+                    "kind": "dense_toc",
+                    "basis": "pictures" if len(content_pics) >= 2 else "text",
+                    "detail": (
+                        f"第 {s_no} 页目标场景为 toc（目录页），但实际像内容/图示页："
+                        f"内容图{len(content_pics)}/文字框{len(vis_slots)}"
+                    ),
                 })
                 continue
 
@@ -1187,13 +2364,26 @@ def verify_contract_scene_structures(contract: dict[str, Any]) -> list[dict[str,
             })
         elif sc == "comparison_table":
             _tb_cnt, has_valid_tbl, has_invalid_tbl = analyze_slide_tables_meta(real_tables, ooxml_s)
-            if real_tables and (has_invalid_tbl or not has_valid_tbl):
+            if real_tables and has_invalid_tbl:
                 cols_desc = [int(t.get("cols") or t.get("c") or 0) for t in real_tables if isinstance(t, dict)] or list(ooxml_s.get("table_cols") or [])
                 issues.append({
                     "slide": s_no,
                     "target_scene": sc,
                     "reason": "gantt_or_invalid_cols_in_comparison_table",
-                    "detail": f"第 {s_no} 页 comparison_table 表格列数 {cols_desc} 不在 2..10 合法对比表区间（疑似甘特图进度宽表）",
+                    "basis": "structure",
+                    "detail": (
+                        f"第 {s_no} 页 comparison_table 表格列数 {cols_desc} 不在 2..10 合法对比表区间"
+                        "（疑似甘特图进度宽表，写入对比数据会被压成单字宽竖条）"
+                    ),
+                })
+            elif real_tables and not has_valid_tbl:
+                rows_desc = [int(t.get("rows") or t.get("r") or 0) for t in real_tables if isinstance(t, dict)] or list(ooxml_s.get("table_rows") or [])
+                issues.append({
+                    "slide": s_no,
+                    "target_scene": sc,
+                    "reason": "comparison_table_too_few_rows",
+                    "basis": "layout",
+                    "detail": f"第 {s_no} 页 comparison_table 表格行数 {rows_desc} 不足 3 行（表头 + 1 行或版式框），无法承载对比",
                 })
             elif not real_tables and len(vis_slots) < 7:
                 issues.append({
@@ -1356,6 +2546,12 @@ def _resolve_container_fill(
 
 
 _OOXML_DECK_INSPECT_CACHE: dict[tuple[str, int, int], dict[int, dict[str, Any]]] = {}
+# Bump when the per-page fields of ``inspect_pptx_slides_ooxml`` change: scans remembered on disk are redone.
+# v1: main's scan + table rows / dims (``table_rows``, ``table_dims``) and the chart count.
+_OOXML_SCAN_VERSION = 1
+_SCAN_FIELDS_NOT_STORED = ("pic_boxes",)
+# A package that fails to open with one of these is broken (truncated download, bad zip / deflate data).
+_BROKEN_PACKAGE_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, KeyError, NotImplementedError)
 
 
 def _is_glaring_dead_placeholder_rgb(hex_rgb: str) -> bool:
@@ -1376,12 +2572,39 @@ def _is_glaring_dead_placeholder_rgb(hex_rgb: str) -> bool:
     return False
 
 
-def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]]:
-    """Fast cached OOXML structural scan of every slide in `pptx_path`.
+def _load_stored_scan(deck_rel: str, sig: str, cache_root: Path | None) -> dict[int, dict[str, Any]] | None:
+    hit = _load_geometry_store(cache_root).get(deck_rel)
+    if not isinstance(hit, dict) or hit.get("scan_sig") != sig or hit.get("sv") != _OOXML_SCAN_VERSION:
+        return None
+    scan = hit.get("scan")
+    if not isinstance(scan, dict):
+        return None
+    out: dict[int, dict[str, Any]] = {}
+    for k, v in scan.items():
+        if isinstance(v, dict):
+            page = dict(v)
+            page.setdefault("pic_boxes", [])
+            out[int(k)] = page
+    return out
 
-    Extracts exact `table_cols`, `cxn_sp`, `content_pics` (including `<p:sp>/<a:blipFill>`),
-    `has_portrait_grid`, `has_dead_color_block` (`#FFC000`/`#00B0F0`), `is_partial_highlight_toc`,
-    `max_pt`, and `all_text`.
+
+def inspect_pptx_slides_ooxml(
+    pptx_path: str | Path,
+    *,
+    deck_rel: str | None = None,
+    cache_root: Path | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Fast cached OOXML structural scan of every slide in `pptx_path` (the one page scan of the engine).
+
+    Extracts exact `table_cols`, `table_rows` / `table_dims` (`[[rows, cols], ...]`), `charts`, `cxn_sp`,
+    `content_pics` (including `<p:sp>/<a:blipFill>`), `has_portrait_grid`, `has_dead_color_block`
+    (`#FFC000`/`#00B0F0`), `is_partial_highlight_toc`, `max_pt`, `n_t`, `u_sum` and `all_text`.
+
+    Results are cached in memory by file. With ``deck_rel`` (the deck's vault rel) the scan is also remembered in
+    the page-measurement store (``chapter_page_geometry.json`` under ``cache_root``: fields ``scan`` / ``scan_sig``
+    / ``sv``, next to the divider verdicts, page facts and health of ``record_template_geometry``), so later runs
+    and parallel sessions reuse it; a package that cannot be opened is recorded there as broken
+    (``record_broken_template``; only ``record_template_geometry``'s full measurement clears such a mark).
     """
     p = Path(pptx_path).resolve()
     try:
@@ -1389,13 +2612,32 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
     except OSError:
         return {}
     cache_key = (str(p), int(st.st_mtime_ns), int(st.st_size))
-    if cache_key in _OOXML_DECK_INSPECT_CACHE:
-        return _OOXML_DECK_INSPECT_CACHE[cache_key]
+    deck_rel = str(deck_rel or "").strip() or None
+    sig = f"{st.st_size}-{int(st.st_mtime)}"
+    mem = _OOXML_DECK_INSPECT_CACHE.get(cache_key)
+    if mem is not None:
+        if deck_rel and mem and _load_stored_scan(deck_rel, sig, cache_root) is None:
+            _store_page_scan(deck_rel, sig, mem, cache_root)  # scanned earlier without a deck name
+        return mem
+    if deck_rel:
+        stored = _load_stored_scan(deck_rel, sig, cache_root)
+        if stored is not None:
+            _OOXML_DECK_INSPECT_CACHE[cache_key] = stored
+            return stored
 
-    out: dict[int, dict[str, Any]] = {}
     try:
         with zipfile.ZipFile(str(p), "r") as zf:
             zmap = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
+    except _BROKEN_PACKAGE_ERRORS as exc:
+        _OOXML_DECK_INSPECT_CACHE[cache_key] = {}  # same file, same failure: do not re-read or re-record it
+        if deck_rel:
+            record_broken_template(deck_rel, f"{type(exc).__name__}: {exc}", cache_root=cache_root)
+        return {}
+    except OSError:
+        return {}  # unreadable right now (locked / vanished): not a verdict on the package
+
+    out: dict[int, dict[str, Any]] = {}
+    try:
         slide_parts, (sw, sh) = _slide_paths_and_size(zmap)
         slide_area = max(1.0, sw * sh)
         scheme = _resolve_scheme_colors(zmap)
@@ -1476,12 +2718,14 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
                                     pass
 
             table_cols: list[int] = []
+            table_rows: list[int] = []
             for tbl_el in rt_s.findall(f".//{{{A_NS}}}tbl"):
                 cols_n = len(tbl_el.findall(f"{{{A_NS}}}tblGrid/{{{A_NS}}}gridCol"))
                 if cols_n <= 0:
                     first_tr = tbl_el.find(f"{{{A_NS}}}tr")
                     cols_n = len(first_tr.findall(f"{{{A_NS}}}tc")) if first_tr is not None else 0
                 table_cols.append(cols_n)
+                table_rows.append(len(tbl_el.findall(f"{{{A_NS}}}tr")))
 
             charts_n = len(rt_s.findall(f".//{{{C_NS}}}chart"))
             cxn_n = len(rt_s.findall(f".//{{{P_NS}}}cxnSp"))
@@ -1653,6 +2897,8 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
             u_sum = round(sum(cjk_units(tt) for _, _, tt in text_boxes), 1)
             out[pno] = {
                 "table_cols": table_cols,
+                "table_rows": table_rows,
+                "table_dims": [[r_n, c_n] for r_n, c_n in zip(table_rows, table_cols)],
                 "charts": charts_n,
                 "cxn_sp": cxn_n,
                 "content_pics": len(pic_boxes),
@@ -1669,15 +2915,52 @@ def inspect_pptx_slides_ooxml(pptx_path: str | Path) -> dict[int, dict[str, Any]
         return {}
 
     _OOXML_DECK_INSPECT_CACHE[cache_key] = out
+    if deck_rel and out:
+        _store_page_scan(deck_rel, sig, out, cache_root)
     return out
 
 
-def enrich_deck_slides_from_ooxml(deck: dict[str, Any], pptx_path: str | Path | None = None) -> dict[str, Any]:
-    """Non-destructively enrich a catalog deck entry's `slides` in-place when its `.pptx` file exists locally."""
+def _store_page_scan(deck_rel: str, sig: str, scan: dict[int, dict[str, Any]], cache_root: Path | None) -> None:
+    stored = {
+        str(k): {f: v for f, v in page.items() if f not in _SCAN_FIELDS_NOT_STORED} for k, page in scan.items()
+    }
+    # A broken mark stays: it may come from a deeper failure (slot contract, assembly) than this zip + XML scan;
+    # ``record_template_geometry`` clears it once the full measurement succeeds.
+    _merge_store_entry(cache_root, deck_rel, {"scan_sig": sig, "sv": _OOXML_SCAN_VERSION, "scan": stored})
+
+
+def _merge_scan_into_slide(merged: dict[str, Any], inf: dict[str, Any]) -> None:
+    """Copy one page of ``inspect_pptx_slides_ooxml`` onto a bank slide dict (in place). Main's fields are
+    overwritten by the scan; measured counts already set by ``apply_chapter_geometry`` (``idx_charts``,
+    ``table_dims`` from the slot contract) are kept."""
+    for key in ("table_cols", "cxn_sp", "content_pics", "has_portrait_grid", "has_dead_color_block",
+                "is_partial_highlight_toc", "all_text"):
+        if key in inf:
+            merged[key] = inf[key]
+    if "table_rows" in inf:
+        merged["table_rows"] = inf["table_rows"]
+    if inf.get("table_dims") is not None and not isinstance(merged.get("table_dims"), list):
+        merged["table_dims"] = [list(d) for d in inf["table_dims"]]
+    if inf.get("charts") is not None and merged.get("idx_charts") is None:
+        merged["idx_charts"] = int(inf["charts"] or 0)
+    if not merged.get("max_pt") and float(inf.get("max_pt") or 0.0) > 0:
+        merged["max_pt"] = inf["max_pt"]
+
+
+def enrich_deck_slides_from_ooxml(
+    deck: dict[str, Any],
+    pptx_path: str | Path | None = None,
+    *,
+    cache_root: Path | None = None,
+) -> dict[str, Any]:
+    """Non-destructively enrich a catalog deck entry's `slides` in-place when its `.pptx` file exists locally.
+
+    The scan is remembered on disk under the deck's ``rel`` (see ``inspect_pptx_slides_ooxml``); ``cache_root``
+    selects the store (default: the vault cache root)."""
     cand = Path(pptx_path) if pptx_path else (Path(deck["path"]) if deck.get("path") else None)
     if cand is None or not cand.is_file():
         return deck
-    inspected = inspect_pptx_slides_ooxml(cand)
+    inspected = inspect_pptx_slides_ooxml(cand, deck_rel=str(deck.get("rel") or "") or None, cache_root=cache_root)
     if not inspected:
         return deck
     new_slides: list[dict[str, Any]] = []
@@ -1688,15 +2971,7 @@ def enrich_deck_slides_from_ooxml(deck: dict[str, Any], pptx_path: str | Path | 
             new_slides.append(s)
             continue
         merged = dict(s)
-        merged["table_cols"] = inf["table_cols"]
-        merged["cxn_sp"] = inf["cxn_sp"]
-        merged["content_pics"] = inf["content_pics"]
-        merged["has_portrait_grid"] = inf["has_portrait_grid"]
-        merged["has_dead_color_block"] = inf["has_dead_color_block"]
-        merged["is_partial_highlight_toc"] = inf["is_partial_highlight_toc"]
-        merged["all_text"] = inf["all_text"]
-        if not merged.get("max_pt") and inf["max_pt"] > 0:
-            merged["max_pt"] = inf["max_pt"]
+        _merge_scan_into_slide(merged, inf)
         new_slides.append(merged)
     out_deck = dict(deck)
     out_deck["slides"] = new_slides
@@ -1889,8 +3164,15 @@ def _find_verified_replacement_slide(
     donor_query: str | None = None,
     cache_dir: Path | None = None,
     expected_polarity: str | None = None,
+    anchor_only: bool = False,
+    allow_synth: bool = True,
 ) -> dict[str, Any]:
-    """Locate the highest-affinity structurally-verified replacement slide in the same color family & stage polarity."""
+    """Locate the highest-affinity structurally-verified replacement slide in the same color family & stage polarity.
+
+    `anchor_only=True` (single-template decks) restricts candidates to the anchor deck itself. When nothing fits,
+    a single-master deck asking for a TOC / divider / closing falls back to an anchor base page
+    (`source_role="anchor_synth"`) only with `allow_synth`; otherwise `NoEligibleSlideError` is raised.
+    """
     from .cool_bank import (
         COMPATIBLE_FAMILIES,
         SCENE_ALIASES,
@@ -1912,6 +3194,7 @@ def _find_verified_replacement_slide(
     if mode == "flagship_3d":
         ms_root = _resolve_ms_root(cache_dir)
         bank = load_cool_bank(cache_dir)
+        mark_divider_continuations(bank, cache_dir)
         manifest = load_cool_manifest(cache_dir)
         cap_lookup = {(c.get("orig_rel"), int(c.get("p", 0))): c for c in (manifest.get("capsules") or [])}
         deck_slim_lookup = {d.get("orig_rel"): d for d in (manifest.get("decks") or [])}
@@ -1926,14 +3209,21 @@ def _find_verified_replacement_slide(
 
         scored: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
         for d in bank.get("decks", []):
+            if anchor_only and not donor_query and not (
+                (anchor_rel and d.get("rel") == anchor_rel) or d.get("name") == anchor_deck_meta.get("name")
+            ):
+                continue
+            if d.get("blocked") and d.get("rel") != anchor_rel and not donor_query:
+                continue  # never borrow from a blocked template (the deck's own anchor stays usable)
             if donor_query and donor_query.lower() not in (d.get("name", "") + " " + d.get("rel", "")).lower():
                 continue
-            if not donor_query:
-                if single_master_locked and not (
-                    (anchor_rel and d.get("rel") == anchor_rel)
-                    or (anchor_name and d.get("name") == anchor_name)
-                ):
-                    continue
+            if not donor_query and single_master_locked and not (
+                (anchor_rel and d.get("rel") == anchor_rel)
+                or (anchor_name and d.get("name") == anchor_name)
+            ):
+                continue  # single-master deck: replacement pages come from the anchor template only
+            if not donor_query and not anchor_only:
+                # The anchor deck itself (anchor_only) always matches its own family / polarity / size.
                 if d.get("color_family") not in compat_fams:
                     continue
                 if _effective_deck_polarity(d) != target_pol:
@@ -1943,16 +3233,24 @@ def _find_verified_replacement_slide(
             same_anchor_b = 14.0 if d.get("rel") == anchor_rel else 0.0
             exact_fam_b = 18.0 if d.get("color_family") == resolved_style else 0.0
             has_cap_deck = d.get("rel")
+            foreign_struct = (
+                canon_sc in ("toc", "section_divider", "closing") and anchor_entry is not None
+                and d.get("rel") != anchor_rel and not donor_query
+            )
             for s in d.get("slides", []):
                 pno = int(s["p"])
                 if (d["name"], pno) in excluded_pairs or (d["rel"], pno) in excluded_pairs:
                     continue
                 if not slide_meta_satisfies_scene(s, canon_sc, mode="flagship_3d"):
                     continue
+                # A swapped-in TOC / divider / closing from another template obeys the planner's borrowing rule
+                # (same colour and stage, same imagery, no photo; donor_style).
+                if foreign_struct and not structure_donor_verdict(anchor_entry, d, pno, scene=canon_sc)[0]:
+                    continue
                 aff = _slide_matches_scene(s, canon_sc)
                 if aff <= 0:
                     continue
-                if canon_sc == "comparison_table" and not s.get("tables"):
+                if canon_sc == "comparison_table" and not comparison_table_count(s):
                     aff -= 35.0
                 if canon_sc in ("market_charts", "experimental_results") and not s.get("charts"):
                     aff -= 28.0
@@ -1960,7 +3258,7 @@ def _find_verified_replacement_slide(
                 scored.append((aff + same_anchor_b + exact_fam_b + cap_b, d, s))
 
         if not scored:
-            if single_master_locked and canon_sc in ("toc", "section_divider", "closing") and anchor_entry:
+            if allow_synth and single_master_locked and canon_sc in ("toc", "section_divider", "closing") and anchor_entry:
                 vp_anc = (deck_slim_lookup.get(anchor_entry["rel"]) or {}).get("vault_path")
                 if vp_anc:
                     local_anc = MSCoolVault(cache_dir=ms_root).fetch_file(vp_anc, timeout=240)
@@ -1978,23 +3276,26 @@ def _find_verified_replacement_slide(
                         "target_scene": canon_sc,
                         "source_role": "anchor_synth",
                     }
-            raise ValueError(f"No structurally verified flagship slide found for scene={target_scene!r}, style={resolved_style!r}")
+            raise NoEligibleSlideError(f"No structurally verified flagship slide found for scene={target_scene!r}, style={resolved_style!r}")
         scored.sort(key=lambda x: -x[0])
         vault = MSCoolVault(cache_dir=ms_root)
         for _sc_val, win_d, win_s in scored:
             pno_w = int(win_s["p"])
             cap_hit = cap_lookup.get((win_d["rel"], pno_w))
-            if cap_hit and cap_hit.get("vault_path"):
-                local_src = vault.fetch_file(cap_hit["vault_path"], timeout=120)
-                src_slide_idx = 1
-            else:
-                vp = (deck_slim_lookup.get(win_d["rel"]) or {}).get("vault_path")
-                if not vp:
-                    continue
-                local_src = vault.fetch_file(vp, timeout=240)
-                src_slide_idx = pno_w
-
-            pol = _inspect_pptx_slide_polarity(local_src, src_slide_idx)
+            try:
+                if cap_hit and cap_hit.get("vault_path"):
+                    local_src = vault.fetch_file(cap_hit["vault_path"], timeout=120)
+                    src_slide_idx = 1
+                else:
+                    vp = (deck_slim_lookup.get(win_d["rel"]) or {}).get("vault_path")
+                    if not vp:
+                        continue
+                    local_src = vault.fetch_file(vp, timeout=240)
+                    src_slide_idx = pno_w
+                pol = _inspect_pptx_slide_polarity(local_src, src_slide_idx)
+            except (VaultError, zipfile.BadZipFile, KeyError, OSError, ET.XMLSyntaxError):
+                continue  # a broken or unreachable package: try the next candidate
+            # Re-check the page on the real file (table columns, content photos, dead colour blocks, TOC highlight).
             live_inf = inspect_pptx_slides_ooxml(local_src).get(src_slide_idx)
             if live_inf and not slide_meta_satisfies_scene({**win_s, **live_inf}, canon_sc, mode="flagship_3d"):
                 continue
@@ -2017,28 +3318,34 @@ def _find_verified_replacement_slide(
                 "target_scene": canon_sc,
                 "source_role": "anchor" if win_d["rel"] == anchor_rel else "donor",
             }
-        raise ValueError(
+        raise NoEligibleSlideError(
             f"No polarity-compatible structurally verified flagship slide found for scene={target_scene!r}, style={resolved_style!r}, polarity={target_pol!r}"
         )
 
     # Scientific mode
     hf_root = _resolve_hf_root(cache_dir)
     s_bank = build_or_load_scientific_bank(cache_dir)
+    mark_divider_continuations(s_bank, cache_dir)
     anchor_rel_s = str(anchor_deck_meta.get("rel") or "")
     anchor_name_s = str(anchor_deck_meta.get("name") or "")
     single_master_locked_s = bool(anchor_deck_meta.get("single_master_locked"))
     scored_s: list[tuple[float, dict[str, Any], dict[str, Any]]] = []
     for d in s_bank.get("decks", []):
+        if anchor_only and not donor_query and not (
+            (anchor_rel_s and d.get("rel") == anchor_rel_s) or d.get("name") == anchor_deck_meta.get("name")
+        ):
+            continue
+        if d.get("blocked") and d.get("rel") != anchor_rel_s and not donor_query:
+            continue  # never borrow from a blocked template (the deck's own anchor stays usable)
         if donor_query and donor_query.lower() not in (d.get("name", "") + " " + d.get("rel", "")).lower():
             continue
-        if not donor_query:
-            if single_master_locked_s and not (
-                (anchor_rel_s and d.get("rel") == anchor_rel_s)
-                or (anchor_name_s and d.get("name") == anchor_name_s)
-            ):
-                continue
-            if d.get("color_family") != resolved_style:
-                continue
+        if not donor_query and single_master_locked_s and not (
+            (anchor_rel_s and d.get("rel") == anchor_rel_s)
+            or (anchor_name_s and d.get("name") == anchor_name_s)
+        ):
+            continue  # single-master deck: replacement pages come from the anchor template only
+        if not donor_query and not anchor_only and d.get("color_family") != resolved_style:
+            continue
         d_enriched = enrich_deck_slides_from_ooxml(d)
         same_a_b = 14.0 if d_enriched.get("rel") == anchor_rel_s else 0.0
         for s in d_enriched.get("slides", []):
@@ -2050,14 +3357,14 @@ def _find_verified_replacement_slide(
             aff = _sci_slide_affinity(s, canon_sc, deck=d_enriched)
             if aff <= 0:
                 continue
-            if canon_sc == "comparison_table" and int(s.get("tables", 0) or 0) < 1:
+            if canon_sc == "comparison_table" and comparison_table_count(s) < 1:
                 aff -= 35.0
-            if canon_sc in ("market_charts", "experimental_results") and int(s.get("charts", 0) or 0) < 1:
+            if canon_sc in ("market_charts", "experimental_results") and chart_count(s) < 1:
                 aff -= 25.0
             scored_s.append((aff + same_a_b, d_enriched, s))
 
     if not scored_s:
-        if single_master_locked_s and canon_sc in ("toc", "section_divider", "closing"):
+        if allow_synth and single_master_locked_s and canon_sc in ("toc", "section_divider", "closing"):
             anc_s = next(
                 (d for d in s_bank.get("decks", []) if (anchor_rel_s and d.get("rel") == anchor_rel_s) or (anchor_name_s and d.get("name") == anchor_name_s)),
                 None,
@@ -2080,14 +3387,17 @@ def _find_verified_replacement_slide(
                     "target_scene": canon_sc,
                     "source_role": "anchor_synth",
                 }
-        raise ValueError(f"No structurally verified scientific slide found for scene={target_scene!r}, palette={resolved_style!r}")
+        raise NoEligibleSlideError(f"No structurally verified scientific slide found for scene={target_scene!r}, palette={resolved_style!r}")
     scored_s.sort(key=lambda x: -x[0])
     sci_want_dark = expected_polarity == "dark"
     for _sc_val, win_d, win_s in scored_s:
         cand_p = Path(win_d["path"]) if win_d.get("path") else (hf_root / Path(win_d["rel"]))
-        if not (cand_p.is_file() and cand_p.stat().st_size > 0):
-            cand_p = HFScientificVault(cache_dir=hf_root).fetch_file(win_d["rel"], timeout=120)
-        pol = _inspect_pptx_slide_polarity(cand_p, int(win_s["p"]))
+        try:
+            if not (cand_p.is_file() and cand_p.stat().st_size > 0):
+                cand_p = HFScientificVault(cache_dir=hf_root).fetch_file(win_d["rel"], timeout=120)
+            pol = _inspect_pptx_slide_polarity(cand_p, int(win_s["p"]))
+        except (VaultError, zipfile.BadZipFile, KeyError, OSError, ET.XMLSyntaxError):
+            continue  # a broken or unreachable package: try the next candidate
         live_inf_s = inspect_pptx_slides_ooxml(cand_p).get(int(win_s["p"]))
         if live_inf_s and not slide_meta_satisfies_scene({**win_s, **live_inf_s}, canon_sc, mode="scientific"):
             continue
@@ -2106,7 +3416,7 @@ def _find_verified_replacement_slide(
             "target_scene": canon_sc,
             "source_role": "anchor" if win_d["rel"] == anchor_rel_s else "donor",
         }
-    raise ValueError(f"No polarity-compatible scientific slide found for scene={target_scene!r}, palette={resolved_style!r}")
+    raise NoEligibleSlideError(f"No polarity-compatible scientific slide found for scene={target_scene!r}, palette={resolved_style!r}")
 
 
 def _find_custom_template_replacement_slide(
@@ -2157,7 +3467,7 @@ def _find_custom_template_replacement_slide(
         scored_custom.append((sc_bonus + tb_bonus + ch_bonus + slot_bonus, s))
 
     if not scored_custom:
-        raise LookupError(
+        raise NoEligibleSlideError(
             f"自定义模板 {tpl_name} 中未找到满足场景 '{eff_scene}' 的其他可用候选页（已拒绝跨库混入外部模板）"
         )
 
@@ -2175,6 +3485,85 @@ def _find_custom_template_replacement_slide(
     }
 
 
+def _swap_history_pairs(contract: dict[str, Any], slide_num: int) -> set[tuple[str, int]]:
+    """(deck, page) pairs this slide held before earlier swaps (``contract["swap_history"]``)."""
+    out: set[tuple[str, int]] = set()
+    for item in (contract.get("swap_history") or {}).get(str(slide_num)) or []:
+        try:
+            out.add((str(item[0]), int(item[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+_SWAP_MAX_CANDIDATES = 4  # pages tried before giving up when candidates keep failing Package.validate
+
+# swap-slide --scene X with no fitting page: the nearest content scenes, tried in order on the same template.
+# Structural pages (cover / TOC / divider / closing) never fall back to a content page.
+_SWAP_NEAR_SCENES: dict[str, tuple[str, ...]] = {
+    "pain_points": ("comparison_table", "core_advantages", "tech_architecture", "general_layout"),
+    "core_advantages": ("tech_architecture", "case_impact", "general_layout"),
+    "advantages": ("tech_architecture", "general_layout"),
+    "case_impact": ("core_advantages", "tech_architecture", "general_layout"),
+    "comparison_table": ("pain_points", "general_layout"),
+    "market_charts": ("experimental_results", "general_layout"),
+    "experimental_results": ("market_charts", "general_layout"),
+    "timeline_roadmap": ("process_workflow", "general_layout"),
+    "process_workflow": ("method_pipeline", "timeline_roadmap", "tech_architecture", "general_layout"),
+    "method_pipeline": ("process_workflow", "tech_architecture", "general_layout"),
+    "tech_architecture": ("core_advantages", "process_workflow", "general_layout"),
+    "team_org": ("core_advantages", "general_layout"),
+    "product_showcase": ("tech_architecture", "general_layout"),
+}
+_SWAP_NO_FALLBACK = frozenset({"cover", "toc", "section_divider", "closing"})
+
+
+def _swap_fallback_plan(mode: str, target_scene: str, custom: bool) -> list[tuple[str, bool]]:
+    """``(scene, allow_sibling_template)`` to try after ``target_scene`` found no page: the nearest scenes on the
+    same template, then (scientific decks only) the asked scene on a sibling template of the same palette."""
+    if not target_scene or target_scene in _SWAP_NO_FALLBACK:
+        return []
+    plan = [(s, False) for s in dict.fromkeys(_SWAP_NEAR_SCENES.get(target_scene, ("general_layout",))) if s != target_scene]
+    if mode == "scientific" and not custom:
+        plan.append((target_scene, True))
+    return plan
+
+
+def _rejected_on_other_slides(contract: dict[str, Any], slide_num: int) -> set[tuple[str, int]]:
+    """(deck, page) pairs swapped out of any OTHER slide of this deck: a page rejected on one slide (dense dashboard,
+    broken connectors) is the last choice for another, not the first."""
+    out: set[tuple[str, int]] = set()
+    for key, items in (contract.get("swap_history") or {}).items():
+        if str(key) == str(slide_num) or not isinstance(items, list):
+            continue
+        for item in items:
+            try:
+                out.add((str(item[0]), int(item[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+    return out
+
+
+def _slide_validate_codes(data: bytes, slide_num: int) -> Counter:
+    """`Package.validate` error codes on one slide and the parts it owns (rels, charts, media, its layout)."""
+    from ..ooxml.package import Package, rels_path  # noqa: PLC0415
+
+    try:
+        pkg = Package(data)
+        errors = pkg.validate()
+        slides = pkg.slides()
+    except Exception:  # noqa: BLE001 - an unreadable package is itself a failure
+        return Counter({"PACKAGE_UNREADABLE": 1})
+    if not 1 <= slide_num <= len(slides):
+        return Counter()
+    part = slides[slide_num - 1]
+    own = {part, rels_path(part)}
+    for rel in pkg.relationships(part):
+        if not rel["external"] and rel["resolved"]:
+            own |= {rel["resolved"], rels_path(rel["resolved"])}
+    return Counter(str(e.get("code")) for e in errors if str(e.get("part") or "") in own)
+
+
 def swap_single_slide_in_assembled(
     assembled_pptx: str | Path,
     contract_path: str | Path,
@@ -2185,8 +3574,137 @@ def swap_single_slide_in_assembled(
     spec_template_path: str | Path | None = None,
     cache_dir: Path | None = None,
     extra_excluded: set[tuple[str, int]] | None = None,
+    scene_fallback: bool = True,
+    allow_sibling: bool = False,
 ) -> dict[str, Any]:
-    """Hot-swap a single slide (1-based `slide_num`) inside `assembled.pptx`, preserving all other slides untouched."""
+    """Hot-swap a single slide (1-based `slide_num`) inside `assembled.pptx`, preserving all other slides untouched.
+
+    Candidate order: pages not used in the deck and not swapped out of another slide first (a page this deck already
+    rejected elsewhere only when nothing else fits). A candidate whose page adds `Package.validate` errors (a
+    connector glued to a missing shape, an unbound relationship ...) is rolled back and the next one tried, so the
+    swap never hands back a page PowerPoint may refuse; the result lists such pages in ``skipped_candidates``.
+
+    When ``target_scene`` finds no page, the nearest content scenes are tried on the same template, then (scientific
+    decks) the asked scene on a sibling template of the same palette (``_swap_fallback_plan``); the result's
+    ``scene_fallback`` says which. ``allow_sibling`` lifts the single-template lock for one try."""
+    pptx_p = Path(assembled_pptx).resolve()
+    c_p = Path(contract_path).resolve()
+    st_p = Path(spec_template_path).resolve() if spec_template_path else (c_p.parent / "spec_template.json")
+    try:
+        contract0 = json.loads(c_p.read_text(encoding="utf-8"))
+        before_bytes = pptx_p.read_bytes()
+    except (OSError, ValueError):
+        contract0, before_bytes = None, b""
+    if not isinstance(contract0, dict) or not before_bytes:
+        # Broken / missing input: the single swap raises the documented error.
+        return _swap_single_slide_once(
+            assembled_pptx, contract_path, slide_num=slide_num, target_scene=target_scene, donor_query=donor_query,
+            spec_template_path=spec_template_path, cache_dir=cache_dir, extra_excluded=extra_excluded,
+        )
+    if scene_fallback and target_scene and not donor_query:
+        one = dict(slide_num=slide_num, donor_query=donor_query, spec_template_path=spec_template_path,
+                   cache_dir=cache_dir, extra_excluded=extra_excluded, scene_fallback=False)
+        try:
+            return swap_single_slide_in_assembled(assembled_pptx, contract_path, target_scene=target_scene, **one)
+        except NoEligibleSlideError as exc0:
+            tried: list[str] = []
+            for alt_scene, sib in _swap_fallback_plan(
+                str(contract0.get("mode") or "flagship_3d"), str(target_scene), bool(contract0.get("custom_user_template"))
+            ):
+                try:
+                    res_f = swap_single_slide_in_assembled(
+                        assembled_pptx, contract_path, target_scene=alt_scene, allow_sibling=sib, **one
+                    )
+                except NoEligibleSlideError:
+                    tried.append(f"{alt_scene}（同色系其他模板）" if sib else alt_scene)
+                    continue
+                res_f["scene_fallback"] = {
+                    "asked": target_scene,
+                    "used": alt_scene,
+                    "sibling_template": sib,
+                    "tried_before": tried,
+                    "note": (
+                        f"本模板没有合格的 {target_scene} 页，借了同色系模板 {res_f.get('new_source', '')} 的同场景页；"
+                        "它的页眉和配图是那套模板的，渲染后看一眼，不协调就删掉这页或换 --scene"
+                        if sib else
+                        f"本模板没有合格的 {target_scene} 页，换成最接近的 {alt_scene} 版式；按新页的槽位填写"
+                    ),
+                }
+                return res_f
+            raise NoEligibleSlideError(
+                f"{exc0}；也试了相近版式 {'、'.join(tried) or '（无）'}，都没有合格页"
+            ) from exc0
+    snap = {p: (p.read_bytes() if p.is_file() else None) for p in (pptx_p, c_p, st_p)}
+
+    def _restore() -> None:
+        for p, data in snap.items():
+            if data is not None:
+                p.write_bytes(data)
+
+    before = _slide_validate_codes(before_bytes, slide_num)
+    base_excl = set(extra_excluded or set())
+    rejected = _rejected_on_other_slides(contract0, slide_num) - base_excl
+    prefer_fresh = bool(rejected)
+    failed: set[tuple[str, int]] = set()
+    skipped: list[dict[str, Any]] = []
+    while len(skipped) < _SWAP_MAX_CANDIDATES:
+        excl = base_excl | failed | (rejected if prefer_fresh else set())
+        try:
+            res = _swap_single_slide_once(
+                pptx_p, c_p, slide_num=slide_num, target_scene=target_scene, donor_query=donor_query,
+                spec_template_path=spec_template_path, cache_dir=cache_dir, extra_excluded=excl,
+                allow_sibling=allow_sibling,
+            )
+        except NoEligibleSlideError as exc:
+            _restore()
+            if prefer_fresh:
+                prefer_fresh = False  # every fresh page is used up: a page rejected on another slide may still fit
+                continue
+            if skipped:
+                raise NoEligibleSlideError(
+                    f"{exc}；另有 {len(skipped)} 个候选页换上后校验不过，已撤回："
+                    + "；".join(f"{s['source']}（{'、'.join(s['validate_errors'])}）" for s in skipped)
+                ) from exc
+            raise
+        new_codes = _slide_validate_codes(pptx_p.read_bytes(), slide_num) - before
+        try:
+            new_c = json.loads(c_p.read_text(encoding="utf-8"))
+            sc = next(x for x in new_c.get("slide_scenes") or [] if int(x.get("slide", 0)) == slide_num)
+            new_pair: tuple[str, int] | None = (str(sc.get("deck_name") or ""), int(sc.get("orig_p") or 0))
+        except (OSError, ValueError, StopIteration):
+            new_pair = None
+        if not new_codes:
+            if skipped:
+                res["skipped_candidates"] = skipped
+            if new_pair in rejected:
+                res["reused_rejected_page_note"] = (
+                    "没有别的合格页，用了本套在别的页被换掉过的版式；渲染后看一眼这页"
+                )
+            return res
+        _restore()
+        skipped.append({"source": str(res.get("new_source") or ""), "validate_errors": sorted(new_codes)})
+        if new_pair is None:
+            raise NoEligibleSlideError(f"换上的页校验不过（{'、'.join(sorted(new_codes))}），已撤回")
+        failed.add(new_pair)
+    raise NoEligibleSlideError(
+        f"试了 {len(skipped)} 个候选页，换上后都校验不过，已撤回："
+        + "；".join(f"{s['source']}（{'、'.join(s['validate_errors'])}）" for s in skipped)
+    )
+
+
+def _swap_single_slide_once(
+    assembled_pptx: str | Path,
+    contract_path: str | Path,
+    *,
+    slide_num: int,
+    target_scene: str | None = None,
+    donor_query: str | None = None,
+    spec_template_path: str | Path | None = None,
+    cache_dir: Path | None = None,
+    extra_excluded: set[tuple[str, int]] | None = None,
+    allow_sibling: bool = False,
+) -> dict[str, Any]:
+    """One hot-swap of slide `slide_num` (see `swap_single_slide_in_assembled`, which validates and retries)."""
     pptx_p = Path(assembled_pptx).resolve()
     c_p = Path(contract_path).resolve()
     old_contract = json.loads(c_p.read_text(encoding="utf-8"))
@@ -2205,7 +3723,7 @@ def swap_single_slide_in_assembled(
     cur_meta = next((x for x in slide_scenes if int(x.get("slide", 0)) == slide_num), {})
     eff_scene = target_scene or str(cur_meta.get("target_scene") or "general_layout")
 
-    excluded: set[tuple[str, int]] = set(extra_excluded or set())
+    excluded: set[tuple[str, int]] = set(extra_excluded or set()) | _swap_history_pairs(old_contract, slide_num)
     for item in slide_scenes:
         dn = str(item.get("deck_name") or "")
         op = int(item.get("orig_p") or 0)
@@ -2240,28 +3758,81 @@ def swap_single_slide_in_assembled(
             excluded_pairs=excluded,
         )
     else:
-        rep = _find_verified_replacement_slide(
-            mode=mode,
-            target_scene=eff_scene,
-            resolved_style=resolved_style,
-            anchor_deck_meta=anchor_meta,
-            excluded_pairs=excluded,
-            donor_query=donor_query,
-            cache_dir=cache_dir,
-            expected_polarity="dark" if want_dark_stage else ("light" if mode == "flagship_3d" else None),
-        )
+        policy = old_contract.get("assembly_policy") or {}
+        anchor_only = bool(policy.get("anchor_only")) and not donor_query and not allow_sibling
+        find_kwargs: dict[str, Any] = {
+            "mode": mode,
+            "target_scene": eff_scene,
+            "resolved_style": resolved_style,
+            # last-resort fallback: a sibling template of the same palette may lend the page (re-shelled as a
+            # donor); the deck's own anchor_deck record keeps its lock
+            "anchor_deck_meta": {**anchor_meta, "single_master_locked": False} if allow_sibling else anchor_meta,
+            "donor_query": donor_query,
+            "cache_dir": cache_dir,
+            "expected_polarity": "dark" if want_dark_stage else ("light" if mode == "flagship_3d" else None),
+            "anchor_only": anchor_only,
+        }
+        try:
+            # Single-template decks first try re-using a real anchor layout (below) before an anchor base page.
+            rep = _find_verified_replacement_slide(excluded_pairs=excluded, allow_synth=not anchor_only, **find_kwargs)
+        except NoEligibleSlideError:
+            if not anchor_only:
+                raise
+            # Single-template deck with every fitting anchor page already placed: allow re-using one of
+            # the anchor's own layouts (but never the page being replaced) instead of mixing in other decks.
+            # ... nor any page this slide already had: a second swap must not hand back the first one.
+            cur_pair = (str(cur_meta.get("deck_name") or ""), int(cur_meta.get("orig_p") or 0))
+            rep = _find_verified_replacement_slide(
+                excluded_pairs={cur_pair} | _swap_history_pairs(old_contract, slide_num) | set(extra_excluded or set()),
+                **find_kwargs,
+            )
+            if rep.get("source_role") != "anchor_synth":
+                rep = {**rep, "reused_layout": True}
+
+    pal_block = old_contract.get("designer_palette")
+    if not (isinstance(pal_block, dict) and isinstance(pal_block.get("palette"), dict)):
+        pal_block = None
 
     with tempfile.TemporaryDirectory(prefix="openppt_swap_") as td:
         snap_pptx = Path(td) / "prev_assembled.pptx"
         shutil.copy2(pptx_p, snap_pptx)
+        mapper = None
+        if pal_block is not None and not is_custom_tpl:
+            # Re-coloured deck: the incoming page still has template colours. Map it once in a copy of its source
+            # file before composing; everything taken from the assembled deck is already mapped and must not be
+            # mapped again (the mapping is not idempotent). A page of the anchor template reuses the deck's
+            # colour analysis so it lands on the same roles.
+            from ..palette_design import PaletteMapper, apply_designer_palette, resolve_designer_palette
+
+            pal_obj = resolve_designer_palette(str(pal_block["palette"]["key"]))
+            if pal_block.get("analysis"):
+                mapper = PaletteMapper(pal_block["analysis"], pal_obj)
+            if Path(rep["src"]).resolve() != Path(pptx_p).resolve():
+                same_template = str(rep.get("deck_name") or "") == str((anchor_meta or {}).get("name") or "")
+                mapped_src = Path(td) / "incoming_mapped.pptx"
+                apply_designer_palette(
+                    rep["src"],
+                    mapped_src,
+                    pal_obj,
+                    analysis=pal_block.get("analysis") if same_template else None,
+                    only_slides={int(rep["slide"])},
+                )
+                rep = {**rep, "src": str(mapped_src)}
         seq: list[dict[str, Any]] = []
         for idx in range(1, total_slides + 1):
             if idx == slide_num:
                 # For vault swaps from external/capsule files, mark source_role='donor' during shell harmonization
                 # so anchor dark backdrop & top chrome are always unified onto the replacement slide.
+                # A page of the anchor template taken from the full template file keeps its own header and
+                # backdrop; pages from other templates or single-slide capsules are re-shelled as donors.
+                from_anchor_file = (
+                    rep.get("source_role") == "anchor"
+                    and int(rep["slide"]) == int(rep["orig_p"])
+                    and _deck_has_source_layout(rep["src"], int(rep["slide"]), snap_pptx)
+                )
                 eff_role = (
                     rep["source_role"]
-                    if (is_custom_tpl or rep.get("source_role") == "anchor_synth")
+                    if (is_custom_tpl or from_anchor_file or rep.get("source_role") == "anchor_synth")
                     else ("donor" if Path(rep["src"]).resolve() != snap_pptx.resolve() else rep["source_role"])
                 )
                 seq.append({
@@ -2300,6 +3871,12 @@ def swap_single_slide_in_assembled(
         compose_pure_ooxml(recipe, pptx_p)
         if not is_custom_tpl:
             h_spec = auto_build_harmonize_spec(pptx_p, seq, chapters=None, mode=mode)
+            if mapper is not None:
+                # Navigation tabs are re-styled on every page with the harmonizer's stock colours; use the colours
+                # they were mapped to when the deck was re-coloured.
+                for col_key in ("active_col", "inactive_col"):
+                    if h_spec.get(col_key):
+                        h_spec[col_key] = mapper.map_hex(str(h_spec[col_key]))
             harmonize_assembled_shell(pptx_p, pptx_p, h_spec)
             _ensure_swapped_slide_stage_polarity(
                 pptx_p,
@@ -2307,7 +3884,11 @@ def swap_single_slide_in_assembled(
                 want_dark=want_dark_stage,
                 ref_dark_hex=ref_dark_hex,
             )
-            if mode == "scientific" or (rep["color_family"] and rep["color_family"] != (anchor_meta.get("color_family") or resolved_style)):
+            # A re-coloured deck has no template hue left to align to; the incoming page was mapped above.
+            if pal_block is None and (
+                mode == "scientific"
+                or (rep["color_family"] and rep["color_family"] != (anchor_meta.get("color_family") or resolved_style))
+            ):
                 align_donor_slides_to_anchor_hue(pptx_p, pptx_p, seq)
 
     # Refresh contract & spec_template while preserving deck-level metadata
@@ -2318,6 +3899,30 @@ def swap_single_slide_in_assembled(
     new_contract["resolved_style"] = resolved_style
     new_contract["font_profile"] = font_profile
     new_contract["anchor_deck"] = anchor_meta
+    # Chapters keep the swapped TOC / divider pre-filled; the outline block keeps the `rewrite` outline gate (a swap
+    # keeps the page count, so its page map stays valid).
+    for keep_key in (
+        "assembly_policy", "designer_palette", "palette_style", "chapters", "chapter_count", "outline",
+        "chapter_label_slots",
+    ):
+        if old_contract.get(keep_key) is not None:
+            new_contract[keep_key] = old_contract[keep_key]
+    hist = {str(k): list(v) for k, v in (old_contract.get("swap_history") or {}).items() if isinstance(v, list)}
+    prev_pair = [str(cur_meta.get("deck_name") or ""), int(cur_meta.get("orig_p") or 0)]
+    if prev_pair[1] > 0 and prev_pair not in hist.setdefault(str(slide_num), []):
+        hist[str(slide_num)].append(prev_pair)
+    new_contract["swap_history"] = hist
+    anchor_name = str((anchor_meta or {}).get("name") or "")
+    if not is_custom_tpl and anchor_name and str(rep.get("deck_name") or "") not in ("", anchor_name):
+        # An explicit swap from another template is an opt-in to one borrowed page: record it in the policy so
+        # the scorer treats it as accepted mixing rather than a silent one.
+        # Only this deck is accepted; later automatic swaps stay on the anchor template.
+        pol = dict(new_contract.get("assembly_policy") or {})
+        accepted = list(pol.get("accepted_donor_decks") or [])
+        if rep["deck_name"] not in accepted:
+            accepted.append(rep["deck_name"])
+        pol["accepted_donor_decks"] = accepted
+        new_contract["assembly_policy"] = pol
 
     updated_scenes: list[dict[str, Any]] = []
     for idx in range(1, total_slides + 1):
@@ -2327,6 +3932,7 @@ def swap_single_slide_in_assembled(
                 "target_scene": rep["target_scene"],
                 "deck_name": rep["deck_name"],
                 "orig_p": int(rep["orig_p"]),
+                "source_role": str(rep.get("source_role") or ""),
             })
         else:
             prev_sc = next((x for x in slide_scenes if int(x.get("slide", 0)) == idx), {"slide": idx, "target_scene": "general_layout", "deck_name": "", "orig_p": idx})
@@ -2336,7 +3942,7 @@ def swap_single_slide_in_assembled(
         new_contract,
         topic=topic,
         mode=mode,
-        style=resolved_style,
+        style=str(new_contract.get("palette_style") or resolved_style),
         anchor_hue=None,
     )
     c_p.write_text(json.dumps(new_contract, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2351,6 +3957,12 @@ def swap_single_slide_in_assembled(
             existing_tpl["slides"] = existing_slides
             existing_tpl["sync_groups"] = new_spec_tpl.get("sync_groups", {})
             existing_tpl["required_visuals"] = new_spec_tpl.get("required_visuals", [])
+            # numbering.content_titles names this page's title slot: the new page's slot ids differ.
+            from ..rewriter.slot_semantics import refresh_numbering_title
+
+            refresh_numbering_title(
+                existing_tpl.get("numbering"), slide_num, existing_slides[str(slide_num)], new_spec_tpl.get("numbering")
+            )
             st_p.write_text(json.dumps(existing_tpl, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             st_p.write_text(json.dumps(new_spec_tpl, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2359,6 +3971,26 @@ def swap_single_slide_in_assembled(
 
     swapped_slide_tpl = (new_spec_tpl.get("slides") or {}).get(str(slide_num), {})
     swapped_visuals = [rv for rv in (new_spec_tpl.get("required_visuals") or []) if int(rv.get("slide", 0)) == slide_num]
+    # Synced slots (nav labels, same-spot twin copies) are filled through rewrite_spec["sync"], not per slide.
+    touched = {
+        str(g.get("group_id"))
+        for g in new_contract.get("sync_groups") or []
+        if any(int(o.get("slide", 0) or 0) == slide_num for o in g.get("occurrences") or [])
+    }
+    swapped_sync = {k: v for k, v in (new_spec_tpl.get("sync_groups") or {}).items() if k in touched}
+    reuse_note: dict[str, Any] = {}
+    if rep.get("reused_layout"):
+        twins = [
+            int(sc.get("slide", 0))
+            for sc in slide_scenes
+            if int(sc.get("slide", 0) or 0) != slide_num
+            and str(sc.get("deck_name") or "") == str(rep.get("deck_name") or "")
+            and int(sc.get("orig_p") or 0) == int(rep["orig_p"])
+        ]
+        reuse_note = {
+            "reused_layout": True,
+            "note": "模板里没有未用过的合格页，复用了本套已有的同一版式" + (f"（与第 {twins} 页相同）" if twins else ""),
+        }
     return {
         "status": "swapped",
         "slide": slide_num,
@@ -2370,4 +4002,6 @@ def swap_single_slide_in_assembled(
         "spec_template": str(st_p),
         "new_slide_spec_template": swapped_slide_tpl,
         "new_slide_required_visuals": swapped_visuals,
+        "new_slide_sync_groups": swapped_sync,
+        **reuse_note,
     }

@@ -243,6 +243,30 @@ class Package:
                 seen.add(rel["id"])
                 if not rel["external"] and rel["resolved"] not in self.parts:
                     errors.append({"code": "MISSING_REL_TARGET", "part": name, "target": rel["resolved"]})
+        # A chart / embedded workbook / SmartArt part may belong to one slide only: PowerPoint refuses to open a
+        # package where two slides point at the same chart part.
+        chart_owners: dict[str, str] = {}
+        for name in self.parts:
+            if not re.fullmatch(r"ppt/slides/slide\d+\.xml", name):
+                continue
+            for rel in self.relationships(name):
+                tgt = rel["resolved"]
+                if rel["external"] or not tgt.startswith(("ppt/charts/", "ppt/embeddings/", "ppt/diagrams/")):
+                    continue
+                if tgt in chart_owners and chart_owners[tgt] != name:
+                    errors.append({"code": "SHARED_SLIDE_PART", "part": name, "target": tgt, "other": chart_owners[tgt]})
+                chart_owners.setdefault(tgt, name)
+        # One level down: a chart's userShapes drawing (and its embedded workbook) belongs to that chart only; two
+        # chart copies pointing at one drawing are the same sharing bug one level deeper.
+        sub_owners: dict[str, str] = {}
+        for name in sorted(t for t in chart_owners if t.startswith("ppt/charts/") and t in self.parts):
+            for rel in self.relationships(name):
+                tgt = rel["resolved"]
+                if rel["external"] or not tgt.startswith(("ppt/drawings/", "ppt/embeddings/")):
+                    continue
+                if tgt in sub_owners and sub_owners[tgt] != name:
+                    errors.append({"code": "SHARED_CHART_PART", "part": name, "target": tgt, "other": sub_owners[tgt]})
+                sub_owners.setdefault(tgt, name)
         for name, root in self._roots.items():
             if not name.endswith(".xml"):
                 continue
@@ -260,6 +284,12 @@ class Package:
             for el in root.findall(".//a:stCxn", NS) + root.findall(".//a:endCxn", NS):
                 if el.get("id") not in ids:
                     errors.append({"code": "MISSING_CONNECTOR_TARGET", "part": name})
+        from .pp_blockers import find_powerpoint_blockers  # noqa: PLC0415
+
+        def _live(part: str) -> set[str]:
+            return {r["id"] for r in self.relationships(part) if r["external"] or r["resolved"] in self.parts}
+
+        errors.extend(find_powerpoint_blockers(list(self._roots), self._roots.get, _live))
         defaults: dict[str, str] = {}
         overrides: dict[str, str] = {}
         for el in self.xml("[Content_Types].xml"):

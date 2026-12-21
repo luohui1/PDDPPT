@@ -329,6 +329,7 @@ def test_dark_polarity_donor_guard_and_scientific_toc_divider_deprioritization()
         style="black_gold",
         anchor_query="23-黑金锚点",
         scenes=["cover", "pain_points", "comparison_table", "closing"],
+        max_donors=1,  # donors are opt-in since single-template became the default
         bank=polarity_bank,
         manifest={"decks": [], "capsules": []},
         record_usage=False,

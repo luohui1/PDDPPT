@@ -244,6 +244,20 @@ def _divider_non_num_similarity_64x36(arr_a: np.ndarray, arr_b: np.ndarray) -> t
     return (cos_sim, mae_sim)
 
 
+def cloned_divider_fix(slides: list[int]) -> str:
+    """The exact remedy for chapter dividers cloned from one dense content page."""
+    cmds = "；".join(
+        f"openppt swap-slide <assembled.pptx> --contract <contract.json> --spec-template <spec_template.json> "
+        f"--slide {s} --scene section_divider"
+        for s in sorted(slides)[:4]
+    )
+    return (
+        f"第 {sorted(slides)} 页过渡页是同一张内容密集的模板页克隆的。逐页换成简洁过渡页：{cmds}；"
+        "换不到就重新 assemble：换一个自带原生过渡页的母版，或在大纲里删掉 section_divider 页（章节编号仍按大纲 chapter "
+        "由引擎写）。不要手画色块冒充过渡页"
+    )
+
+
 def analyze_rendered_slides(
     render_dir: str | Path,
     *,
@@ -270,6 +284,19 @@ def analyze_rendered_slides(
 
     anchor_deck_name, unique_deck_count = _extract_anchor_deck_name(eff_scenes, contract)
     max_slide_no = max(s_no for s_no, _ in discovered)
+    # Structurally light slides per the contract (< 6 text slots + content photos): a divider whose photo panel or
+    # textured backdrop makes the render look busy is still a plain divider, and sibling dividers of one design
+    # are supposed to look alike.
+    struct_light: set[int] = set()
+    for sl_c in (contract or {}).get("slides") or [] if isinstance(contract, dict) else []:
+        try:
+            s_c = int(sl_c.get("slide"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        n_txt = len(sl_c.get("slots") or [])
+        n_pic = sum(1 for p_c in sl_c.get("replaceable_pics") or [] if p_c.get("role") == "content_photo")
+        if n_txt + n_pic < 6 and n_pic < 3:
+            struct_light.add(s_c)
 
     lums: list[tuple[int, float]] = []
     full_grads: dict[int, float] = {}
@@ -317,7 +344,9 @@ def analyze_rendered_slides(
             q_br = float(grad[yt_mid:y1, xr0:xr1].mean())
             active_quads = sum(1 for qv in (q_tl, q_tr, q_bl, q_br) if qv >= 2.8)
             edge_occ = float((grad[y0:y1, xl0:xr1] >= 6.0).mean())
-            divider_dense_rendered[idx] = bool(active_quads >= 3 and body_grad >= 3.6 and edge_occ >= 0.14)
+            divider_dense_rendered[idx] = bool(
+                active_quads >= 3 and body_grad >= 3.6 and edge_occ >= 0.14 and idx not in struct_light
+            )
 
         white_box_frac = 0.0
         if med_lum <= 0.32:
@@ -404,6 +433,19 @@ def analyze_rendered_slides(
                 sim_best = max(cos_s, mae_s)
                 if sim_best >= 0.94:
                     cloned_pairs.append((sa, sb, round(sim_best, 3)))
+        # Distinct native divider pages of one deck share a designed look (same photo band): no clone.
+        prov_by_no = {
+            int(r["slide"]): (str(r.get("deck_name") or ""), r.get("orig_p"))
+            for r in (eff_scenes or [])
+            if isinstance(r, dict) and isinstance(r.get("slide"), int) and r.get("orig_p") is not None
+        }
+        cloned_pairs = [
+            (sa, sb, sim) for sa, sb, sim in cloned_pairs
+            if not (
+                sa in prov_by_no and sb in prov_by_no
+                and prov_by_no[sa][0] == prov_by_no[sb][0] and prov_by_no[sa][1] != prov_by_no[sb][1]
+            )
+        ]
         if cloned_pairs:
             involved = sorted({s for sa, sb, _ in cloned_pairs for s in (sa, sb)})
             best_sim = max(sim for _, _, sim in cloned_pairs)
@@ -417,7 +459,7 @@ def analyze_rendered_slides(
                     f"章节过渡页 {involved} 重复克隆同一高密度内容卡片版式 "
                     f"(64x36 渲染像素相似度 {best_sim:.2f} >= 0.94)"
                 ),
-                "action": "将伪章节过渡页替换为极简原生章节过渡页，避免多章重复克隆密集卡片页",
+                "action": cloned_divider_fix(involved),
             })
 
     # Compare inner slides against content-slide median; exempt unified structural transition slides

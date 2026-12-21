@@ -157,7 +157,15 @@ def _clone_element_across_slides(
         old_rid = blip.get(qn("r:embed"))
         if old_rid and old_rid in src_slide_part.rels:
             blob = src_slide_part.related_part(old_rid).blob
-            _, new_rid = dst_slide_part.get_or_add_image_part(io.BytesIO(blob))
+            try:
+                _, new_rid = dst_slide_part.get_or_add_image_part(io.BytesIO(blob))
+            except ValueError:  # a format python-pptx cannot add (e.g. WEBP in a vault master): re-encode as PNG
+                from PIL import Image  # noqa: PLC0415
+
+                png = io.BytesIO()
+                Image.open(io.BytesIO(blob)).save(png, "PNG")
+                png.seek(0)
+                _, new_rid = dst_slide_part.get_or_add_image_part(png)
             blip.set(qn("r:embed"), new_rid)
         for child_b in list(blip):
             if child_b.tag.endswith("}extLst"):
@@ -425,6 +433,10 @@ def auto_detect_anchor_header_chrome(
     return top_header_els if has_text else []
 
 
+# A navigation strip has at least this many tab labels besides its title (fewer is a page header).
+_MIN_NAV_TABS = 3
+
+
 def _infer_nav_subpaths(nav_grp: ET._Element, n_tabs: int = 0) -> Tuple[Optional[str], list[str]]:
     """Heuristically identify center title subpath & all ordered tab subpaths inside any nav group."""
     sub_map = _build_local_idx(nav_grp, "nav")
@@ -512,6 +524,10 @@ def _style_nav_bar_group(
 
     if title_subpath and section_title:
         _write_sp(sub_map.get(f"nav.{title_subpath}"), section_title, 18.0, "FFFFFF", title_font, True)
+    if len(tab_subpaths) < _MIN_NAV_TABS:
+        # Two labels beside a badge ('03' + '产品市场分析' + 'CLICK TO ADD TITLE') are a page header, not a tab strip:
+        # writing chapter 1 and 2 into them put the same two chapter names on every page. The rewriter fills them.
+        return
     for i, sp_key in enumerate(tab_subpaths):
         sp = sub_map.get(f"nav.{sp_key}")
         if sp is None:

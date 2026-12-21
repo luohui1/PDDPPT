@@ -120,13 +120,11 @@ def _clean_flagship_slides() -> list[dict[str, Any]]:
 
 
 def test_dirty_and_garish_anchors_demoted_below_clean_anchors_and_exposed_in_catalog() -> None:
+    # Decks the round-2 render review kept on the dirty list (a defect still visible in the cleaned vault).
     named_dirty_flagship = [
-        "10-高空外墙清洁无人机",
         "15-冠维科技",
         "17-蓝星慧聚",
-        "28-一触即发",
-        "34-汇星",
-        "38-绿之源",
+        "36-矿井",
     ]
     clean_deck = {
         "id": "CLEAN_RESTRAINED",
@@ -852,6 +850,12 @@ def test_end_to_end_same_master_native_synthesis_toc_dividers_closing_contrast_a
     contract_path = tmp_path / f"contract_{mode_str}.json"
     spec_tpl = build_spec_template(contract, contract_path=contract_path)
     spec_tpl["allow_visual_warnings"] = True
+    # The spec template's chart values are 0 placeholders and an all-zero chart is a hard issue (unfilled), so the
+    # filler step writes real numbers, as a model filling the spec would.
+    for sl_spec in spec_tpl["slides"].values():
+        for ch_i, ch_spec in (sl_spec.get("charts") or {}).items():
+            for se_i, ser in enumerate(ch_spec.get("series") or []):
+                ser["values"] = [12.0 + 7.0 * k + 5.0 * se_i + 3.0 * int(ch_i) for k in range(len(ser.get("values") or []))]
     rewritten_pptx = tmp_path / f"rewritten_{mode_str}.pptx"
     rw_res = rewrite_deck_in_place(assembled_pptx, spec_tpl, rewritten_pptx)
     assert rw_res["audit"]["hard_issues"] == 0

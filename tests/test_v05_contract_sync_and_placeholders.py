@@ -502,7 +502,12 @@ def test_blurred_donor_portrait_row_and_avatar_placeholder_slots_auto_hidden(tmp
     spec_tpl = build_spec_template(contract)
     # Cover advisor credit line remains editable
     s1_vals = " ".join(str(v) for v in spec_tpl["slides"]["1"]["slots"].values())
-    assert "指导老师：李四教授" in s1_vals
+    # The slot stays (not hidden); the template's sample names (张三 / 李四) are never echoed back: the value is a
+    # must-fill marker naming the credit fields.
+    credit_sid = next(x["slot_id"] for x in contract["slides"][0]["slots"] if "指导老师" in x["text"])
+    assert credit_sid in spec_tpl["slides"]["1"]["slots"]
+    assert credit_sid not in (spec_tpl["slides"]["1"].get("hide_slots") or [])
+    assert "<必填：" in s1_vals and "指导老师" in s1_vals and "李四" not in s1_vals
 
     # Slide 3 avatar placeholder text boxes are auto-hidden
     s3_sid_by_txt = {s["text"]: s["slot_id"] for s in contract["slides"][2]["slots"]}

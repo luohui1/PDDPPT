@@ -742,6 +742,15 @@ _CHART_TYPES_2D: frozenset[str] = frozenset(CHART_TYPES_2D)
 _BAR2D_TYPES: frozenset[str] = frozenset()
 _HORIZ_BAR_TYPES: frozenset[str] = frozenset({"bar_3d", "progress_bar_2d", "butterfly_25d", "funnel_25d"})
 _CIRCULAR_TYPES: frozenset[str] = frozenset({"pie_3d", "doughnut_2d", "doughnut_kpi", "gauge_half_25d"})
+# Value axes PowerPoint may scale on its own (positions, not lengths); every other cartesian type starts at zero.
+_AUTO_MIN_TYPES: frozenset[str] = frozenset({"radar_2d"})
+
+
+def _safe_float(v: Any) -> float | None:
+    try:
+        return None if v is None or isinstance(v, bool) else float(v)
+    except (TypeError, ValueError):
+        return None
 _XY_NUMERIC_TYPES: frozenset[str] = frozenset({"bubble_2d"})
 _REF_LINE_TYPES: frozenset[str] = frozenset({
     "glow_area_2d",
@@ -2647,6 +2656,14 @@ def _build_chart_xml(
                 wf_ceil = math.ceil((max(wf_tops) * 1.06) / 5.0) * 5.0
                 ET.SubElement(v_sc, C + "max", val=f"{wf_ceil:g}")
                 ET.SubElement(v_sc, C + "min", val=f"{max(0.0, wf_floor):g}")
+        if v_sc.find(C + "min") is None and ct not in _AUTO_MIN_TYPES:
+            # Columns, bars, cylinders, cones and areas encode values as lengths: the axis starts at zero. PowerPoint's
+            # automatic axis lifts the minimum when values sit close together (91.5..97.8 -> 88), which turns a
+            # 6-point gain into a bar five times taller.
+            all_v = [_safe_float(v) for s_o in series_list for v in (s_o.values or [])]
+            all_v = [v for v in all_v if v is not None]
+            if all_v and min(all_v) >= 0.0:
+                ET.SubElement(v_sc, C + "min", val="0")
         ET.SubElement(val_ax, C + "delete", val="1" if ct in ("progress_bar_2d", "funnel_25d") else "0")
         ET.SubElement(val_ax, C + "axPos", val="b" if is_horiz else "l")
         if ct not in ("progress_bar_2d", "funnel_25d"):

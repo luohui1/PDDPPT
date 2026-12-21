@@ -249,6 +249,21 @@ def test_section_divider_whitelist_rejects_cert_shelves_budget_tables_and_clones
     assert "omitted_unsupported_section_divider" in plan_red["sequence_repairs"]
     assert all(int(s["orig_p"]) not in {9, 13, 14, 15, 16, 17} or s["target_scene"] != "section_divider" for s in plan_red["slides"])
 
+    # Borrowing needs a same-family sibling with a real divider that is not a persistent-navbar deck (v0.5.0 holds
+    # those back as divider donors). The local vault decides whether one exists; without it there is nothing to borrow.
+    from openppt.scene_bank.cool_bank import _PERSISTENT_NAVBAR_DECK_RE, _is_real_divider_page
+
+    divider_donors = [
+        d["name"]
+        for d in sb.get("decks") or []
+        if d.get("color_family") == "crimson_award"
+        and d.get("name") != "红色-重点项目结题答辩"
+        and not _PERSISTENT_NAVBAR_DECK_RE.search(f"{d.get('name', '')} {d.get('rel', '')}")
+        and any(_is_real_divider_page(sl, mode="scientific") for sl in d.get("slides") or [])
+    ]
+    if not divider_donors:
+        pytest.skip("local vault has no non-navbar crimson_award deck with a real section divider to borrow")
+
     plan_red_borrow = plan_scientific_deck(
         "仿生多孔骨修复材料结题汇报",
         anchor_query="红色-重点项目结题答辩",

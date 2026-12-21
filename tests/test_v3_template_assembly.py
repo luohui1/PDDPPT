@@ -227,9 +227,15 @@ def test_live_flagship_cli_assemble_rewrite_and_autobinder(tmp_path: Path, capsy
     )
 
     rc_rw = cli_main(["rewrite", str(assembled), "--spec", str(spec_p), "-o", str(final_p)])
-    assert rc_rw == 0
     rw_json = json.loads(capsys.readouterr().out)
-    assert rw_json["audit"]["hard_issues"] == 0
+    # Filler text and no render: the delivery gate may hold the deck on the static title-contrast estimate or on
+    # numbering ('1' typed into single-char slots), never on leaks, fonts or broken parts; every hard item says
+    # where and how to fix it, and the exit code follows the verdict.
+    hard = rw_json["delivery_status"]["hard_list"]
+    assert {h["code"] for h in hard} <= {"unreadable_text", "title_prefix_mixed", "toc_number_mismatch", "divider_number_mismatch"}
+    assert all(h["fix"] and h["slide"] for h in hard)
+    assert rw_json["audit"]["hard_issues"] == len(hard)
+    assert rc_rw == (2 if hard else rw_json["delivery_status"]["exit_code"])
     assert rw_json["audit"]["unverified_fonts"] == []
     assert final_p.is_file()
     assert Package(final_p.read_bytes()).validate() == []
@@ -314,7 +320,9 @@ def test_zero_token_public_cloud_bootstrap_and_lazy_plan(tmp_path: Path, monkeyp
         scenes=["cover", "toc", "experimental_results", "closing"],
         cache_dir=fresh_cache,
     )
-    assert len(sci_plan["slides"]) == 4
+    # Single-template default: a scene the anchor cannot really provide (e.g. no TOC page) is skipped and reported.
+    assert len(sci_plan["slides"]) + len(sci_plan["assembly_policy"]["scene_gaps"]) == 4
+    assert sci_plan["assembly_policy"]["unique_decks"] == 1
     downloaded_pptx = list(fresh_cache.rglob("*.pptx"))
     assert downloaded_pptx == [cap_path]
 

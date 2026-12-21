@@ -1,0 +1,2992 @@
+{
+ "mode": "scientific",
+ "slide_scenes": [
+  {
+   "slide": 1,
+   "target_scene": "cover",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 1
+  },
+  {
+   "slide": 2,
+   "target_scene": "toc",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 2
+  },
+  {
+   "slide": 3,
+   "target_scene": "section_divider",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 3
+  },
+  {
+   "slide": 4,
+   "target_scene": "pain_points",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 9
+  },
+  {
+   "slide": 5,
+   "target_scene": "general_layout",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 18
+  },
+  {
+   "slide": 6,
+   "target_scene": "patents_awards",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 22
+  },
+  {
+   "slide": 7,
+   "target_scene": "comparison_table",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 32
+  },
+  {
+   "slide": 8,
+   "target_scene": "market_charts",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 35
+  },
+  {
+   "slide": 9,
+   "target_scene": "closing",
+   "deck_name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板",
+   "orig_p": 37
+  }
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "part": "ppt/slides/slide1.xml",
+   "slots": [
+    {
+     "slot_id": "s01_t00",
+     "shape_idx": 0,
+     "dom_z": 8,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      256.0,
+      88.3,
+      448.0,
+      31.5
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 18.0,
+     "budget_u": [
+      13.0,
+      19.1
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究方向：人工智能的多功能工具和材料"
+    },
+    {
+     "slot_id": "s01_t01",
+     "shape_idx": 1,
+     "dom_z": 0,
+     "shape_name": "文本框 3",
+     "box_pt": [
+      82.0,
+      165.0,
+      794.7,
+      152.7
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.65,
+     "budget_u": [
+      12.7,
+      18.7
+     ],
+     "max_pt": 60.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "国家自然科学基金\n科研申请答辩PPT模板",
+     "paragraphs": [
+      "国家自然科学基金",
+      "科研申请答辩PPT模板"
+     ]
+    },
+    {
+     "slot_id": "s01_t02",
+     "shape_idx": 2,
+     "dom_z": 2,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      376.6,
+      373.4,
+      187.4,
+      29.0
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.6,
+     "budget_u": [
+      5.5,
+      8.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇  报  人：1982"
+    },
+    {
+     "slot_id": "s01_t03",
+     "shape_idx": 3,
+     "dom_z": 3,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      376.6,
+      406.9,
+      183.4,
+      29.0
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.2,
+     "budget_u": [
+      5.2,
+      7.6
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "依托单位：1982"
+    },
+    {
+     "slot_id": "s01_t04",
+     "shape_idx": 4,
+     "dom_z": 1,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      35.3,
+      482.1,
+      129.7,
+      24.2
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "申请汇报答辩"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 2,
+   "part": "ppt/slides/slide2.xml",
+   "slots": [
+    {
+     "slot_id": "s02_t00",
+     "shape_idx": 0,
+     "dom_z": 5,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      3.6,
+      28.0,
+      131.3,
+      65.4
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": 48.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "目录"
+    },
+    {
+     "slot_id": "s02_t01",
+     "shape_idx": 1,
+     "dom_z": 6,
+     "shape_name": "文本框 52",
+     "box_pt": [
+      -7.8,
+      87.4,
+      131.3,
+      24.2
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.4,
+     "budget_u": [
+      3.2,
+      4.7
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Contents"
+    },
+    {
+     "slot_id": "s02_t02",
+     "shape_idx": 2,
+     "dom_z": 8,
+     "shape_name": "文本框 55",
+     "box_pt": [
+      230.1,
+      123.7,
+      28.2,
+      37.4
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "1"
+    },
+    {
+     "slot_id": "s02_t03",
+     "shape_idx": 3,
+     "dom_z": 0,
+     "shape_name": "文本框 46",
+     "box_pt": [
+      279.0,
+      123.7,
+      276.8,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究背景与科学意义"
+    },
+    {
+     "slot_id": "s02_t04",
+     "shape_idx": 4,
+     "dom_z": 10,
+     "shape_name": "文本框 59",
+     "box_pt": [
+      230.1,
+      191.3,
+      28.2,
+      37.5
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2"
+    },
+    {
+     "slot_id": "s02_t05",
+     "shape_idx": 5,
+     "dom_z": 1,
+     "shape_name": "文本框 47",
+     "box_pt": [
+      279.0,
+      190.3,
+      534.1,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.0,
+     "budget_u": [
+      12.2,
+      18.0
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究内容、目标及拟解决关键科学问题"
+    },
+    {
+     "slot_id": "s02_t06",
+     "shape_idx": 6,
+     "dom_z": 12,
+     "shape_name": "文本框 62",
+     "box_pt": [
+      230.1,
+      258.9,
+      28.2,
+      37.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "3"
+    },
+    {
+     "slot_id": "s02_t07",
+     "shape_idx": 7,
+     "dom_z": 2,
+     "shape_name": "文本框 48",
+     "box_pt": [
+      279.0,
+      256.9,
+      276.8,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究方案与可行性"
+    },
+    {
+     "slot_id": "s02_t08",
+     "shape_idx": 8,
+     "dom_z": 14,
+     "shape_name": "文本框 65",
+     "box_pt": [
+      230.1,
+      326.4,
+      28.2,
+      36.4
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "4"
+    },
+    {
+     "slot_id": "s02_t09",
+     "shape_idx": 9,
+     "dom_z": 3,
+     "shape_name": "文本框 49",
+     "box_pt": [
+      279.0,
+      323.5,
+      276.8,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究基础与工作条件"
+    },
+    {
+     "slot_id": "s02_t10",
+     "shape_idx": 10,
+     "dom_z": 16,
+     "shape_name": "文本框 68",
+     "box_pt": [
+      230.1,
+      394.0,
+      28.2,
+      37.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "5"
+    },
+    {
+     "slot_id": "s02_t11",
+     "shape_idx": 11,
+     "dom_z": 4,
+     "shape_name": "文本框 50",
+     "box_pt": [
+      279.0,
+      390.0,
+      276.8,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究计划与预期成果"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 3,
+   "part": "ppt/slides/slide3.xml",
+   "slots": [
+    {
+     "slot_id": "s03_t00",
+     "shape_idx": 0,
+     "dom_z": 3,
+     "shape_name": "文本框 9",
+     "box_pt": [
+      -57.9,
+      28.1,
+      465.9,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.65,
+     "budget_u": [
+      12.7,
+      18.7
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "国家自然科学基金重点项目答辩PPT模板"
+    },
+    {
+     "slot_id": "s03_t01",
+     "shape_idx": 1,
+     "dom_z": 2,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      175.1,
+      151.8,
+      66.3,
+      87.6
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 0.55,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 72.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "1"
+    },
+    {
+     "slot_id": "s03_t02",
+     "shape_idx": 2,
+     "dom_z": 0,
+     "shape_name": "文本框 3",
+     "box_pt": [
+      149.4,
+      256.6,
+      540.6,
+      72.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": 54.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究背景与科学意义"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 4,
+   "part": "ppt/slides/slide9.xml",
+   "slots": [
+    {
+     "slot_id": "s04_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 67",
+     "box_pt": [
+      24.0,
+      21.4,
+      321.0,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "一、研究背景与科学意义"
+    },
+    {
+     "slot_id": "s04_t01",
+     "shape_idx": 1,
+     "dom_z": 17,
+     "shape_name": "文本框 52",
+     "box_pt": [
+      96.0,
+      73.4,
+      647.6,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 25.0,
+     "budget_u": [
+      18.0,
+      26.5
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "立项依据：单击此处输入你的正文，文字是您思想的提炼"
+    },
+    {
+     "slot_id": "s04_t02",
+     "shape_idx": 2,
+     "dom_z": 13,
+     "shape_name": "矩形 39",
+     "box_pt": [
+      375.1,
+      120.9,
+      209.4,
+      41.9
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 1,
+     "text": "发展需求"
+    },
+    {
+     "slot_id": "s04_t03",
+     "shape_idx": 3,
+     "dom_z": 14,
+     "shape_name": "矩形 41",
+     "box_pt": [
+      375.0,
+      163.0,
+      209.6,
+      69.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.0,
+     "budget_u": [
+      12.2,
+      18.0
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击输入文字，文字是您思想的提炼。"
+    },
+    {
+     "slot_id": "s04_t04",
+     "shape_idx": 4,
+     "dom_z": 11,
+     "shape_name": "矩形 34",
+     "box_pt": [
+      375.1,
+      231.8,
+      209.4,
+      41.9
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 1,
+     "text": "发展需求"
+    },
+    {
+     "slot_id": "s04_t05",
+     "shape_idx": 5,
+     "dom_z": 5,
+     "shape_name": "矩形 18",
+     "box_pt": [
+      82.9,
+      276.0,
+      209.5,
+      41.9
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加标题"
+    },
+    {
+     "slot_id": "s04_t06",
+     "shape_idx": 6,
+     "dom_z": 12,
+     "shape_name": "矩形 37",
+     "box_pt": [
+      375.0,
+      275.4,
+      209.6,
+      69.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.0,
+     "budget_u": [
+      12.2,
+      18.0
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击输入文字，文字是您思想的提炼。"
+    },
+    {
+     "slot_id": "s04_t07",
+     "shape_idx": 7,
+     "dom_z": 9,
+     "shape_name": "矩形 25",
+     "box_pt": [
+      669.0,
+      276.0,
+      209.3,
+      41.9
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [
+      "FF0000"
+     ],
+     "para_count": 1,
+     "text": "输入小标题"
+    },
+    {
+     "slot_id": "s04_t08",
+     "shape_idx": 8,
+     "dom_z": 6,
+     "shape_name": "矩形 20",
+     "box_pt": [
+      82.9,
+      325.9,
+      209.6,
+      144.5
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 49.0,
+     "budget_u": [
+      35.3,
+      51.9
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处添加文本具体内容，简明扼要地阐述您的观点。可酌情增减文字，以便观者准确地理解您传达的思想。"
+    },
+    {
+     "slot_id": "s04_t09",
+     "shape_idx": 9,
+     "dom_z": 8,
+     "shape_name": "矩形 23",
+     "box_pt": [
+      375.0,
+      392.6,
+      209.6,
+      69.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 17.0,
+     "budget_u": [
+      12.2,
+      18.0
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击输入文字，文字是您思想的提炼。"
+    },
+    {
+     "slot_id": "s04_t10",
+     "shape_idx": 10,
+     "dom_z": 7,
+     "shape_name": "矩形 21",
+     "box_pt": [
+      375.1,
+      348.1,
+      209.4,
+      41.9
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 1,
+     "text": "发展需求"
+    },
+    {
+     "slot_id": "s04_t11",
+     "shape_idx": 11,
+     "dom_z": 10,
+     "shape_name": "矩形 31",
+     "box_pt": [
+      668.8,
+      325.9,
+      209.6,
+      144.5
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 49.0,
+     "budget_u": [
+      35.3,
+      51.9
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "+mn-ea"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处添加文本具体内容，简明扼要地阐述您的观点。可酌情增减文字，以便观者准确地理解您传达的思想。"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 4,
+     "shape_name": "http://photo-static-api.fotomore.com/creative/vcg/400/version23/VCG41506999954.jpg?uid=386&timestamp=1711173105&sign=a52fc4f00f5d7ea61b62c9ec96af3c17",
+     "box_pt": [
+      54.8,
+      111.5,
+      264.4,
+      150.1
+     ],
+     "aspect": 1.761,
+     "area_pt2": 39686.4,
+     "canvas_area_pt2": 39686.4,
+     "pixel_size": [
+      480,
+      320
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 10.27,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image5.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 15,
+     "shape_name": "http://photo-static-api.fotomore.com/creative/vcg/400/new/VCG41N1157442475.jpg?uid=386&timestamp=1711116908&sign=8dad6c70e18c0edfc768e7c65ae2d4bc",
+     "box_pt": [
+      723.5,
+      158.2,
+      97.5,
+      97.5
+     ],
+     "aspect": 1.0,
+     "area_pt2": 9506.2,
+     "canvas_area_pt2": 9506.2,
+     "pixel_size": [
+      480,
+      480
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.72,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image6.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 5,
+   "part": "ppt/slides/slide18.xml",
+   "slots": [
+    {
+     "slot_id": "s05_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 67",
+     "box_pt": [
+      20.3,
+      22.1,
+      483.7,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 10.0,
+     "budget_u": [
+      7.2,
+      10.6
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "三、研究方案与可行性"
+    },
+    {
+     "slot_id": "s05_t01",
+     "shape_idx": 1,
+     "dom_z": 3,
+     "shape_name": "文本框 118",
+     "box_pt": [
+      46.7,
+      84.8,
+      120.2,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究方案一"
+    },
+    {
+     "slot_id": "s05_t02",
+     "shape_idx": 2,
+     "dom_z": 4,
+     "shape_name": "文本框 111",
+     "box_pt": [
+      190.9,
+      85.8,
+      701.3,
+      31.5
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 34.0,
+     "budget_u": [
+      24.5,
+      36.0
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。"
+    },
+    {
+     "slot_id": "s05_t03",
+     "shape_idx": 3,
+     "dom_z": 11,
+     "shape_name": "矩形 129",
+     "box_pt": [
+      87.8,
+      272.0,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [
+      "B80404"
+     ],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t04",
+     "shape_idx": 4,
+     "dom_z": 14,
+     "shape_name": "矩形 134",
+     "box_pt": [
+      299.0,
+      272.0,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [
+      "B80404"
+     ],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t05",
+     "shape_idx": 5,
+     "dom_z": 17,
+     "shape_name": "矩形 138",
+     "box_pt": [
+      511.2,
+      272.0,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [
+      "B80404"
+     ],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t06",
+     "shape_idx": 6,
+     "dom_z": 20,
+     "shape_name": "矩形 142",
+     "box_pt": [
+      723.5,
+      272.0,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [
+      "B80404"
+     ],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t07",
+     "shape_idx": 7,
+     "dom_z": 12,
+     "shape_name": "文本框 130",
+     "box_pt": [
+      62.4,
+      295.9,
+      189.4,
+      50.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 19.0,
+     "budget_u": [
+      13.7,
+      20.1
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [
+      "0070C0"
+     ],
+     "para_count": 2,
+     "text": "单击此处输入你的正文\n文字是您思想的提炼",
+     "paragraphs": [
+      "单击此处输入你的正文",
+      "文字是您思想的提炼"
+     ]
+    },
+    {
+     "slot_id": "s05_t08",
+     "shape_idx": 8,
+     "dom_z": 15,
+     "shape_name": "文本框 135",
+     "box_pt": [
+      273.6,
+      295.9,
+      189.4,
+      50.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 19.0,
+     "budget_u": [
+      13.7,
+      20.1
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "单击此处输入你的正文\n文字是您思想的提炼",
+     "paragraphs": [
+      "单击此处输入你的正文",
+      "文字是您思想的提炼"
+     ]
+    },
+    {
+     "slot_id": "s05_t09",
+     "shape_idx": 9,
+     "dom_z": 18,
+     "shape_name": "文本框 139",
+     "box_pt": [
+      485.8,
+      295.9,
+      189.4,
+      50.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 19.0,
+     "budget_u": [
+      13.7,
+      20.1
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "单击此处输入你的正文\n文字是您思想的提炼",
+     "paragraphs": [
+      "单击此处输入你的正文",
+      "文字是您思想的提炼"
+     ]
+    },
+    {
+     "slot_id": "s05_t10",
+     "shape_idx": 10,
+     "dom_z": 21,
+     "shape_name": "文本框 143",
+     "box_pt": [
+      698.1,
+      295.9,
+      189.4,
+      50.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 19.0,
+     "budget_u": [
+      13.7,
+      20.1
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "单击此处输入你的正文\n文字是您思想的提炼",
+     "paragraphs": [
+      "单击此处输入你的正文",
+      "文字是您思想的提炼"
+     ]
+    },
+    {
+     "slot_id": "s05_t11",
+     "shape_idx": 11,
+     "dom_z": 23,
+     "shape_name": "文本框 145",
+     "box_pt": [
+      121.6,
+      365.2,
+      701.3,
+      31.5
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 34.0,
+     "budget_u": [
+      24.5,
+      36.0
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。"
+    },
+    {
+     "slot_id": "s05_t12",
+     "shape_idx": 12,
+     "dom_z": 26,
+     "shape_name": "矩形 148",
+     "box_pt": [
+      73.8,
+      446.7,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t13",
+     "shape_idx": 13,
+     "dom_z": 28,
+     "shape_name": "矩形 165",
+     "box_pt": [
+      241.1,
+      446.7,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t14",
+     "shape_idx": 14,
+     "dom_z": 30,
+     "shape_name": "矩形 192",
+     "box_pt": [
+      408.5,
+      446.7,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t15",
+     "shape_idx": 15,
+     "dom_z": 32,
+     "shape_name": "矩形 195",
+     "box_pt": [
+      575.8,
+      446.7,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s05_t16",
+     "shape_idx": 16,
+     "dom_z": 34,
+     "shape_name": "矩形 198",
+     "box_pt": [
+      743.2,
+      446.7,
+      132.6,
+      20.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 6,
+     "shape_name": "图片 76",
+     "box_pt": [
+      56.8,
+      149.9,
+      195.6,
+      110.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 21516.0,
+     "canvas_area_pt2": 21516.0,
+     "pixel_size": [
+      407,
+      229
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 5.69,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image13.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 7,
+     "shape_name": "图片 79",
+     "box_pt": [
+      268.4,
+      149.9,
+      195.6,
+      110.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 21516.0,
+     "canvas_area_pt2": 21516.0,
+     "pixel_size": [
+      407,
+      229
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.44,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image14.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 8,
+     "shape_name": "图片 81",
+     "box_pt": [
+      480.0,
+      149.9,
+      195.6,
+      110.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 21516.0,
+     "canvas_area_pt2": 21516.0,
+     "pixel_size": [
+      407,
+      229
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 8.32,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 9,
+     "shape_name": "图片 83",
+     "box_pt": [
+      691.6,
+      149.9,
+      195.6,
+      110.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 21516.0,
+     "canvas_area_pt2": 21516.0,
+     "pixel_size": [
+      407,
+      229
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.77,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image16.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 6,
+   "part": "ppt/slides/slide22.xml",
+   "slots": [
+    {
+     "slot_id": "s06_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 67",
+     "box_pt": [
+      20.3,
+      22.1,
+      272.0,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 10.0,
+     "budget_u": [
+      7.2,
+      10.6
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "三、研究方案与可行性"
+    },
+    {
+     "slot_id": "s06_t01",
+     "shape_idx": 1,
+     "dom_z": 1,
+     "shape_name": "文本框 60",
+     "box_pt": [
+      238.2,
+      95.6,
+      483.5,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 24.0,
+     "budget_u": [
+      17.3,
+      25.4
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "申请人及团队在本申请相关研究\n的坚实基础和技术积累",
+     "paragraphs": [
+      "申请人及团队在本申请相关研究",
+      "的坚实基础和技术积累"
+     ]
+    },
+    {
+     "slot_id": "s06_t02",
+     "shape_idx": 2,
+     "dom_z": 5,
+     "shape_name": "矩形 69",
+     "box_pt": [
+      111.6,
+      204.8,
+      151.2,
+      23.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加重要关键词"
+    },
+    {
+     "slot_id": "s06_t03",
+     "shape_idx": 3,
+     "dom_z": 7,
+     "shape_name": "矩形 74",
+     "box_pt": [
+      404.4,
+      203.9,
+      151.2,
+      23.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加重要关键词"
+    },
+    {
+     "slot_id": "s06_t04",
+     "shape_idx": 4,
+     "dom_z": 9,
+     "shape_name": "矩形 79",
+     "box_pt": [
+      712.5,
+      204.8,
+      151.2,
+      23.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加重要关键词"
+    },
+    {
+     "slot_id": "s06_t05",
+     "shape_idx": 5,
+     "dom_z": 17,
+     "shape_name": "矩形 86",
+     "box_pt": [
+      91.6,
+      369.2,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t06",
+     "shape_idx": 6,
+     "dom_z": 19,
+     "shape_name": "矩形 89",
+     "box_pt": [
+      160.7,
+      370.3,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t07",
+     "shape_idx": 7,
+     "dom_z": 21,
+     "shape_name": "矩形 92",
+     "box_pt": [
+      229.8,
+      371.4,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t08",
+     "shape_idx": 8,
+     "dom_z": 26,
+     "shape_name": "矩形 117",
+     "box_pt": [
+      390.4,
+      366.8,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t09",
+     "shape_idx": 9,
+     "dom_z": 28,
+     "shape_name": "矩形 120",
+     "box_pt": [
+      459.5,
+      368.0,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t10",
+     "shape_idx": 10,
+     "dom_z": 30,
+     "shape_name": "矩形 123",
+     "box_pt": [
+      528.7,
+      369.1,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t11",
+     "shape_idx": 11,
+     "dom_z": 35,
+     "shape_name": "矩形 130",
+     "box_pt": [
+      702.5,
+      364.6,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t12",
+     "shape_idx": 12,
+     "dom_z": 37,
+     "shape_name": "矩形 133",
+     "box_pt": [
+      771.6,
+      365.8,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    },
+    {
+     "slot_id": "s06_t13",
+     "shape_idx": 13,
+     "dom_z": 39,
+     "shape_name": "矩形 136",
+     "box_pt": [
+      840.7,
+      366.9,
+      37.8,
+      106.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 5.0,
+     "budget_u": [
+      3.6,
+      5.3
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "添加关键词"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 13,
+     "shape_name": "图片 83",
+     "box_pt": [
+      135.9,
+      249.5,
+      90.5,
+      90.5
+     ],
+     "aspect": 1.0,
+     "area_pt2": 8190.2,
+     "canvas_area_pt2": 8190.2,
+     "pixel_size": [
+      189,
+      189
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 8.53,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image19.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s06_pg00"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 22,
+     "shape_name": "图片 111",
+     "box_pt": [
+      434.8,
+      247.2,
+      90.5,
+      90.5
+     ],
+     "aspect": 1.0,
+     "area_pt2": 8190.2,
+     "canvas_area_pt2": 8190.2,
+     "pixel_size": [
+      189,
+      189
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 13.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image20.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s06_pg00"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 31,
+     "shape_name": "图片 124",
+     "box_pt": [
+      746.8,
+      245.0,
+      90.5,
+      90.5
+     ],
+     "aspect": 1.0,
+     "area_pt2": 8190.2,
+     "canvas_area_pt2": 8190.2,
+     "pixel_size": [
+      189,
+      188
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 7.63,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image21.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s06_pg00"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 7,
+   "part": "ppt/slides/slide32.xml",
+   "slots": [
+    {
+     "slot_id": "s07_t00",
+     "shape_idx": 0,
+     "dom_z": 0,
+     "shape_name": "文本框 67",
+     "box_pt": [
+      20.3,
+      22.1,
+      307.7,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "五、研究计划与预期成果"
+    },
+    {
+     "slot_id": "s07_t01",
+     "shape_idx": 1,
+     "dom_z": 1,
+     "shape_name": "文本框 49",
+     "box_pt": [
+      171.2,
+      90.5,
+      252.7,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "任务分工"
+    },
+    {
+     "slot_id": "s07_t02",
+     "shape_idx": 2,
+     "dom_z": 3,
+     "shape_name": "矩形 5",
+     "box_pt": [
+      635.3,
+      90.5,
+      153.5,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "经费预算"
+    },
+    {
+     "slot_id": "s07_t03",
+     "shape_idx": 3,
+     "dom_z": 6,
+     "shape_name": "文本框 84",
+     "box_pt": [
+      816.0,
+      108.0,
+      71.1,
+      24.2
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单位：万"
+    },
+    {
+     "slot_id": "s07_t04",
+     "shape_idx": 4,
+     "dom_z": 5,
+     "shape_name": "文本框 84",
+     "box_pt": [
+      567.0,
+      419.1,
+      272.7,
+      41.2
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.65,
+     "budget_u": [
+      8.4,
+      12.3
+     ],
+     "max_pt": 28.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "本项目申请直接经费320万"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [
+    {
+     "table_idx": 0,
+     "box_pt": [
+      44.6,
+      135.4,
+      472.6,
+      324.9
+     ],
+     "rows": 4,
+     "cols": 2,
+     "preview": [
+      [
+       "任务一 (负责大学添加这里)",
+       "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。"
+      ],
+      [
+       "任务二 (负责大学添加这里)",
+       "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。"
+      ],
+      [
+       "任务三 (负责大学添加这里)",
+       "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。"
+      ],
+      [
+       "任务四 (负责大学添加这里)",
+       "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。"
+      ]
+     ],
+     "col_widths_pt": [
+      117.5,
+      355.1
+     ],
+     "row_heights_pt": [
+      75.6,
+      75.6,
+      98.1,
+      75.6
+     ]
+    },
+    {
+     "table_idx": 1,
+     "box_pt": [
+      528.9,
+      135.4,
+      365.5,
+      277.9
+     ],
+     "rows": 9,
+     "cols": 3,
+     "preview": [
+      [
+       "国家自然科学基金项目资金预算表",
+       "",
+       ""
+      ],
+      [
+       "序号",
+       "科目名称",
+       "金额"
+      ],
+      [
+       "1",
+       "一、项目直接费用合计",
+       "200"
+      ],
+      [
+       "",
+       "1、设备费",
+       "100"
+      ],
+      [
+       "",
+       "其中：设备购置费",
+       "50"
+      ],
+      [
+       "",
+       "2、业务费",
+       "20"
+      ],
+      [
+       "",
+       "3、劳务费",
+       "30"
+      ],
+      [
+       "2",
+       "二、其他来源资金",
+       "120"
+      ],
+      [
+       "3",
+       "三、合计",
+       "320"
+      ]
+     ],
+     "col_widths_pt": [
+      55.0,
+      171.6,
+      138.9
+     ],
+     "row_heights_pt": [
+      30.9,
+      30.9,
+      30.9,
+      30.9,
+      30.9,
+      30.9,
+      30.9,
+      30.9,
+      30.9
+     ]
+    }
+   ],
+   "table_overlay_hints": [
+    {
+     "table_idx": 0,
+     "table_box_pt": [
+      44.6,
+      135.4,
+      472.6,
+      324.9
+     ],
+     "overlapping_slots": [
+      "s07_t01"
+     ]
+    },
+    {
+     "table_idx": 1,
+     "table_box_pt": [
+      528.9,
+      135.4,
+      365.5,
+      277.9
+     ],
+     "overlapping_slots": [
+      "s07_t02",
+      "s07_t03"
+     ]
+    }
+   ],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 8,
+   "part": "ppt/slides/slide35.xml",
+   "slots": [
+    {
+     "slot_id": "s08_t00",
+     "shape_idx": 0,
+     "dom_z": 4,
+     "shape_name": "文本框 67",
+     "box_pt": [
+      20.3,
+      22.1,
+      307.7,
+      36.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "五、研究计划与预期成果"
+    },
+    {
+     "slot_id": "s08_t01",
+     "shape_idx": 1,
+     "dom_z": 12,
+     "shape_name": "文本框 52",
+     "box_pt": [
+      44.3,
+      112.2,
+      275.5,
+      146.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 70.0,
+     "budget_u": [
+      50.4,
+      74.2
+     ],
+     "max_pt": 15.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。\n单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。",
+     "paragraphs": [
+      "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。",
+      "单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。"
+     ]
+    },
+    {
+     "slot_id": "s08_t02",
+     "shape_idx": 2,
+     "dom_z": 13,
+     "shape_name": "文本框 53",
+     "box_pt": [
+      633.1,
+      112.2,
+      252.2,
+      146.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 70.0,
+     "budget_u": [
+      50.4,
+      74.2
+     ],
+     "max_pt": 15.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。\n单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。",
+     "paragraphs": [
+      "文字是您思想的提炼为了最终演示发布的良好效果，请尽量言简意赅的阐述观点。",
+      "单击此处输入你的正文，文字是您思想的提炼为了最终演示发布的良好效果。"
+     ]
+    },
+    {
+     "slot_id": "s08_t03",
+     "shape_idx": 3,
+     "dom_z": 16,
+     "shape_name": "矩形 58",
+     "box_pt": [
+      78.2,
+      293.0,
+      208.9,
+      18.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "这里添加文字内容"
+    },
+    {
+     "slot_id": "s08_t04",
+     "shape_idx": 4,
+     "dom_z": 9,
+     "shape_name": "文本框 45",
+     "box_pt": [
+      364.1,
+      267.0,
+      74.6,
+      50.9
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "知识\n产权",
+     "paragraphs": [
+      "知识",
+      "产权"
+     ]
+    },
+    {
+     "slot_id": "s08_t05",
+     "shape_idx": 5,
+     "dom_z": 10,
+     "shape_name": "文本框 48",
+     "box_pt": [
+      547.1,
+      263.3,
+      74.6,
+      50.9
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "人才\n培养",
+     "paragraphs": [
+      "人才",
+      "培养"
+     ]
+    },
+    {
+     "slot_id": "s08_t06",
+     "shape_idx": 6,
+     "dom_z": 11,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      428.0,
+      303.9,
+      100.8,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "预期成果"
+    },
+    {
+     "slot_id": "s08_t07",
+     "shape_idx": 7,
+     "dom_z": 18,
+     "shape_name": "矩形 61",
+     "box_pt": [
+      78.2,
+      334.7,
+      208.9,
+      18.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "这里添加文字内容"
+    },
+    {
+     "slot_id": "s08_t08",
+     "shape_idx": 8,
+     "dom_z": 20,
+     "shape_name": "矩形 64",
+     "box_pt": [
+      78.2,
+      376.5,
+      208.9,
+      18.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "这里添加文字内容"
+    },
+    {
+     "slot_id": "s08_t09",
+     "shape_idx": 9,
+     "dom_z": 22,
+     "shape_name": "矩形 68",
+     "box_pt": [
+      78.2,
+      418.2,
+      208.9,
+      18.3
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": null,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "这里添加文字内容"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart1.xml",
+     "xlsx_part": "ppt/embeddings/Microsoft_Excel_Worksheet.xlsx",
+     "title": "",
+     "categories": [
+      "研究生",
+      "博士",
+      "博士后"
+     ],
+     "series": [
+      {
+       "name": "销售额",
+       "n_points": 3,
+       "sample_values": [
+        "7",
+        "3",
+        "2"
+       ]
+      }
+     ],
+     "plot_kind": "doughnutChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 0,
+     "box_pt": [
+      608.7,
+      243.9,
+      322.9,
+      242.6
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 9,
+   "part": "ppt/slides/slide37.xml",
+   "slots": [
+    {
+     "slot_id": "s09_t00",
+     "shape_idx": 0,
+     "dom_z": 8,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      256.0,
+      88.3,
+      448.0,
+      31.5
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 18.0,
+     "budget_u": [
+      13.0,
+      19.1
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "研究方向：人工智能的多功能工具和材料"
+    },
+    {
+     "slot_id": "s09_t01",
+     "shape_idx": 1,
+     "dom_z": 0,
+     "shape_name": "文本框 3",
+     "box_pt": [
+      82.0,
+      165.0,
+      794.7,
+      152.7
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.0,
+     "budget_u": [
+      8.6,
+      12.7
+     ],
+     "max_pt": 60.0,
+     "bold": true,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 2,
+     "text": "谢谢观看\n请专家批评指正！",
+     "paragraphs": [
+      "谢谢观看",
+      "请专家批评指正！"
+     ]
+    },
+    {
+     "slot_id": "s09_t02",
+     "shape_idx": 2,
+     "dom_z": 2,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      376.6,
+      373.4,
+      187.4,
+      29.0
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.6,
+     "budget_u": [
+      5.5,
+      8.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "汇  报  人：1982"
+    },
+    {
+     "slot_id": "s09_t03",
+     "shape_idx": 3,
+     "dom_z": 3,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      376.6,
+      406.9,
+      183.4,
+      29.0
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.2,
+     "budget_u": [
+      5.2,
+      7.6
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "依托单位：1982"
+    },
+    {
+     "slot_id": "s09_t04",
+     "shape_idx": 4,
+     "dom_z": 1,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      35.3,
+      482.1,
+      129.7,
+      24.2
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "汉仪旗黑-55简"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "申请汇报答辩"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  }
+ ],
+ "slide_size_pt": [
+  960.0,
+  540.0
+ ],
+ "custom_user_template": false,
+ "anchor_deck": {
+  "name": "【蓝色】编号01、国家自然科学基金科研申请汇报答辩PPT模板"
+ }
+}

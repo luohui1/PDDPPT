@@ -75,6 +75,18 @@ def _png_bytes(rgb: tuple[int, int, int], size: tuple[int, int] = (96, 96)) -> b
     return bio.getvalue()
 
 
+def _photo_png_bytes(rgb: tuple[int, int, int], size: tuple[int, int] = (96, 96), seed: int = 7) -> bytes:
+    """A photo-like frame (gradient + grain): v0.6 contracts treat a flat single-colour bitmap as decoration."""
+    rng = np.random.default_rng(seed)
+    w, h = size
+    ramp = np.linspace(-40.0, 40.0, w, dtype=np.float32)[None, :, None]
+    arr = np.asarray(rgb, dtype=np.float32)[None, None, :] + ramp + rng.normal(0.0, 18.0, (h, w, 3))
+    im = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    bio = io.BytesIO()
+    im.save(bio, format="PNG")
+    return bio.getvalue()
+
+
 def _make_decor_rect_sp(shape_id: int, name: str, box_pt: tuple[float, float, float, float]) -> ET._Element:
     x, y, w, h = box_pt
     sp = ET.Element(f"{{{P_NS}}}sp")
@@ -258,7 +270,7 @@ def test_fix2_opaque_replaced_pic_demotes_behind_overlapped_kept_text_and_dims(t
     with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
         zmap = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
 
-    zmap["ppt/media/donor_slot.png"] = _png_bytes((90, 100, 120), size=(120, 180))
+    zmap["ppt/media/donor_slot.png"] = _photo_png_bytes((90, 100, 120), size=(120, 180))
     replacement_img = tmp_path / "bright_drone.png"
     replacement_img.write_bytes(_png_bytes((235, 240, 245), size=(240, 380)))
 

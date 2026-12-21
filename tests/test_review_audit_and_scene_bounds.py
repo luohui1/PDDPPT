@@ -505,7 +505,8 @@ def test_delivery_status_transitions_strict_exit_code_and_scaffold_review(tmp_pa
         {"audit": {"hard_issues": 1, "leaks": [{"slide": 2, "pattern": "Lorem ipsum"}], "layout_warnings": []}},
         render_dir=tmp_path,
     )
-    assert st_failed["state"] == "structure_failed"
+    assert st_failed["state"] == "blocked"
+    assert [(h["slide"], h["code"]) for h in st_failed["hard_list"]] == [(2, "template_text_leak")]
     assert st_failed["deliverable"] is False
     assert 2 in st_failed["flagged_slides"]
 

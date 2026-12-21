@@ -359,8 +359,13 @@ def resolve_peak_callout(
     return _scrub_dots(str(raw_callout).strip())
 
 
-def validate_chart_data(chart_input: Any) -> list[dict[str, Any]]:
-    """Validate chart categories and series values without fabricating missing data or erasing genuine zeros."""
+def validate_chart_data(chart_input: Any, *, reject_all_zero: bool = False) -> list[dict[str, Any]]:
+    """Validate chart categories and series values without fabricating missing data or erasing genuine zeros.
+
+    `reject_all_zero` is for rewrite specs only: spec_template pre-fills every chart with zeros, so a chart whose
+    every value is still 0 there is almost always an unfilled placeholder. Engines building charts from a brief
+    keep accepting all-zero data (e.g. "0 safety incidents per quarter").
+    """
     issues: list[dict[str, Any]] = []
     if chart_input is None:
         return [{"field": "chart", "reason": "missing_chart_spec", "detail": "数据图表页未提供 chart 配置"}]
@@ -470,6 +475,14 @@ def validate_chart_data(chart_input: Any) -> list[dict[str, Any]]:
                     "category": cat_lbl,
                     "detail": f"序列 '{s_name}' 在分类 '{cat_lbl}' 处缺少有效数值",
                 })
+    all_vals = [_coerce_numeric_or_none(v) for _n, s_vals in norm_series for v in s_vals]
+    if reject_all_zero and all_vals and all(v == 0 for v in all_vals):
+        # Single zeros are real data; a chart where every value is 0 is the spec_template placeholder left unfilled.
+        issues.append({
+            "field": "chart.series",
+            "reason": "all_zero_values",
+            "detail": "图表全部数值为 0（spec_template 占位值未填）：填入真实数据，或把该图表编号写进本页 hide_charts",
+        })
     return issues
 
 

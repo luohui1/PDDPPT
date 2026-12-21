@@ -1,0 +1,4916 @@
+{
+ "mode": "flagship_3d",
+ "slide_scenes": [
+  {
+   "slide": 1,
+   "target_scene": "cover",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 1
+  },
+  {
+   "slide": 2,
+   "target_scene": "toc",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 2
+  },
+  {
+   "slide": 3,
+   "target_scene": "process_workflow",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 6
+  },
+  {
+   "slide": 4,
+   "target_scene": "timeline_roadmap",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 9
+  },
+  {
+   "slide": 5,
+   "target_scene": "section_divider",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 10
+  },
+  {
+   "slide": 6,
+   "target_scene": "general_layout",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 11
+  },
+  {
+   "slide": 7,
+   "target_scene": "market_charts",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 12
+  },
+  {
+   "slide": 8,
+   "target_scene": "finance_equity",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 14
+  },
+  {
+   "slide": 9,
+   "target_scene": "closing",
+   "deck_name": "16-智慧医疗",
+   "orig_p": 15
+  }
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "part": "ppt/slides/slide1.xml",
+   "slots": [
+    {
+     "slot_id": "s01_t00",
+     "shape_idx": 0,
+     "dom_z": 68,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      40.0,
+      165.7,
+      447.3,
+      146.6
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 115.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "智慧医疗"
+    },
+    {
+     "slot_id": "s01_t01",
+     "shape_idx": 1,
+     "dom_z": 70,
+     "shape_name": "文本框 61",
+     "box_pt": [
+      341.0,
+      155.0,
+      132.9,
+      24.2
+     ],
+     "role_hint": "cover_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "医疗数据研究中心"
+    },
+    {
+     "slot_id": "s01_t02",
+     "shape_idx": 2,
+     "dom_z": 71,
+     "shape_name": "文本框 62",
+     "box_pt": [
+      40.4,
+      280.3,
+      429.7,
+      29.1
+     ],
+     "role_hint": "cover_meta",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 21.55,
+     "budget_u": [
+      15.5,
+      22.8
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Smart Medical Mobile Data Research Center"
+    },
+    {
+     "slot_id": "s01_t03",
+     "shape_idx": 3,
+     "dom_z": 75,
+     "shape_name": "文本框 66",
+     "box_pt": [
+      39.7,
+      315.4,
+      426.5,
+      41.2
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 28.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "高端蓝色医疗风宣传模板"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 3",
+     "box_pt": [
+      96.4,
+      0.4,
+      863.6,
+      539.6
+     ],
+     "aspect": 1.6,
+     "area_pt2": 465998.6,
+     "canvas_area_pt2": 465998.6,
+     "pixel_size": [
+      480,
+      300
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 7.53,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image8.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "backdrop_photo"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 2,
+     "shape_name": "图片 56",
+     "box_pt": [
+      690.4,
+      0.0,
+      269.6,
+      96.0
+     ],
+     "aspect": 2.808,
+     "area_pt2": 25881.6,
+     "canvas_area_pt2": 25881.6,
+     "pixel_size": [
+      480,
+      174
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 1.74,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      832.3,
+      1.3,
+      127.7,
+      52.0
+     ],
+     "media_part": "ppt/media/image9.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 67,
+     "shape_name": "图片 6",
+     "box_pt": [
+      0.1,
+      1.1,
+      352.7,
+      363.5
+     ],
+     "aspect": 0.97,
+     "area_pt2": 128206.4,
+     "canvas_area_pt2": 128206.4,
+     "pixel_size": [
+      465,
+      480
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 3.48,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      7.2,
+      74.3,
+      332.0,
+      290.3
+     ],
+     "media_part": "ppt/media/image10.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 72,
+     "shape_name": "图片 63",
+     "box_pt": [
+      50.8,
+      143.4,
+      266.7,
+      73.4
+     ],
+     "aspect": 3.634,
+     "area_pt2": 19575.8,
+     "canvas_area_pt2": 19575.8,
+     "pixel_size": [
+      480,
+      59
+     ],
+     "alpha_frac": 0.998,
+     "grad_vis": 4.32,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      50.8,
+      159.9,
+      243.0,
+      40.5
+     ],
+     "media_part": "ppt/media/image11.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 4,
+     "dom_z": 73,
+     "shape_name": "图片 64",
+     "box_pt": [
+      149.8,
+      251.0,
+      328.7,
+      65.6
+     ],
+     "aspect": 5.011,
+     "area_pt2": 21562.7,
+     "canvas_area_pt2": 21562.7,
+     "pixel_size": [
+      480,
+      96
+     ],
+     "alpha_frac": 0.996,
+     "grad_vis": 3.57,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      174.9,
+      266.1,
+      303.6,
+      35.4
+     ],
+     "media_part": "ppt/media/image12.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 5,
+     "dom_z": 76,
+     "shape_name": "图片 2",
+     "box_pt": [
+      17.7,
+      20.1,
+      43.6,
+      34.0
+     ],
+     "aspect": 1.282,
+     "area_pt2": 1482.4,
+     "canvas_area_pt2": 1482.4,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.478,
+     "grad_vis": 6.68,
+     "is_cutout_sticker": true,
+     "is_floating_hero": true,
+     "has_clr_change_key": true,
+     "fg_box_pt": [
+      17.7,
+      20.1,
+      43.6,
+      34.0
+     ],
+     "media_part": "ppt/media/image13.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 6,
+     "dom_z": 77,
+     "shape_name": "图片 4",
+     "box_pt": [
+      66.1,
+      26.6,
+      251.3,
+      25.6
+     ],
+     "aspect": 9.816,
+     "area_pt2": 6433.3,
+     "canvas_area_pt2": 6433.3,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.93,
+     "grad_vis": 2.45,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      66.1,
+      26.6,
+      251.3,
+      25.6
+     ],
+     "media_part": "ppt/media/image14.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 2,
+   "part": "ppt/slides/slide2.xml",
+   "slots": [
+    {
+     "slot_id": "s02_t00",
+     "shape_idx": 0,
+     "dom_z": 23,
+     "shape_name": "文本框 71",
+     "box_pt": [
+      428.3,
+      114.5,
+      103.4,
+      60.6
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": 44.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "目录"
+    },
+    {
+     "slot_id": "s02_t01",
+     "shape_idx": 1,
+     "dom_z": 24,
+     "shape_name": "文本框 72",
+     "box_pt": [
+      399.8,
+      170.4,
+      160.5,
+      31.5
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.4,
+     "budget_u": [
+      3.2,
+      4.7
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "CONTENTS"
+    },
+    {
+     "slot_id": "s02_t02",
+     "shape_idx": 2,
+     "dom_z": 6,
+     "shape_name": "文本框 48",
+     "box_pt": [
+      96.5,
+      297.6,
+      142.7,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "公司简介"
+    },
+    {
+     "slot_id": "s02_t03",
+     "shape_idx": 3,
+     "dom_z": 12,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      720.7,
+      297.6,
+      142.7,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "合作伙伴"
+    },
+    {
+     "slot_id": "s02_t04",
+     "shape_idx": 4,
+     "dom_z": 7,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      104.6,
+      335.4,
+      126.4,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.05,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Company Profile"
+    },
+    {
+     "slot_id": "s02_t05",
+     "shape_idx": 5,
+     "dom_z": 13,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      716.8,
+      335.4,
+      150.5,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 10.25,
+     "budget_u": [
+      7.4,
+      10.9
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Cooperative Partner"
+    },
+    {
+     "slot_id": "s02_t06",
+     "shape_idx": 6,
+     "dom_z": 8,
+     "shape_name": "文本框 52",
+     "box_pt": [
+      300.8,
+      384.3,
+      142.7,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "业务介绍"
+    },
+    {
+     "slot_id": "s02_t07",
+     "shape_idx": 7,
+     "dom_z": 10,
+     "shape_name": "文本框 54",
+     "box_pt": [
+      516.3,
+      384.3,
+      142.7,
+      41.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "成功案例"
+    },
+    {
+     "slot_id": "s02_t08",
+     "shape_idx": 8,
+     "dom_z": 9,
+     "shape_name": "文本框 53",
+     "box_pt": [
+      300.8,
+      422.2,
+      142.9,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.6,
+     "budget_u": [
+      6.2,
+      9.1
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Company Products"
+    },
+    {
+     "slot_id": "s02_t09",
+     "shape_idx": 9,
+     "dom_z": 11,
+     "shape_name": "文本框 55",
+     "box_pt": [
+      527.4,
+      422.2,
+      120.4,
+      24.2
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.05,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Successful Case"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 169",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 42",
+     "box_pt": [
+      0.0,
+      -0.0,
+      960.0,
+      540.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 518400.0,
+     "canvas_area_pt2": 518400.0,
+     "pixel_size": [
+      480,
+      270
+     ],
+     "alpha_frac": 0.993,
+     "grad_vis": 0.6,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      115.2,
+      0.0,
+      741.6,
+      540.0
+     ],
+     "media_part": "ppt/media/image16.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "backdrop_photo"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 3,
+   "part": "ppt/slides/slide6.xml",
+   "slots": [
+    {
+     "slot_id": "s03_t00",
+     "shape_idx": 0,
+     "dom_z": 16,
+     "shape_name": "文本框 20",
+     "box_pt": [
+      349.0,
+      0.0,
+      262.1,
+      72.7
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 54.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t01",
+     "shape_idx": 1,
+     "dom_z": 62,
+     "shape_name": "文本框 128",
+     "box_pt": [
+      498.2,
+      114.8,
+      328.8,
+      50.9
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 21.0,
+     "budget_u": [
+      15.1,
+      22.3
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "在理念发散阶段，以时间为单位从日常流程出发"
+    },
+    {
+     "slot_id": "s03_t02",
+     "shape_idx": 2,
+     "dom_z": 42,
+     "shape_name": "文本框 43",
+     "box_pt": [
+      367.9,
+      202.0,
+      63.3,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t03",
+     "shape_idx": 3,
+     "dom_z": 64,
+     "shape_name": "文本框 130",
+     "box_pt": [
+      510.5,
+      195.2,
+      402.0,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.0,
+     "budget_u": [
+      9.4,
+      13.8
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "以时间为单位从日常流程出发"
+    },
+    {
+     "slot_id": "s03_t04",
+     "shape_idx": 4,
+     "dom_z": 56,
+     "shape_name": "文本框 49",
+     "box_pt": [
+      31.0,
+      225.6,
+      36.4,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "字体圈欣意冠黑体"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t05",
+     "shape_idx": 5,
+     "dom_z": 28,
+     "shape_name": "矩形 29",
+     "box_pt": [
+      190.9,
+      237.6,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t06",
+     "shape_idx": 6,
+     "dom_z": 41,
+     "shape_name": "文本框 42",
+     "box_pt": [
+      368.1,
+      262.3,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t07",
+     "shape_idx": 7,
+     "dom_z": 68,
+     "shape_name": "文本框 135",
+     "box_pt": [
+      632.0,
+      225.1,
+      85.2,
+      19.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": 10.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "规模（亿美元）"
+    },
+    {
+     "slot_id": "s03_t08",
+     "shape_idx": 8,
+     "dom_z": 69,
+     "shape_name": "文本框 136",
+     "box_pt": [
+      732.3,
+      225.1,
+      64.3,
+      19.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.35,
+     "budget_u": [
+      3.1,
+      4.6
+     ],
+     "max_pt": 10.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "增速（%）"
+    },
+    {
+     "slot_id": "s03_t09",
+     "shape_idx": 9,
+     "dom_z": 58,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      67.6,
+      268.0,
+      31.5,
+      63.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "字体圈欣意冠黑体"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t10",
+     "shape_idx": 10,
+     "dom_z": 29,
+     "shape_name": "矩形 30",
+     "box_pt": [
+      190.9,
+      284.5,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t11",
+     "shape_idx": 11,
+     "dom_z": 40,
+     "shape_name": "文本框 41",
+     "box_pt": [
+      368.1,
+      312.0,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t12",
+     "shape_idx": 12,
+     "dom_z": 30,
+     "shape_name": "矩形 31",
+     "box_pt": [
+      190.9,
+      329.0,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t13",
+     "shape_idx": 13,
+     "dom_z": 31,
+     "shape_name": "矩形 32",
+     "box_pt": [
+      190.9,
+      374.3,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s03_t14",
+     "shape_idx": 14,
+     "dom_z": 39,
+     "shape_name": "文本框 40",
+     "box_pt": [
+      368.1,
+      393.0,
+      63.0,
+      21.8
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart1.xml",
+     "xlsx_part": "ppt/embeddings/Microsoft_Excel_Worksheet.xlsx",
+     "title": "",
+     "categories": [
+      "2013",
+      "2014",
+      "2015",
+      "2016",
+      "2017E",
+      "2018E"
+     ],
+     "series": [
+      {
+       "name": "系列 1",
+       "n_points": 6,
+       "sample_values": [
+        "398",
+        "483",
+        "624",
+        "700",
+        "798",
+        "1036"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 0,
+     "box_pt": [
+      482.5,
+      275.4,
+      458.8,
+      231.5
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart2.xml",
+     "xlsx_part": "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+     "title": "",
+     "categories": [
+      "2013",
+      "2014",
+      "2015",
+      "2016",
+      "2017E",
+      "2018E"
+     ],
+     "series": [
+      {
+       "name": "系列 1",
+       "n_points": 6,
+       "sample_values": [
+        "0.21",
+        "0.21",
+        "0.28999999999999998",
+        "0.21",
+        "0.14000000000000001",
+        "0.3"
+       ]
+      }
+     ],
+     "plot_kind": "lineChart",
+     "has_own_title": false,
+     "value_axis_visible": false,
+     "chart_idx": 1,
+     "box_pt": [
+      482.5,
+      230.5,
+      458.8,
+      134.6
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 169",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 15,
+     "shape_name": "矩形 18",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 4,
+   "part": "ppt/slides/slide9.xml",
+   "slots": [
+    {
+     "slot_id": "s04_t00",
+     "shape_idx": 0,
+     "dom_z": 16,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      363.1,
+      7.4,
+      233.9,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 48.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s04_t01",
+     "shape_idx": 1,
+     "dom_z": 24,
+     "shape_name": "文本框 21",
+     "box_pt": [
+      44.2,
+      368.5,
+      407.1,
+      90.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 60.35,
+     "budget_u": [
+      43.5,
+      64.0
+     ],
+     "max_pt": 18.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "F6A5F6"
+     ],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字，以便观者可以准确理解您所传达的信息单击此处,以便观者可以准确理解您所传达的信息。"
+    },
+    {
+     "slot_id": "s04_t02",
+     "shape_idx": 2,
+     "dom_z": 44,
+     "shape_name": "文本框 68",
+     "box_pt": [
+      488.8,
+      361.5,
+      139.2,
+      46.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.0,
+     "budget_u": [
+      9.4,
+      13.8
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "68F0FE"
+     ],
+     "para_count": 2,
+     "text": "比赛奖项\n利用品牌的优质资源",
+     "paragraphs": [
+      "比赛奖项",
+      "利用品牌的优质资源"
+     ]
+    },
+    {
+     "slot_id": "s04_t03",
+     "shape_idx": 3,
+     "dom_z": 33,
+     "shape_name": "文本框 53",
+     "box_pt": [
+      806.0,
+      367.3,
+      121.4,
+      43.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    },
+    {
+     "slot_id": "s04_t04",
+     "shape_idx": 4,
+     "dom_z": 35,
+     "shape_name": "文本框 57",
+     "box_pt": [
+      806.8,
+      345.6,
+      108.1,
+      36.4
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2024.8",
+     "fade_fill": true
+    },
+    {
+     "slot_id": "s04_t05",
+     "shape_idx": 5,
+     "dom_z": 36,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      689.1,
+      387.5,
+      110.5,
+      36.4
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2024.8",
+     "fade_fill": true
+    },
+    {
+     "slot_id": "s04_t06",
+     "shape_idx": 6,
+     "dom_z": 37,
+     "shape_name": "文本框 59",
+     "box_pt": [
+      582.8,
+      418.8,
+      108.4,
+      36.4
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2024.8",
+     "fade_fill": true
+    },
+    {
+     "slot_id": "s04_t07",
+     "shape_idx": 7,
+     "dom_z": 32,
+     "shape_name": "文本框 52",
+     "box_pt": [
+      690.7,
+      413.0,
+      113.7,
+      43.4
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    },
+    {
+     "slot_id": "s04_t08",
+     "shape_idx": 8,
+     "dom_z": 29,
+     "shape_name": "文本框 66",
+     "box_pt": [
+      44.2,
+      455.6,
+      546.1,
+      33.3
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 18.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    },
+    {
+     "slot_id": "s04_t09",
+     "shape_idx": 9,
+     "dom_z": 34,
+     "shape_name": "文本框 55",
+     "box_pt": [
+      463.4,
+      453.2,
+      108.4,
+      36.4
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.1,
+     "budget_u": [
+      2.2,
+      3.3
+     ],
+     "max_pt": 24.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2024.8",
+     "fade_fill": true
+    },
+    {
+     "slot_id": "s04_t10",
+     "shape_idx": 10,
+     "dom_z": 31,
+     "shape_name": "文本框 51",
+     "box_pt": [
+      584.3,
+      442.0,
+      109.0,
+      43.3
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    },
+    {
+     "slot_id": "s04_t11",
+     "shape_idx": 11,
+     "dom_z": 30,
+     "shape_name": "文本框 50",
+     "box_pt": [
+      463.4,
+      472.1,
+      119.7,
+      43.3
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 113",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 15,
+     "shape_name": "矩形 54",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 20,
+     "shape_name": "图片 25",
+     "box_pt": [
+      80.6,
+      99.6,
+      165.5,
+      226.1
+     ],
+     "aspect": 0.732,
+     "area_pt2": 37419.5,
+     "canvas_area_pt2": 37419.5,
+     "pixel_size": [
+      381,
+      480
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.58,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image38.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 4,
+     "dom_z": 21,
+     "shape_name": "图片 33",
+     "box_pt": [
+      507.6,
+      99.6,
+      171.7,
+      226.1
+     ],
+     "aspect": 0.759,
+     "area_pt2": 38821.4,
+     "canvas_area_pt2": 38821.4,
+     "pixel_size": [
+      381,
+      480
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.58,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image38.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 5,
+     "dom_z": 22,
+     "shape_name": "图片 34",
+     "box_pt": [
+      291.6,
+      99.6,
+      165.5,
+      226.1
+     ],
+     "aspect": 0.732,
+     "area_pt2": 37419.5,
+     "canvas_area_pt2": 37419.5,
+     "pixel_size": [
+      381,
+      480
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.58,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image38.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 6,
+     "dom_z": 23,
+     "shape_name": "图片 35",
+     "box_pt": [
+      727.8,
+      99.6,
+      165.5,
+      226.1
+     ],
+     "aspect": 0.732,
+     "area_pt2": 37419.5,
+     "canvas_area_pt2": 37419.5,
+     "pixel_size": [
+      381,
+      480
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.58,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image38.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 7,
+     "dom_z": 25,
+     "shape_name": "图片 43",
+     "box_pt": [
+      57.9,
+      62.0,
+      208.3,
+      291.3
+     ],
+     "aspect": 0.715,
+     "area_pt2": 60677.8,
+     "canvas_area_pt2": 60677.8,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      66.0,
+      75.1,
+      193.5,
+      265.1
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    },
+    {
+     "pic_idx": 8,
+     "dom_z": 26,
+     "shape_name": "图片 45",
+     "box_pt": [
+      273.1,
+      62.0,
+      208.3,
+      291.3
+     ],
+     "aspect": 0.715,
+     "area_pt2": 60677.8,
+     "canvas_area_pt2": 60677.8,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      281.2,
+      75.1,
+      193.5,
+      265.1
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    },
+    {
+     "pic_idx": 9,
+     "dom_z": 27,
+     "shape_name": "图片 47",
+     "box_pt": [
+      489.9,
+      62.0,
+      208.3,
+      291.3
+     ],
+     "aspect": 0.715,
+     "area_pt2": 60677.8,
+     "canvas_area_pt2": 60677.8,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      498.0,
+      75.1,
+      193.5,
+      265.1
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    },
+    {
+     "pic_idx": 10,
+     "dom_z": 28,
+     "shape_name": "图片 48",
+     "box_pt": [
+      702.5,
+      62.0,
+      208.3,
+      291.3
+     ],
+     "aspect": 0.715,
+     "area_pt2": 60677.8,
+     "canvas_area_pt2": 60677.8,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      710.6,
+      75.1,
+      193.5,
+      265.1
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s04_pg00"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 5,
+   "part": "ppt/slides/slide10.xml",
+   "slots": [
+    {
+     "slot_id": "s05_t00",
+     "shape_idx": 0,
+     "dom_z": 16,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      363.1,
+      7.4,
+      233.9,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 48.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s05_t01",
+     "shape_idx": 1,
+     "dom_z": 28,
+     "shape_name": "文本框 118",
+     "box_pt": [
+      73.5,
+      121.2,
+      139.2,
+      46.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.55,
+     "budget_u": [
+      9.0,
+      13.3
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "68F0FE"
+     ],
+     "para_count": 2,
+     "text": "国家奖学金\n团队获得8个奖项",
+     "paragraphs": [
+      "国家奖学金",
+      "团队获得8个奖项"
+     ]
+    },
+    {
+     "slot_id": "s05_t02",
+     "shape_idx": 2,
+     "dom_z": 49,
+     "shape_name": "文本框 143",
+     "box_pt": [
+      246.8,
+      121.2,
+      139.2,
+      46.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "68F0FE"
+     ],
+     "para_count": 2,
+     "text": "全国银奖\n创青春创业大赛",
+     "paragraphs": [
+      "全国银奖",
+      "创青春创业大赛"
+     ]
+    },
+    {
+     "slot_id": "s05_t03",
+     "shape_idx": 3,
+     "dom_z": 70,
+     "shape_name": "文本框 168",
+     "box_pt": [
+      420.0,
+      121.2,
+      139.2,
+      46.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.35,
+     "budget_u": [
+      9.6,
+      14.2
+     ],
+     "max_pt": 20.0,
+     "bold": true,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "68F0FE"
+     ],
+     "para_count": 2,
+     "text": "省赛第一名\n互联网+大赛山河省",
+     "paragraphs": [
+      "省赛第一名",
+      "互联网+大赛山河省"
+     ]
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 113",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 15,
+     "shape_name": "矩形 54",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 18,
+     "shape_name": "图片 7",
+     "box_pt": [
+      0.0,
+      291.8,
+      644.0,
+      16.2
+     ],
+     "aspect": 39.753,
+     "area_pt2": 10432.8,
+     "canvas_area_pt2": 10432.8,
+     "pixel_size": [
+      480,
+      16
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.85,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image40.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 4,
+     "dom_z": 19,
+     "shape_name": "图片 8",
+     "box_pt": [
+      0.0,
+      458.4,
+      644.0,
+      16.2
+     ],
+     "aspect": 39.753,
+     "area_pt2": 10432.8,
+     "canvas_area_pt2": 10432.8,
+     "pixel_size": [
+      480,
+      16
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 2.85,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image40.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 5,
+     "dom_z": 23,
+     "shape_name": "图片 98",
+     "box_pt": [
+      12.3,
+      178.4,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      18.4,
+      184.0,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 6,
+     "dom_z": 24,
+     "shape_name": "图片 100",
+     "box_pt": [
+      168.4,
+      179.0,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      174.5,
+      184.6,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 7,
+     "dom_z": 25,
+     "shape_name": "图片 101",
+     "box_pt": [
+      322.6,
+      178.4,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      328.7,
+      184.0,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 8,
+     "dom_z": 26,
+     "shape_name": "图片 102",
+     "box_pt": [
+      472.2,
+      178.4,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      478.3,
+      184.0,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 9,
+     "dom_z": 27,
+     "shape_name": "图片 115",
+     "box_pt": [
+      660.9,
+      85.6,
+      299.1,
+      454.4
+     ],
+     "aspect": 0.658,
+     "area_pt2": 135911.0,
+     "canvas_area_pt2": 135911.0,
+     "pixel_size": [
+      279,
+      480
+     ],
+     "alpha_frac": 0.37,
+     "grad_vis": 11.85,
+     "is_cutout_sticker": false,
+     "is_floating_hero": true,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      660.9,
+      85.6,
+      299.1,
+      454.4
+     ],
+     "media_part": "ppt/media/image41.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 10,
+     "dom_z": 91,
+     "shape_name": "图片 192",
+     "box_pt": [
+      31.5,
+      199.3,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 11,
+     "dom_z": 92,
+     "shape_name": "图片 193",
+     "box_pt": [
+      188.9,
+      199.3,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 12,
+     "dom_z": 93,
+     "shape_name": "图片 194",
+     "box_pt": [
+      341.2,
+      199.3,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 13,
+     "dom_z": 94,
+     "shape_name": "图片 195",
+     "box_pt": [
+      491.1,
+      199.3,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 14,
+     "dom_z": 95,
+     "shape_name": "图片 196",
+     "box_pt": [
+      12.3,
+      343.3,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      18.4,
+      348.9,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 15,
+     "dom_z": 96,
+     "shape_name": "图片 197",
+     "box_pt": [
+      168.4,
+      343.9,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      174.5,
+      349.5,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 16,
+     "dom_z": 97,
+     "shape_name": "图片 198",
+     "box_pt": [
+      322.6,
+      343.3,
+      157.4,
+      125.0
+     ],
+     "aspect": 1.259,
+     "area_pt2": 19675.0,
+     "canvas_area_pt2": 19675.0,
+     "pixel_size": [
+      479,
+      355
+     ],
+     "alpha_frac": 0.829,
+     "grad_vis": 16.24,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      328.7,
+      348.9,
+      146.2,
+      113.8
+     ],
+     "media_part": "ppt/media/image39.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sibling_group_id": "s05_pg00"
+    },
+    {
+     "pic_idx": 17,
+     "dom_z": 98,
+     "shape_name": "图片 199",
+     "box_pt": [
+      31.5,
+      364.2,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 18,
+     "dom_z": 99,
+     "shape_name": "图片 200",
+     "box_pt": [
+      188.9,
+      364.2,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 19,
+     "dom_z": 100,
+     "shape_name": "图片 201",
+     "box_pt": [
+      341.2,
+      364.2,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    },
+    {
+     "pic_idx": 20,
+     "dom_z": 101,
+     "shape_name": "图片 202",
+     "box_pt": [
+      491.1,
+      364.2,
+      120.9,
+      85.4
+     ],
+     "aspect": 1.416,
+     "area_pt2": 10324.9,
+     "canvas_area_pt2": 10324.9,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 6.73,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image37.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo",
+     "sub_role": "donor_portrait_or_badge",
+     "sibling_group_id": "s05_pg01"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 6,
+   "part": "ppt/slides/slide11.xml",
+   "slots": [
+    {
+     "slot_id": "s06_t00",
+     "shape_idx": 0,
+     "dom_z": 16,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      363.1,
+      7.4,
+      233.9,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 48.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s06_t01",
+     "shape_idx": 1,
+     "dom_z": 57,
+     "shape_name": "文本框 200",
+     "box_pt": [
+      218.4,
+      118.8,
+      66.4,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "文本"
+    },
+    {
+     "slot_id": "s06_t02",
+     "shape_idx": 2,
+     "dom_z": 129,
+     "shape_name": "文本框 280",
+     "box_pt": [
+      693.9,
+      118.8,
+      66.4,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "文本"
+    },
+    {
+     "slot_id": "s06_t03",
+     "shape_idx": 3,
+     "dom_z": 58,
+     "shape_name": "文本框 201",
+     "box_pt": [
+      218.4,
+      198.6,
+      66.4,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "文本"
+    },
+    {
+     "slot_id": "s06_t04",
+     "shape_idx": 4,
+     "dom_z": 123,
+     "shape_name": "文本框 274",
+     "box_pt": [
+      435.4,
+      203.2,
+      89.2,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "00FFFF"
+     ],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s06_t05",
+     "shape_idx": 5,
+     "dom_z": 130,
+     "shape_name": "文本框 281",
+     "box_pt": [
+      693.9,
+      198.6,
+      66.4,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "文本"
+    },
+    {
+     "slot_id": "s06_t06",
+     "shape_idx": 6,
+     "dom_z": 116,
+     "shape_name": "文本框 265",
+     "box_pt": [
+      74.7,
+      239.6,
+      59.8,
+      143.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s06_t07",
+     "shape_idx": 7,
+     "dom_z": 59,
+     "shape_name": "文本框 202",
+     "box_pt": [
+      218.4,
+      278.4,
+      157.2,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减"
+    },
+    {
+     "slot_id": "s06_t08",
+     "shape_idx": 8,
+     "dom_z": 62,
+     "shape_name": "文本框 207",
+     "box_pt": [
+      549.2,
+      278.4,
+      192.9,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减"
+    },
+    {
+     "slot_id": "s06_t09",
+     "shape_idx": 9,
+     "dom_z": 115,
+     "shape_name": "文本框 264",
+     "box_pt": [
+      821.2,
+      234.8,
+      59.8,
+      143.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 28.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s06_t10",
+     "shape_idx": 10,
+     "dom_z": 60,
+     "shape_name": "文本框 203",
+     "box_pt": [
+      218.4,
+      358.1,
+      205.2,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减文字"
+    },
+    {
+     "slot_id": "s06_t11",
+     "shape_idx": 11,
+     "dom_z": 124,
+     "shape_name": "文本框 275",
+     "box_pt": [
+      435.4,
+      368.9,
+      89.2,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "00FFFF"
+     ],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s06_t12",
+     "shape_idx": 12,
+     "dom_z": 63,
+     "shape_name": "文本框 208",
+     "box_pt": [
+      548.4,
+      358.1,
+      193.8,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减文字"
+    },
+    {
+     "slot_id": "s06_t13",
+     "shape_idx": 13,
+     "dom_z": 61,
+     "shape_name": "文本框 204",
+     "box_pt": [
+      218.4,
+      437.9,
+      221.1,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减文字"
+    },
+    {
+     "slot_id": "s06_t14",
+     "shape_idx": 14,
+     "dom_z": 64,
+     "shape_name": "文本框 209",
+     "box_pt": [
+      548.4,
+      437.9,
+      193.8,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.0,
+     "budget_u": [
+      6.5,
+      9.5
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "根据需要可增减文字"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 113",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 15,
+     "shape_name": "矩形 54",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 7,
+   "part": "ppt/slides/slide12.xml",
+   "slots": [
+    {
+     "slot_id": "s07_t00",
+     "shape_idx": 0,
+     "dom_z": 16,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      363.1,
+      7.4,
+      233.9,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 48.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s07_t01",
+     "shape_idx": 1,
+     "dom_z": 23,
+     "shape_name": "文本框 11",
+     "box_pt": [
+      99.7,
+      126.7,
+      409.1,
+      26.7
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 20.0,
+     "budget_u": [
+      14.4,
+      21.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字"
+    },
+    {
+     "slot_id": "s07_t02",
+     "shape_idx": 2,
+     "dom_z": 24,
+     "shape_name": "文本框 12",
+     "box_pt": [
+      99.7,
+      154.6,
+      604.3,
+      57.8
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 48.0,
+     "budget_u": [
+      34.6,
+      50.9
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "单击此处输入你的正文，根据需要可增减文字，以便观者可以准确理解您所传达的信息单击此处输入你的正文"
+    },
+    {
+     "slot_id": "s07_t03",
+     "shape_idx": 3,
+     "dom_z": 26,
+     "shape_name": "文本框 14",
+     "box_pt": [
+      145.7,
+      247.5,
+      146.7,
+      20.6
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本情况"
+    },
+    {
+     "slot_id": "s07_t04",
+     "shape_idx": 4,
+     "dom_z": 28,
+     "shape_name": "文本框 16",
+     "box_pt": [
+      145.7,
+      275.3,
+      146.7,
+      20.6
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.0,
+     "budget_u": [
+      4.3,
+      6.4
+     ],
+     "max_pt": 11.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本情况"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart3.xml",
+     "xlsx_part": "ppt/embeddings/Microsoft_Excel_Worksheet2.xlsx",
+     "title": "",
+     "categories": [
+      "2005",
+      "2008",
+      "2011",
+      "2014",
+      "2017",
+      "2018",
+      "2019",
+      "2020"
+     ],
+     "series": [
+      {
+       "name": "系列 1",
+       "n_points": 8,
+       "sample_values": [
+        "2.6",
+        "4.8",
+        "9.5",
+        "16.2",
+        "27.2",
+        "31.3",
+        "35.799999999999997",
+        "39.200000000000003"
+       ]
+      },
+      {
+       "name": "系列 2",
+       "n_points": 8,
+       "sample_values": [
+        "0.13900000000000001",
+        "0.15",
+        "0.19500000000000001",
+        "0.252",
+        "0.32700000000000001",
+        "0.34",
+        "0.36299999999999999",
+        "0.38700000000000001"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": true,
+     "chart_idx": 0,
+     "box_pt": [
+      78.8,
+      176.5,
+      837.4,
+      310.0
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 113",
+     "box_pt": [
+      0.0,
+      383.6,
+      960.0,
+      156.5
+     ],
+     "aspect": 6.134,
+     "area_pt2": 150240.0,
+     "canvas_area_pt2": 150144.0,
+     "pixel_size": [
+      480,
+      46
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 0.0,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image15.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 1,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 15,
+     "shape_name": "矩形 54",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 8,
+   "part": "ppt/slides/slide14.xml",
+   "slots": [
+    {
+     "slot_id": "s08_t00",
+     "shape_idx": 0,
+     "dom_z": 37,
+     "shape_name": "文本框 145",
+     "box_pt": [
+      366.9,
+      7.4,
+      226.1,
+      65.4
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 48.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "您的文本"
+    },
+    {
+     "slot_id": "s08_t01",
+     "shape_idx": 1,
+     "dom_z": 7,
+     "shape_name": "文本框 85",
+     "box_pt": [
+      80.3,
+      80.3,
+      131.8,
+      58.2
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.2,
+     "budget_u": [
+      6.6,
+      9.8
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "15F7F9"
+     ],
+     "para_count": 2,
+     "text": "2000元\n单个产品定价",
+     "paragraphs": [
+      "2000元",
+      "单个产品定价"
+     ]
+    },
+    {
+     "slot_id": "s08_t02",
+     "shape_idx": 2,
+     "dom_z": 17,
+     "shape_name": "文本框 108",
+     "box_pt": [
+      332.2,
+      80.3,
+      131.8,
+      58.2
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.65,
+     "budget_u": [
+      6.9,
+      10.2
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "15F7F9"
+     ],
+     "para_count": 2,
+     "text": "135万元\n首年营收可达",
+     "paragraphs": [
+      "135万元",
+      "首年营收可达"
+     ]
+    },
+    {
+     "slot_id": "s08_t03",
+     "shape_idx": 3,
+     "dom_z": 12,
+     "shape_name": "文本框 100",
+     "box_pt": [
+      584.5,
+      79.5,
+      131.8,
+      58.2
+     ],
+     "role_hint": "slide_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 10.2,
+     "budget_u": [
+      7.3,
+      10.8
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "15F7F9"
+     ],
+     "para_count": 2,
+     "text": "3500万元\n四年总营收超",
+     "paragraphs": [
+      "3500万元",
+      "四年总营收超"
+     ]
+    },
+    {
+     "slot_id": "s08_t04",
+     "shape_idx": 4,
+     "dom_z": 22,
+     "shape_name": "文本框 117",
+     "box_pt": [
+      68.4,
+      153.9,
+      144.0,
+      58.2
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.35,
+     "budget_u": [
+      6.7,
+      9.9
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "15F7F9"
+     ],
+     "para_count": 2,
+     "text": "29.6%\n年收入增长率达",
+     "paragraphs": [
+      "29.6%",
+      "年收入增长率达"
+     ]
+    },
+    {
+     "slot_id": "s08_t05",
+     "shape_idx": 5,
+     "dom_z": 67,
+     "shape_name": "文本框 98",
+     "box_pt": [
+      311.1,
+      182.3,
+      85.8,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.0,
+     "budget_u": [
+      1.4,
+      2.1
+     ],
+     "max_pt": 18.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 1,
+     "text": "成本"
+    },
+    {
+     "slot_id": "s08_t06",
+     "shape_idx": 6,
+     "dom_z": 68,
+     "shape_name": "文本框 99",
+     "box_pt": [
+      389.0,
+      182.3,
+      85.8,
+      29.1
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.0,
+     "budget_u": [
+      2.2,
+      3.2
+     ],
+     "max_pt": 18.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 1,
+     "text": "净利润"
+    },
+    {
+     "slot_id": "s08_t07",
+     "shape_idx": 7,
+     "dom_z": 65,
+     "shape_name": "收入 3,100W",
+     "box_pt": [
+      637.6,
+      197.1,
+      115.9,
+      30.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.85,
+     "budget_u": [
+      9.3,
+      13.6
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 3,
+     "text": "收入4283万元\n净利润237万元",
+     "paragraphs": [
+      "收入4283万元",
+      "净利润237万元",
+      ""
+     ]
+    },
+    {
+     "slot_id": "s08_t08",
+     "shape_idx": 8,
+     "dom_z": 64,
+     "shape_name": "矩形 79",
+     "box_pt": [
+      641.1,
+      170.4,
+      84.2,
+      22.2
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.2,
+     "budget_u": [
+      2.3,
+      3.4
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2031年"
+    },
+    {
+     "slot_id": "s08_t09",
+     "shape_idx": 9,
+     "dom_z": 62,
+     "shape_name": "矩形 65",
+     "box_pt": [
+      451.8,
+      234.0,
+      84.2,
+      22.2
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.2,
+     "budget_u": [
+      2.3,
+      3.4
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2030年"
+    },
+    {
+     "slot_id": "s08_t10",
+     "shape_idx": 10,
+     "dom_z": 63,
+     "shape_name": "收入 3,100W",
+     "box_pt": [
+      452.5,
+      262.2,
+      115.9,
+      30.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.3,
+     "budget_u": [
+      8.9,
+      13.0
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 3,
+     "text": "收入284万元\n净利润283万元",
+     "paragraphs": [
+      "收入284万元",
+      "净利润283万元",
+      ""
+     ]
+    },
+    {
+     "slot_id": "s08_t11",
+     "shape_idx": 11,
+     "dom_z": 59,
+     "shape_name": "矩形 56",
+     "box_pt": [
+      261.4,
+      296.1,
+      84.2,
+      22.2
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.2,
+     "budget_u": [
+      2.3,
+      3.4
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2029年"
+    },
+    {
+     "slot_id": "s08_t12",
+     "shape_idx": 12,
+     "dom_z": 57,
+     "shape_name": "矩形 42",
+     "box_pt": [
+      70.6,
+      319.3,
+      84.2,
+      22.2
+     ],
+     "role_hint": "kpi_value",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 3.2,
+     "budget_u": [
+      2.3,
+      3.4
+     ],
+     "max_pt": 14.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "2028年"
+    },
+    {
+     "slot_id": "s08_t13",
+     "shape_idx": 13,
+     "dom_z": 60,
+     "shape_name": "收入 3,100W",
+     "box_pt": [
+      257.9,
+      322.7,
+      115.9,
+      30.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.3,
+     "budget_u": [
+      8.9,
+      13.0
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 3,
+     "text": "收入183万元\n净利润183万元",
+     "paragraphs": [
+      "收入183万元",
+      "净利润183万元",
+      ""
+     ]
+    },
+    {
+     "slot_id": "s08_t14",
+     "shape_idx": 14,
+     "dom_z": 58,
+     "shape_name": "收入 3,100W",
+     "box_pt": [
+      67.1,
+      345.9,
+      115.9,
+      30.0
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 12.3,
+     "budget_u": [
+      8.9,
+      13.0
+     ],
+     "max_pt": 16.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "FFFFFF"
+     ],
+     "para_count": 3,
+     "text": "收入134万元\n净利润117万元",
+     "paragraphs": [
+      "收入134万元",
+      "净利润117万元",
+      ""
+     ]
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart7.xml",
+     "xlsx_part": null,
+     "title": "",
+     "categories": [
+      "2025"
+     ],
+     "series": [
+      {
+       "name": "成本",
+       "n_points": 1,
+       "sample_values": [
+        "175"
+       ]
+      },
+      {
+       "name": "净收入",
+       "n_points": 1,
+       "sample_values": [
+        "191"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": true,
+     "chart_idx": 0,
+     "box_pt": [
+      452.8,
+      314.4,
+      120.0,
+      123.9
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart8.xml",
+     "xlsx_part": null,
+     "title": "",
+     "categories": [
+      "2026"
+     ],
+     "series": [
+      {
+       "name": "成本",
+       "n_points": 1,
+       "sample_values": [
+        "243"
+       ]
+      },
+      {
+       "name": "净收入",
+       "n_points": 1,
+       "sample_values": [
+        "246"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": true,
+     "chart_idx": 1,
+     "box_pt": [
+      636.9,
+      240.0,
+      122.7,
+      108.8
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart9.xml",
+     "xlsx_part": null,
+     "title": "",
+     "categories": [
+      "2023"
+     ],
+     "series": [
+      {
+       "name": "成本",
+       "n_points": 1,
+       "sample_values": [
+        "85"
+       ]
+      },
+      {
+       "name": "净收入",
+       "n_points": 1,
+       "sample_values": [
+        "110"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": true,
+     "chart_idx": 2,
+     "box_pt": [
+      63.7,
+      390.6,
+      130.3,
+      119.7
+     ],
+     "is_decorative": false
+    },
+    {
+     "chart_part": "ppt/charts/chart10.xml",
+     "xlsx_part": null,
+     "title": "",
+     "categories": [
+      "2024"
+     ],
+     "series": [
+      {
+       "name": "成本",
+       "n_points": 1,
+       "sample_values": [
+        "120"
+       ]
+      },
+      {
+       "name": "净收入",
+       "n_points": 1,
+       "sample_values": [
+        "159"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": false,
+     "value_axis_visible": true,
+     "chart_idx": 3,
+     "box_pt": [
+      252.6,
+      373.2,
+      133.1,
+      108.8
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 2,
+     "shape_name": "图片 2",
+     "box_pt": [
+      821.0,
+      15.6,
+      120.1,
+      54.8
+     ],
+     "aspect": 2.192,
+     "area_pt2": 6581.5,
+     "canvas_area_pt2": 6581.5,
+     "pixel_size": [
+      307,
+      140
+     ],
+     "alpha_frac": 0.529,
+     "grad_vis": 21.99,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      834.7,
+      15.6,
+      106.4,
+      54.8
+     ],
+     "media_part": "ppt/media/image19.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 36,
+     "shape_name": "矩形 144",
+     "box_pt": [
+      332.7,
+      50.6,
+      294.7,
+      32.1
+     ],
+     "aspect": 9.181,
+     "area_pt2": 9459.9,
+     "canvas_area_pt2": 9459.9,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.992,
+     "grad_vis": 4.91,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      344.1,
+      56.8,
+      259.0,
+      20.0
+     ],
+     "media_part": "ppt/media/image20.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "decor_or_icon"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 38,
+     "shape_name": "图片 1",
+     "box_pt": [
+      19.4,
+      116.5,
+      259.3,
+      53.0
+     ],
+     "aspect": 4.892,
+     "area_pt2": 13742.9,
+     "canvas_area_pt2": 13742.9,
+     "pixel_size": [
+      480,
+      80
+     ],
+     "alpha_frac": 0.995,
+     "grad_vis": 2.15,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      21.3,
+      128.8,
+      255.4,
+      28.4
+     ],
+     "media_part": "ppt/media/image31.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 39,
+     "shape_name": "图片 3",
+     "box_pt": [
+      274.5,
+      116.5,
+      259.3,
+      53.0
+     ],
+     "aspect": 4.892,
+     "area_pt2": 13742.9,
+     "canvas_area_pt2": 13742.9,
+     "pixel_size": [
+      480,
+      80
+     ],
+     "alpha_frac": 0.995,
+     "grad_vis": 2.15,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      276.4,
+      128.8,
+      255.4,
+      28.4
+     ],
+     "media_part": "ppt/media/image31.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 4,
+     "dom_z": 40,
+     "shape_name": "图片 15",
+     "box_pt": [
+      529.7,
+      116.5,
+      259.3,
+      53.0
+     ],
+     "aspect": 4.892,
+     "area_pt2": 13742.9,
+     "canvas_area_pt2": 13742.9,
+     "pixel_size": [
+      480,
+      80
+     ],
+     "alpha_frac": 0.995,
+     "grad_vis": 2.15,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      531.6,
+      128.8,
+      255.4,
+      28.4
+     ],
+     "media_part": "ppt/media/image31.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 5,
+     "dom_z": 41,
+     "shape_name": "图片 16",
+     "box_pt": [
+      19.4,
+      189.3,
+      259.3,
+      53.0
+     ],
+     "aspect": 4.892,
+     "area_pt2": 13742.9,
+     "canvas_area_pt2": 13742.9,
+     "pixel_size": [
+      480,
+      80
+     ],
+     "alpha_frac": 0.995,
+     "grad_vis": 2.15,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      21.3,
+      201.6,
+      255.4,
+      28.4
+     ],
+     "media_part": "ppt/media/image31.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 6,
+     "dom_z": 43,
+     "shape_name": "图片 20",
+     "box_pt": [
+      -58.0,
+      373.4,
+      954.1,
+      170.8
+     ],
+     "aspect": 5.586,
+     "area_pt2": 162960.3,
+     "canvas_area_pt2": 149290.3,
+     "pixel_size": [
+      480,
+      201
+     ],
+     "alpha_frac": 0.997,
+     "grad_vis": 2.02,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      -15.1,
+      406.7,
+      868.2,
+      112.7
+     ],
+     "media_part": "ppt/media/image42.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 9,
+   "part": "ppt/slides/slide15.xml",
+   "slots": [
+    {
+     "slot_id": "s09_t00",
+     "shape_idx": 0,
+     "dom_z": 4,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      42.1,
+      184.6,
+      447.3,
+      146.6
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 115.0,
+     "bold": false,
+     "fonts": [
+      "优设标题黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "感谢观看"
+    },
+    {
+     "slot_id": "s09_t01",
+     "shape_idx": 1,
+     "dom_z": 6,
+     "shape_name": "文本框 61",
+     "box_pt": [
+      343.1,
+      173.9,
+      132.9,
+      24.2
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "医疗数据研究中心"
+    },
+    {
+     "slot_id": "s09_t02",
+     "shape_idx": 2,
+     "dom_z": 7,
+     "shape_name": "文本框 62",
+     "box_pt": [
+      42.5,
+      299.2,
+      429.7,
+      29.1
+     ],
+     "role_hint": "closing_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 21.55,
+     "budget_u": [
+      15.5,
+      22.8
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Smart Medical Mobile Data Research Center"
+    },
+    {
+     "slot_id": "s09_t03",
+     "shape_idx": 3,
+     "dom_z": 11,
+     "shape_name": "文本框 66",
+     "box_pt": [
+      41.8,
+      334.3,
+      426.5,
+      41.2
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 11.0,
+     "budget_u": [
+      7.9,
+      11.7
+     ],
+     "max_pt": 28.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "高端蓝色医疗风宣传模板"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 3",
+     "box_pt": [
+      96.4,
+      0.4,
+      863.6,
+      539.6
+     ],
+     "aspect": 1.6,
+     "area_pt2": 465998.6,
+     "canvas_area_pt2": 465998.6,
+     "pixel_size": [
+      480,
+      300
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 7.53,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image8.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "backdrop_photo"
+    },
+    {
+     "pic_idx": 1,
+     "dom_z": 2,
+     "shape_name": "图片 56",
+     "box_pt": [
+      690.4,
+      0.0,
+      269.6,
+      96.0
+     ],
+     "aspect": 2.808,
+     "area_pt2": 25881.6,
+     "canvas_area_pt2": 25881.6,
+     "pixel_size": [
+      480,
+      174
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 1.74,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      832.3,
+      1.3,
+      127.7,
+      52.0
+     ],
+     "media_part": "ppt/media/image9.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 2,
+     "dom_z": 3,
+     "shape_name": "图片 6",
+     "box_pt": [
+      0.1,
+      1.1,
+      352.7,
+      363.5
+     ],
+     "aspect": 0.97,
+     "area_pt2": 128206.4,
+     "canvas_area_pt2": 128206.4,
+     "pixel_size": [
+      465,
+      480
+     ],
+     "alpha_frac": 1.0,
+     "grad_vis": 3.48,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      7.2,
+      74.3,
+      332.0,
+      290.3
+     ],
+     "media_part": "ppt/media/image10.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 3,
+     "dom_z": 8,
+     "shape_name": "图片 63",
+     "box_pt": [
+      52.9,
+      162.3,
+      266.7,
+      73.4
+     ],
+     "aspect": 3.634,
+     "area_pt2": 19575.8,
+     "canvas_area_pt2": 19575.8,
+     "pixel_size": [
+      480,
+      59
+     ],
+     "alpha_frac": 0.998,
+     "grad_vis": 4.32,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      52.9,
+      178.8,
+      243.0,
+      40.5
+     ],
+     "media_part": "ppt/media/image11.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 4,
+     "dom_z": 9,
+     "shape_name": "图片 64",
+     "box_pt": [
+      151.9,
+      269.9,
+      328.7,
+      65.6
+     ],
+     "aspect": 5.011,
+     "area_pt2": 21562.7,
+     "canvas_area_pt2": 21562.7,
+     "pixel_size": [
+      480,
+      96
+     ],
+     "alpha_frac": 0.996,
+     "grad_vis": 3.57,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      177.0,
+      285.0,
+      303.6,
+      35.4
+     ],
+     "media_part": "ppt/media/image12.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    },
+    {
+     "pic_idx": 5,
+     "dom_z": 12,
+     "shape_name": "图片 2",
+     "box_pt": [
+      17.7,
+      20.1,
+      43.6,
+      34.0
+     ],
+     "aspect": 1.282,
+     "area_pt2": 1482.4,
+     "canvas_area_pt2": 1482.4,
+     "pixel_size": [
+      480,
+      356
+     ],
+     "alpha_frac": 0.478,
+     "grad_vis": 6.68,
+     "is_cutout_sticker": true,
+     "is_floating_hero": true,
+     "has_clr_change_key": true,
+     "fg_box_pt": [
+      17.7,
+      20.1,
+      43.6,
+      34.0
+     ],
+     "media_part": "ppt/media/image13.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "content_photo"
+    },
+    {
+     "pic_idx": 6,
+     "dom_z": 13,
+     "shape_name": "图片 4",
+     "box_pt": [
+      66.1,
+      26.6,
+      251.3,
+      25.6
+     ],
+     "aspect": 9.816,
+     "area_pt2": 6433.3,
+     "canvas_area_pt2": 6433.3,
+     "pixel_size": [
+      480,
+      49
+     ],
+     "alpha_frac": 0.93,
+     "grad_vis": 2.45,
+     "is_cutout_sticker": true,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "fg_box_pt": [
+      66.1,
+      26.6,
+      251.3,
+      25.6
+     ],
+     "media_part": "ppt/media/image14.png",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "lighting_overlay"
+    }
+   ],
+   "dead_solid_placeholders": []
+  }
+ ],
+ "slide_size_pt": [
+  960.0,
+  540.0
+ ],
+ "custom_user_template": false,
+ "anchor_deck": {
+  "name": "16-智慧医疗"
+ }
+}

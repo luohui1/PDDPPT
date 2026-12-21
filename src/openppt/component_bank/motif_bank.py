@@ -22,6 +22,8 @@ from ..ooxml.motif_reflow import (
 )
 from ..ooxml.package import A, EMU, NS, P, Package, R, REL, digest, local, xml_bytes
 from ..palettes import Palette, best_text_on, hex_to_oklch, recolor_motif_xml
+from ..privacy.sanitizer import scrub_cnvpr_tree
+from ..privacy.vendor_lexicon import VENDOR_ANYWHERE_RE
 from ..vault.credentials import get_cache_root
 from .media_recolor import (
     M1_BRAND_LOGO,
@@ -38,8 +40,9 @@ from .media_recolor import (
 from .shell_miner import extract_stage_shell_bundle
 
 _SHAPE_TAGS = {P + k for k in ("sp", "pic", "grpSp", "cxnSp", "graphicFrame")}
+# Placeholder prompts / donor leftovers plus every template-vendor mark (vendor list: privacy.vendor_lexicon only).
 _DONOR_WATERMARK_RE = re.compile(
-    r"(半刻不晚|寻创设计|慧灵办公|YOUR\s*LOGO|点击添加|单击此处|请输入|这里输入|文字是您思想的提炼|广西民族大学)",
+    r"(YOUR\s*LOGO|点击添加|单击此处|请输入|这里输入|文字是您思想的提炼|广西民族大学|" + VENDOR_ANYWHERE_RE.pattern + ")",
     re.IGNORECASE,
 )
 
@@ -180,6 +183,7 @@ def _extract_media_and_scrub_motif(
     joined = " ".join(_texts(grp))
     if _DONOR_WATERMARK_RE.search(joined) and len(joined) < 28:
         return None, {}, {}
+    scrub_cnvpr_tree(grp)  # shape names like 公众号：康帅PPT16 must not reach the component bank
 
     slots = classify_card_slots(grp)
     if slots["title"] is None and slots["body"] is None:
@@ -537,6 +541,7 @@ def instantiate_rich_motif_grid(
         for cnv in inst.findall(".//p:cNvPr", NS):
             cnv.set("id", str(nxt_id))
             nxt_id += 1
+        scrub_cnvpr_tree(inst)  # motifs banked before the vendor scrub still carry vendor shape names
         sp_tree.append(inst)
 
     return nxt_id, {"fits": all_fit, "used_media": used_media, "min_font_pt": min_fitted if min_fitted < 99.0 else 12.0}

@@ -1,0 +1,1480 @@
+{
+ "mode": "scientific",
+ "slide_scenes": [
+  {
+   "slide": 1,
+   "target_scene": "cover",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 1
+  },
+  {
+   "slide": 2,
+   "target_scene": "toc",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 2
+  },
+  {
+   "slide": 3,
+   "target_scene": "section_divider",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 3
+  },
+  {
+   "slide": 4,
+   "target_scene": "general_layout",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 6
+  },
+  {
+   "slide": 5,
+   "target_scene": "market_charts",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 17
+  },
+  {
+   "slide": 6,
+   "target_scene": "closing",
+   "deck_name": "学术答辩静 (15)",
+   "orig_p": 20
+  }
+ ],
+ "slides": [
+  {
+   "slide": 1,
+   "part": "ppt/slides/slide1.xml",
+   "slots": [
+    {
+     "slot_id": "s01_t00",
+     "shape_idx": 0,
+     "dom_z": 12,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      310.4,
+      189.5,
+      649.1,
+      80.0
+     ],
+     "role_hint": "cover_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 60.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "学术简约答辩模板"
+    },
+    {
+     "slot_id": "s01_t01",
+     "shape_idx": 1,
+     "dom_z": 13,
+     "shape_name": "文本框 5",
+     "box_pt": [
+      310.4,
+      307.9,
+      649.1,
+      24.2
+     ],
+     "role_hint": "cover_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 32.55,
+     "budget_u": [
+      23.4,
+      34.5
+     ],
+     "max_pt": 14.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "PROFESSIONAL GENERATION GRADUATION REPORT POWERPOINT TEMPLATE"
+    },
+    {
+     "slot_id": "s01_t02",
+     "shape_idx": 2,
+     "dom_z": 14,
+     "shape_name": "文本框 6",
+     "box_pt": [
+      310.3,
+      342.4,
+      149.0,
+      26.6
+     ],
+     "role_hint": "cover_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 5.65,
+     "budget_u": [
+      4.1,
+      6.0
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "247269"
+     ],
+     "para_count": 1,
+     "text": "答辩人：XXX"
+    },
+    {
+     "slot_id": "s01_t03",
+     "shape_idx": 3,
+     "dom_z": 15,
+     "shape_name": "文本框 7",
+     "box_pt": [
+      496.1,
+      342.4,
+      174.3,
+      26.6
+     ],
+     "role_hint": "cover_subtitle",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 6.65,
+     "budget_u": [
+      4.8,
+      7.0
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "247269"
+     ],
+     "para_count": 1,
+     "text": "指导老师：XXX"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 2,
+   "part": "ppt/slides/slide2.xml",
+   "slots": [
+    {
+     "slot_id": "s02_t00",
+     "shape_idx": 0,
+     "dom_z": 13,
+     "shape_name": "文本框 36",
+     "box_pt": [
+      493.5,
+      113.3,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s02_t01",
+     "shape_idx": 1,
+     "dom_z": 17,
+     "shape_name": "矩形 41",
+     "box_pt": [
+      549.3,
+      123.3,
+      176.1,
+      48.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "选题的背景与意义"
+    },
+    {
+     "slot_id": "s02_t02",
+     "shape_idx": 2,
+     "dom_z": 19,
+     "shape_name": "文本框 43",
+     "box_pt": [
+      237.0,
+      154.1,
+      63.0,
+      106.3
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 2.35,
+     "budget_u": [
+      1.7,
+      2.5
+     ],
+     "max_pt": 40.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "目 录"
+    },
+    {
+     "slot_id": "s02_t03",
+     "shape_idx": 3,
+     "dom_z": 9,
+     "shape_name": "文本框 32",
+     "box_pt": [
+      493.5,
+      174.6,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "02"
+    },
+    {
+     "slot_id": "s02_t04",
+     "shape_idx": 4,
+     "dom_z": 14,
+     "shape_name": "矩形 38",
+     "box_pt": [
+      550.3,
+      182.5,
+      216.5,
+      55.7
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 10.0,
+     "budget_u": [
+      7.2,
+      10.6
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "课题研究的思路与方法"
+    },
+    {
+     "slot_id": "s02_t05",
+     "shape_idx": 5,
+     "dom_z": 20,
+     "shape_name": "文本框 44",
+     "box_pt": [
+      172.2,
+      262.8,
+      38.8,
+      96.6
+     ],
+     "role_hint": "toc_fixed",
+     "single_char": false,
+     "is_vertical": true,
+     "orig_u": 4.4,
+     "budget_u": [
+      3.2,
+      4.7
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "Contents"
+    },
+    {
+     "slot_id": "s02_t06",
+     "shape_idx": 6,
+     "dom_z": 10,
+     "shape_name": "文本框 33",
+     "box_pt": [
+      493.5,
+      233.8,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "03"
+    },
+    {
+     "slot_id": "s02_t07",
+     "shape_idx": 7,
+     "dom_z": 18,
+     "shape_name": "矩形 42",
+     "box_pt": [
+      550.3,
+      241.8,
+      155.9,
+      48.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "课题研究的进展"
+    },
+    {
+     "slot_id": "s02_t08",
+     "shape_idx": 8,
+     "dom_z": 11,
+     "shape_name": "文本框 34",
+     "box_pt": [
+      493.5,
+      292.1,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "04"
+    },
+    {
+     "slot_id": "s02_t09",
+     "shape_idx": 9,
+     "dom_z": 15,
+     "shape_name": "矩形 39",
+     "box_pt": [
+      550.7,
+      301.0,
+      253.2,
+      48.4
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "课题实践的可行性"
+    },
+    {
+     "slot_id": "s02_t10",
+     "shape_idx": 10,
+     "dom_z": 12,
+     "shape_name": "文本框 35",
+     "box_pt": [
+      493.5,
+      352.8,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "05"
+    },
+    {
+     "slot_id": "s02_t11",
+     "shape_idx": 11,
+     "dom_z": 16,
+     "shape_name": "矩形 40",
+     "box_pt": [
+      550.3,
+      360.2,
+      155.9,
+      55.7
+     ],
+     "role_hint": "toc_item",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 7.0,
+     "budget_u": [
+      5.0,
+      7.4
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "课题研究的结论"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 3,
+   "part": "ppt/slides/slide3.xml",
+   "slots": [
+    {
+     "slot_id": "s03_t00",
+     "shape_idx": 0,
+     "dom_z": 4,
+     "shape_name": "文本框 32",
+     "box_pt": [
+      493.5,
+      174.5,
+      67.4,
+      68.1
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "02"
+    },
+    {
+     "slot_id": "s03_t01",
+     "shape_idx": 1,
+     "dom_z": 8,
+     "shape_name": "文本框 56",
+     "box_pt": [
+      625.7,
+      184.3,
+      90.9,
+      80.0
+     ],
+     "role_hint": "section_num",
+     "single_char": true,
+     "is_vertical": false,
+     "orig_u": 1.1,
+     "budget_u": [
+      1.0,
+      1.2
+     ],
+     "max_pt": 60.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "01"
+    },
+    {
+     "slot_id": "s03_t02",
+     "shape_idx": 2,
+     "dom_z": 9,
+     "shape_name": "文本框 57",
+     "box_pt": [
+      476.2,
+      283.1,
+      390.5,
+      36.4
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 24.0,
+     "bold": true,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "选题的背景与意义"
+    },
+    {
+     "slot_id": "s03_t03",
+     "shape_idx": 3,
+     "dom_z": 10,
+     "shape_name": "文本框 58",
+     "box_pt": [
+      473.7,
+      324.3,
+      395.4,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 14.45,
+     "budget_u": [
+      10.4,
+      15.3
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "华文仿宋"
+     ],
+     "colors": [
+      "3BB7A8"
+     ],
+     "para_count": 1,
+     "text": "Background And Significance"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": [
+    {
+     "shape_name": "矩形 1",
+     "dom_z": 2,
+     "box_pt": [
+      0.0,
+      37.1,
+      354.7,
+      469.1
+     ],
+     "fill_hex": "#3BB7A8",
+     "area_pt2": 166389.8,
+     "saturation": 0.678
+    }
+   ]
+  },
+  {
+   "slide": 4,
+   "part": "ppt/slides/slide6.xml",
+   "slots": [
+    {
+     "slot_id": "s04_t00",
+     "shape_idx": 0,
+     "dom_z": 1,
+     "shape_name": "矩形 3",
+     "box_pt": [
+      103.0,
+      22.4,
+      185.6,
+      44.3
+     ],
+     "role_hint": "nav_tab",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.45,
+     "budget_u": [
+      6.8,
+      10.0
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "01.选题的背景与意义"
+    },
+    {
+     "slot_id": "s04_t01",
+     "shape_idx": 1,
+     "dom_z": 2,
+     "shape_name": "文本框 4",
+     "box_pt": [
+      11.8,
+      71.5,
+      395.4,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 14.45,
+     "budget_u": [
+      10.4,
+      15.3
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "华文仿宋"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "Background And Significance"
+    },
+    {
+     "slot_id": "s04_t02",
+     "shape_idx": 2,
+     "dom_z": 22,
+     "shape_name": "文本框 39",
+     "box_pt": [
+      192.1,
+      153.9,
+      107.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "编辑标题"
+    },
+    {
+     "slot_id": "s04_t03",
+     "shape_idx": 3,
+     "dom_z": 8,
+     "shape_name": "TextBox 12",
+     "box_pt": [
+      348.5,
+      164.9,
+      113.6,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.2,
+     "budget_u": [
+      1.6,
+      2.3
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "+mj-lt",
+      "Kozuka Gothic Pro M"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "text"
+    },
+    {
+     "slot_id": "s04_t04",
+     "shape_idx": 4,
+     "dom_z": 18,
+     "shape_name": "文本框 35",
+     "box_pt": [
+      656.2,
+      153.9,
+      107.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "编辑标题"
+    },
+    {
+     "slot_id": "s04_t05",
+     "shape_idx": 5,
+     "dom_z": 21,
+     "shape_name": "文本框 38",
+     "box_pt": [
+      50.6,
+      178.2,
+      248.5,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 68.0,
+     "budget_u": [
+      49.0,
+      72.1
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容"
+    },
+    {
+     "slot_id": "s04_t06",
+     "shape_idx": 6,
+     "dom_z": 10,
+     "shape_name": "TextBox 13",
+     "box_pt": [
+      535.4,
+      227.7,
+      113.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.2,
+     "budget_u": [
+      1.6,
+      2.3
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "+mj-lt",
+      "Kozuka Gothic Pro M"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "text"
+    },
+    {
+     "slot_id": "s04_t07",
+     "shape_idx": 7,
+     "dom_z": 17,
+     "shape_name": "文本框 34",
+     "box_pt": [
+      655.2,
+      178.2,
+      248.5,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 68.0,
+     "budget_u": [
+      49.0,
+      72.1
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容"
+    },
+    {
+     "slot_id": "s04_t08",
+     "shape_idx": 8,
+     "dom_z": 24,
+     "shape_name": "文本框 41",
+     "box_pt": [
+      192.1,
+      346.0,
+      107.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "编辑标题"
+    },
+    {
+     "slot_id": "s04_t09",
+     "shape_idx": 9,
+     "dom_z": 14,
+     "shape_name": "TextBox 15",
+     "box_pt": [
+      284.6,
+      337.8,
+      129.5,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.2,
+     "budget_u": [
+      1.6,
+      2.3
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "+mj-lt",
+      "Kozuka Gothic Pro M"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "text"
+    },
+    {
+     "slot_id": "s04_t10",
+     "shape_idx": 10,
+     "dom_z": 20,
+     "shape_name": "文本框 37",
+     "box_pt": [
+      656.2,
+      346.0,
+      107.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "编辑标题"
+    },
+    {
+     "slot_id": "s04_t11",
+     "shape_idx": 11,
+     "dom_z": 23,
+     "shape_name": "文本框 40",
+     "box_pt": [
+      50.6,
+      370.4,
+      248.5,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 68.0,
+     "budget_u": [
+      49.0,
+      72.1
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容"
+    },
+    {
+     "slot_id": "s04_t12",
+     "shape_idx": 12,
+     "dom_z": 12,
+     "shape_name": "TextBox 14",
+     "box_pt": [
+      469.9,
+      407.5,
+      125.9,
+      31.5
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 2.2,
+     "budget_u": [
+      1.6,
+      2.3
+     ],
+     "max_pt": 20.0,
+     "bold": false,
+     "fonts": [
+      "+mj-lt",
+      "Kozuka Gothic Pro M"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "text"
+    },
+    {
+     "slot_id": "s04_t13",
+     "shape_idx": 13,
+     "dom_z": 19,
+     "shape_name": "文本框 36",
+     "box_pt": [
+      655.2,
+      370.4,
+      248.5,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 68.0,
+     "budget_u": [
+      49.0,
+      72.1
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 2",
+     "box_pt": [
+      0.0,
+      0.0,
+      960.0,
+      540.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 518400.0,
+     "canvas_area_pt2": 518400.0,
+     "pixel_size": [
+      480,
+      270
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 0.3,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image2.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "backdrop_photo"
+    }
+   ],
+   "dead_solid_placeholders": [
+    {
+     "shape_name": "Rectangle 12",
+     "dom_z": 3,
+     "box_pt": [
+      376.8,
+      395.0,
+      113.5,
+      55.4
+     ],
+     "fill_hex": "#34A295",
+     "area_pt2": 6287.9,
+     "saturation": 0.679
+    },
+    {
+     "shape_name": "Rectangle 12",
+     "dom_z": 4,
+     "box_pt": [
+      294.4,
+      236.1,
+      110.9,
+      55.4
+     ],
+     "fill_hex": "#34A295",
+     "area_pt2": 6143.9,
+     "saturation": 0.679
+    },
+    {
+     "shape_name": "Rectangle 12",
+     "dom_z": 5,
+     "box_pt": [
+      452.3,
+      153.1,
+      113.5,
+      55.4
+     ],
+     "fill_hex": "#34A295",
+     "area_pt2": 6287.9,
+     "saturation": 0.679
+    },
+    {
+     "shape_name": "Rectangle 12",
+     "dom_z": 6,
+     "box_pt": [
+      538.2,
+      312.9,
+      110.9,
+      55.4
+     ],
+     "fill_hex": "#34A295",
+     "area_pt2": 6143.9,
+     "saturation": 0.679
+    }
+   ]
+  },
+  {
+   "slide": 5,
+   "part": "ppt/slides/slide17.xml",
+   "slots": [
+    {
+     "slot_id": "s05_t00",
+     "shape_idx": 0,
+     "dom_z": 3,
+     "shape_name": "文本框 25",
+     "box_pt": [
+      0.0,
+      37.2,
+      390.5,
+      29.1
+     ],
+     "role_hint": "slide_kicker",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 9.45,
+     "budget_u": [
+      6.8,
+      10.0
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "04.课题实践的可行性"
+    },
+    {
+     "slot_id": "s05_t01",
+     "shape_idx": 1,
+     "dom_z": 4,
+     "shape_name": "文本框 26",
+     "box_pt": [
+      8.1,
+      72.4,
+      395.4,
+      29.1
+     ],
+     "role_hint": "slide_kicker",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 13.7,
+     "budget_u": [
+      9.9,
+      14.5
+     ],
+     "max_pt": null,
+     "bold": false,
+     "fonts": [
+      "Arial",
+      "华文仿宋"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "The Difficulty Of Practice"
+    },
+    {
+     "slot_id": "s05_t02",
+     "shape_idx": 2,
+     "dom_z": 7,
+     "shape_name": "文本框 44",
+     "box_pt": [
+      596.5,
+      227.9,
+      107.1,
+      26.7
+     ],
+     "role_hint": "card_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.0,
+     "budget_u": [
+      2.9,
+      4.2
+     ],
+     "max_pt": 16.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "编辑标题"
+    },
+    {
+     "slot_id": "s05_t03",
+     "shape_idx": 3,
+     "dom_z": 6,
+     "shape_name": "文本框 43",
+     "box_pt": [
+      595.5,
+      252.2,
+      248.5,
+      80.0
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 68.0,
+     "budget_u": [
+      49.0,
+      72.1
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容点击文本框即可进行编辑输入相关内容"
+    },
+    {
+     "slot_id": "s05_t04",
+     "shape_idx": 4,
+     "dom_z": 8,
+     "shape_name": "TextBox 38",
+     "box_pt": [
+      602.3,
+      344.4,
+      238.6,
+      58.2
+     ],
+     "role_hint": "card_body",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 72.2,
+     "budget_u": [
+      52.0,
+      76.5
+     ],
+     "max_pt": 12.0,
+     "bold": false,
+     "fonts": [
+      "Arial"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "PowerPoint offers word processing, outlining, drawing, graphing, and presentation management tools all designed to be easy to use and learn."
+    }
+   ],
+   "char_clusters": [],
+   "charts": [
+    {
+     "chart_part": "ppt/charts/chart1.xml",
+     "xlsx_part": "ppt/embeddings/Workbook11.xlsx",
+     "title": "",
+     "categories": [
+      "类别 1",
+      "类别 2",
+      "类别 3",
+      "类别 4"
+     ],
+     "series": [
+      {
+       "name": "系列 1",
+       "n_points": 4,
+       "sample_values": [
+        "4.3",
+        "2.5",
+        "3.5",
+        "4.5"
+       ]
+      },
+      {
+       "name": "系列 2",
+       "n_points": 4,
+       "sample_values": [
+        "2.4",
+        "4.4000000000000004",
+        "1.8",
+        "2.8"
+       ]
+      },
+      {
+       "name": "系列 3",
+       "n_points": 4,
+       "sample_values": [
+        "2",
+        "2",
+        "3",
+        "5"
+       ]
+      }
+     ],
+     "plot_kind": "barChart",
+     "has_own_title": true,
+     "value_axis_visible": true,
+     "chart_idx": 0,
+     "box_pt": [
+      115.9,
+      174.9,
+      405.1,
+      284.3
+     ],
+     "is_decorative": false
+    }
+   ],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [
+    {
+     "pic_idx": 0,
+     "dom_z": 0,
+     "shape_name": "图片 2",
+     "box_pt": [
+      0.0,
+      0.0,
+      960.0,
+      540.0
+     ],
+     "aspect": 1.778,
+     "area_pt2": 518400.0,
+     "canvas_area_pt2": 518400.0,
+     "pixel_size": [
+      480,
+      270
+     ],
+     "alpha_frac": 0.0,
+     "grad_vis": 0.3,
+     "is_cutout_sticker": false,
+     "is_floating_hero": false,
+     "has_clr_change_key": false,
+     "media_part": "ppt/media/image2.jpeg",
+     "has_svg_blip": false,
+     "is_tiled": false,
+     "role": "backdrop_photo"
+    }
+   ],
+   "dead_solid_placeholders": []
+  },
+  {
+   "slide": 6,
+   "part": "ppt/slides/slide20.xml",
+   "slots": [
+    {
+     "slot_id": "s06_t00",
+     "shape_idx": 0,
+     "dom_z": 3,
+     "shape_name": "文本框 19",
+     "box_pt": [
+      38.7,
+      213.0,
+      874.0,
+      123.6
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 4.75,
+     "budget_u": [
+      3.4,
+      5.0
+     ],
+     "max_pt": 96.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "THANK YOU"
+    },
+    {
+     "slot_id": "s06_t01",
+     "shape_idx": 1,
+     "dom_z": 2,
+     "shape_name": "文本框 15",
+     "box_pt": [
+      183.4,
+      324.0,
+      584.6,
+      72.7
+     ],
+     "role_hint": "closing_title",
+     "single_char": false,
+     "is_vertical": false,
+     "orig_u": 8.0,
+     "budget_u": [
+      5.8,
+      8.5
+     ],
+     "max_pt": 54.0,
+     "bold": false,
+     "fonts": [
+      "微软雅黑"
+     ],
+     "colors": [],
+     "para_count": 1,
+     "text": "欢迎各位老师指导"
+    }
+   ],
+   "char_clusters": [],
+   "charts": [],
+   "tables": [],
+   "table_overlay_hints": [],
+   "replaceable_pics": [],
+   "dead_solid_placeholders": []
+  }
+ ],
+ "slide_size_pt": [
+  960.0,
+  540.0
+ ],
+ "custom_user_template": false,
+ "anchor_deck": {
+  "name": "学术答辩静 (15)"
+ }
+}
