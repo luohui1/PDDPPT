@@ -1391,15 +1391,32 @@ def apply_slot_spec(
     if eff_sz_override is None:
         new_full = new_full_str
         new_u = new_u_all
-        if orig_u >= 1.8 and new_u > 1.12 * orig_u:
+        is_horz_text = (
+            bodyPr is None or (bodyPr.get("vert") or "horz") in ("horz", "")
+        ) and not (box_pt is not None and box_pt[2] <= 56.0 and box_pt[3] >= 130.0)
+        phys_u = 0.0
+        if box_pt is not None and box_pt[2] > 16.0 and box_pt[3] > 14.0 and orig_max_pt > 0:
+            if not is_horz_text:
+                v_cols = max(1, int(max(1.0, box_pt[2] - 6.0) / max(8.0, orig_max_pt * 1.25)))
+                v_chars = max(1.0, (box_pt[3] - 8.0) / max(8.0, orig_max_pt * 1.06))
+                phys_u = v_cols * v_chars * 0.94
+            elif orig_max_pt < 22.0 and box_pt[3] >= orig_max_pt * 2.3:
+                h_lines = max(1, int((box_pt[3] - 8.0) / (orig_max_pt * 1.38)))
+                h_cols = max(1.0, (box_pt[2] - 16.0) / (orig_max_pt * 1.10))
+                phys_u = h_lines * h_cols * 0.85
+            else:
+                h_lines = max(1, int((box_pt[3] - 4.0) / (orig_max_pt * 1.28))) if box_pt[3] >= orig_max_pt * 2.25 else 1
+                h_cols = max(1.0, (box_pt[2] - 14.0) / (orig_max_pt * 1.12))
+                phys_u = h_lines * h_cols * 0.90
+        eff_base_u = max(orig_u, phys_u)
+        if eff_base_u >= 1.8 and new_u > 1.12 * eff_base_u:
             min_scale_floor = 0.44 if orig_max_pt >= 28.0 else 0.76
-            auto_scale = max(min_scale_floor, min(1.0, (1.08 * orig_u / new_u) ** 0.75))
-        if orig_max_pt >= 28.0 and box_pt is not None and new_u > 8.5:
+            auto_scale = max(min_scale_floor, min(1.0, (1.08 * eff_base_u / new_u) ** 0.75))
+        if orig_max_pt >= 28.0 and is_horz_text and box_pt is not None and new_u > 8.5:
             # Guard giant display/closing hero boxes (>=28pt) from overflowing across the slide when fed long copy
             cap_scale = (box_pt[2] * 1.45) / max(1.0, new_u * orig_max_pt * 1.10)
             auto_scale = min(auto_scale, max(0.42, cap_scale))
 
-        is_horz_text = bodyPr is None or (bodyPr.get("vert") or "horz") in ("horz", "")
         is_short_badge_label = (
             box_pt is not None
             and is_horz_text
@@ -1416,7 +1433,7 @@ def apply_slot_spec(
             and "\n" not in orig_full
             and isinstance(t_val, str)
             and "\n" not in t_val
-            and box_pt[3] <= orig_max_pt * 2.25
+            and ((box_pt[3] if is_horz_text else box_pt[2]) <= orig_max_pt * 2.45)
         )
         if (
             not is_single_line_shape
@@ -1487,9 +1504,19 @@ def apply_slot_spec(
                 ):
                     eff_spc_override = 0
         elif is_single_line_shape and box_pt is not None and new_u > 0.4:
-            l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
-            r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
-            avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 2.0)
+            is_vert_flow = (
+                (bodyPr is not None and (bodyPr.get("vert") or "horz") != "horz")
+                or (box_pt[2] <= 56.0 and box_pt[3] >= 130.0)
+            )
+            if is_vert_flow:
+                t_ins_pt = int(bodyPr.get("tIns", "45720")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("tIns") or "45720").lstrip("-").isdigit()) else 3.6
+                b_ins_pt = int(bodyPr.get("bIns", "45720")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("bIns") or "45720").lstrip("-").isdigit()) else 3.6
+                avail_w = max(12.0, box_pt[3] - t_ins_pt - b_ins_pt - 2.0)
+                l_ins_pt, r_ins_pt = t_ins_pt, b_ins_pt
+            else:
+                l_ins_pt = int(bodyPr.get("lIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("lIns") or "91440").lstrip("-").isdigit()) else 7.2
+                r_ins_pt = int(bodyPr.get("rIns", "91440")) / EMU_PER_PT if (bodyPr is not None and (bodyPr.get("rIns") or "91440").lstrip("-").isdigit()) else 7.2
+                avail_w = max(12.0, box_pt[2] - l_ins_pt - r_ins_pt - 2.0)
             spc_hun_est = (
                 float(eff_spc_override)
                 if isinstance(eff_spc_override, (int, float))
@@ -1515,12 +1542,12 @@ def apply_slot_spec(
                 spc_hundredths=spc_hun_est,
                 font_name=est_font_nm if orig_max_pt >= 18.0 else "",
             )
-            if need_w > avail_w and bodyPr is not None and "margin_lr" not in opts and (l_ins_pt + r_ins_pt) > 4.0:
+            if need_w > avail_w and not is_vert_flow and bodyPr is not None and "margin_lr" not in opts and (l_ins_pt + r_ins_pt) > 4.0:
                 tight_ins = 1.5
                 bodyPr.set("lIns", str(int(round(tight_ins * EMU_PER_PT))))
                 bodyPr.set("rIns", str(int(round(tight_ins * EMU_PER_PT))))
                 avail_w = max(12.0, box_pt[2] - tight_ins * 2.0 - 2.0)
-            if need_w > avail_w and is_floating_transparent_box and eff_algn_cur == "ctr" and "dw" not in opts:
+            if need_w > avail_w and not is_vert_flow and is_floating_transparent_box and eff_algn_cur == "ctr" and "dw" not in opts:
                 grow_sl = round(min(28.0, need_w - avail_w + 6.0), 1)
                 _nudge_shape_box(sp, dx=-grow_sl * 0.5, dw=grow_sl)
                 box_pt = (box_pt[0] - grow_sl * 0.5, box_pt[1], box_pt[2] + grow_sl, box_pt[3])
@@ -1565,6 +1592,17 @@ def apply_slot_spec(
                 eff_sz_override = max(fit_pt, float(eff_sz_override) * 0.6)
             else:
                 auto_scale = min(auto_scale, max(0.6, fit_pt / max(1.0, orig_max_pt)))
+
+    if (
+        bodyPr is not None
+        and "anchor" not in opts
+        and (bodyPr.get("vert") or "horz") not in ("horz", "")
+        and box_pt is not None
+        and box_pt[2] <= 76.0
+        and box_pt[3] >= 120.0
+    ):
+        # Center vertical scroll text horizontally inside narrow vertical TOC / plaque frames (e.g. D166 S02)
+        bodyPr.set("anchor", "ctr")
 
     kwargs: dict[str, Any] = dict(
         font_profile=font_profile,
@@ -2227,6 +2265,44 @@ def update_table_in_place(
                 tc_pr_c.set("marL", "38100")
                 tc_pr_c.set("marR", "38100")
 
+    # Unify pre-existing mixed column font sizes across template data rows (e.g. D014 P25 col 1-2 14pt vs col 3 12pt)
+    # and keep data-row cells at one uniform font size rather than shrinking individual cells against short dummy text.
+    uniform_data_pt: Optional[float] = None
+    if default_sz_override is None and len(rows) >= 2:
+        data_sz_counts: dict[float, int] = {}
+        for r_ds in rows[1:act_row_cnt]:
+            for tc_ds in r_ds.findall(f"{{{A_NS}}}tc"):
+                for rpr_ds in tc_ds.findall(f".//{{{A_NS}}}rPr") + tc_ds.findall(f".//{{{A_NS}}}defRPr"):
+                    sz_s = rpr_ds.get("sz") or ""
+                    if sz_s.isdigit() and int(sz_s) > 0:
+                        pt_ds = round(int(sz_s) / 100.0, 1)
+                        data_sz_counts[pt_ds] = data_sz_counts.get(pt_ds, 0) + 1
+                        break
+        if data_sz_counts:
+            dom_pt = max(data_sz_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            base_pt = max(10.0, min(14.0, dom_pt))
+            min_scale = 1.0
+            for (ri_chk, ci_chk), sp_chk in cell_map.items():
+                if ri_chk < 1 or ri_chk >= act_row_cnt:
+                    continue
+                opts_chk = sp_chk if isinstance(sp_chk, dict) else {"t": sp_chk}
+                if opts_chk.get("sz") is not None or opts_chk.get("t") is None:
+                    continue
+                u_chk = cjk_units(str(opts_chk.get("t")))
+                if ci_chk < len(col_widths_pt) and col_widths_pt[ci_chk] > 20.0:
+                    # Allow up to 2 lines in wide prose columns before shrinking the table's uniform data font size
+                    avail_u = (col_widths_pt[ci_chk] - 10.0) * 1.85 / max(9.5, base_pt * 1.05)
+                    if u_chk > avail_u > 0:
+                        min_scale = min(min_scale, max(0.75, avail_u / u_chk))
+            if len(data_sz_counts) >= 2 or min_scale < 0.999:
+                uniform_data_pt = round(max(default_min_body_pt, base_pt * min_scale) * 2.0) / 2.0
+                unif_sz = str(int(round(uniform_data_pt * 100)))
+                for r_ds in rows[1:act_row_cnt]:
+                    for tc_ds in r_ds.findall(f"{{{A_NS}}}tc"):
+                        for rpr_ds in tc_ds.findall(f".//{{{A_NS}}}rPr") + tc_ds.findall(f".//{{{A_NS}}}defRPr"):
+                            if (rpr_ds.get("sz") or "").isdigit():
+                                rpr_ds.set("sz", unif_sz)
+
     for (ri, ci), spec in cell_map.items():
         if ri < 0 or ri >= len(rows):
             continue
@@ -2248,17 +2324,18 @@ def update_table_in_place(
         orig_u = cjk_units(orig_cell_txt)
         new_u = cjk_units(str(t_val))
         cell_scale = 1.0
-        if opts.get("sz") is None and default_sz_override is None:
-            if orig_u >= 1.5 and new_u > 1.15 * orig_u:
-                cell_scale = min(cell_scale, max(0.75, (1.08 * orig_u / new_u) ** 0.7))
-            if ci < len(col_widths_pt) and col_widths_pt[ci] > 20.0 and new_u * 10.5 > col_widths_pt[ci] * 1.15:
-                cell_scale = min(cell_scale, max(0.75, (col_widths_pt[ci] * 1.1) / max(1.0, new_u * 10.5)))
+        eff_sz_ovr = opts.get("sz", default_sz_override if (ri == 0 or uniform_data_pt is None) else uniform_data_pt)
+        if eff_sz_ovr is None:
+            if ri == 0 and orig_u >= 1.5 and new_u > 1.35 * orig_u and ci < len(col_widths_pt) and new_u * 11.0 > col_widths_pt[ci]:
+                cell_scale = min(cell_scale, max(0.80, (1.15 * orig_u / new_u) ** 0.7))
+            if ci < len(col_widths_pt) and col_widths_pt[ci] > 20.0 and new_u * 10.5 > col_widths_pt[ci] * 1.45:
+                cell_scale = min(cell_scale, max(0.78, (col_widths_pt[ci] * 1.35) / max(1.0, new_u * 10.5)))
 
         _set_paragraph_text_preserve_style(
             ps[0],
             str(t_val),
             font_profile=font_profile,
-            sz_override=opts.get("sz", default_sz_override),
+            sz_override=eff_sz_ovr,
             bold_override=opts.get("b"),
             color_override=opts.get("col", default_col_override),
             algn_override=opts.get("algn"),
@@ -2267,6 +2344,14 @@ def update_table_in_place(
         )
         for extra in ps[1:]:
             txBody.remove(extra)
+
+        # Strip template diagonal slash borders (<a:lnTlToBr>, <a:lnBlToTr>, <a:tl2br>, <a:bl2tr>) when rewritten cell text is a normal single header
+        tc_pr_diag = tc.find(f"{{{A_NS}}}tcPr")
+        if tc_pr_diag is not None and not any(sep in str(t_val) for sep in ("/", "\\", "\n")):
+            for diag_tag in ("lnTlToBr", "lnBlToTr", "tl2br", "bl2tr"):
+                d_el = tc_pr_diag.find(f"{{{A_NS}}}{diag_tag}")
+                if d_el is not None:
+                    tc_pr_diag.remove(d_el)
 
         # Prevent white-on-transparent invisible Row 0 table headers on light-stage academic tables
         if ri == 0 and header_bg_hex:
@@ -2906,7 +2991,46 @@ def update_chart_in_place(
                         break
                 s_node.insert(ins_s, sp_pr)
 
-    if is_dark_stage:
+    # Clean integer value-axis tick formats ("0.0" -> "#,##0" / "0") when all series values are integers
+    if not num_fmt and new_vals and all(float(v).is_integer() for v in new_vals):
+        for vax_nf in root.findall(f".//{{{C_NS}}}valAx/{{{C_NS}}}numFmt"):
+            fc_cur = str(vax_nf.get("formatCode") or "")
+            if "%" not in fc_cur and re.search(r"0\.0+", fc_cur):
+                vax_nf.set("formatCode", "#,##0" if max((abs(v) for v in new_vals), default=0.0) >= 1000.0 else "0")
+                vax_nf.set("sourceLinked", "0")
+
+    # Hide orphan secondary value axes that no plotted series references
+    referenced_ax_ids = {
+        ax_el.get("val")
+        for g_el in _chart_fit.chart_groups(root)
+        for ax_el in g_el.findall(f"{{{C_NS}}}axId")
+        if ax_el.get("val")
+    }
+    if referenced_ax_ids:
+        for vax_orphan in root.findall(f".//{{{C_NS}}}plotArea/{{{C_NS}}}valAx"):
+            aid_el = vax_orphan.find(f"{{{C_NS}}}axId")
+            if aid_el is not None and aid_el.get("val") not in referenced_ax_ids:
+                del_ax = vax_orphan.find(f"{{{C_NS}}}delete")
+                if del_ax is None:
+                    del_ax = ET.SubElement(vax_orphan, f"{{{C_NS}}}delete")
+                del_ax.set("val", "1")
+
+    eff_dark_chart = bool(is_dark_stage)
+    if bd_hex:
+        bd_lum = _hex_luminance(clamp_hex(bd_hex, "FFFFFF"))
+        if bd_lum is not None:
+            eff_dark_chart = bd_lum < 0.28
+    # Check whether chartSpace / plotArea paints its own opaque light fill over a dark slide
+    for c_holder in (root.find(f"{{{C_NS}}}spPr"), root.find(f".//{{{C_NS}}}plotArea/{{{C_NS}}}spPr")):
+        if c_holder is not None:
+            c_sr = c_holder.find(f"{{{A_NS}}}solidFill/{{{A_NS}}}srgbClr")
+            c_al = c_sr.find(f"{{{A_NS}}}alpha") if c_sr is not None else None
+            if c_sr is not None and (c_al is None or int(c_al.get("val") or "100000") >= 75000):
+                c_lum = _hex_luminance(c_sr.get("val") or "")
+                if c_lum is not None:
+                    eff_dark_chart = c_lum < 0.28
+
+    if eff_dark_chart:
         safe_label_fonts = {
             "HarmonyOS Sans SC",
             "HarmonyOS Sans SC Medium",
@@ -2919,7 +3043,18 @@ def update_chart_in_place(
         }
         fp_coerced = _coerce_font_profile(font_profile)
         label_font = str(fp_coerced.get("body_bold_ea") or "HarmonyOS Sans SC Medium")
-        rpr_nodes = root.findall(f".//{{{C_NS}}}dLbls//{{{A_NS}}}defRPr") + root.findall(f".//{{{C_NS}}}dLbl//{{{A_NS}}}rPr")
+        rpr_nodes = (
+            root.findall(f".//{{{C_NS}}}dLbls//{{{A_NS}}}defRPr")
+            + root.findall(f".//{{{C_NS}}}dLbl//{{{A_NS}}}rPr")
+            + root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}defRPr")
+            + root.findall(f".//{{{C_NS}}}title//{{{A_NS}}}rPr")
+            + root.findall(f".//{{{C_NS}}}catAx/{{{C_NS}}}txPr//{{{A_NS}}}defRPr")
+            + root.findall(f".//{{{C_NS}}}catAx/{{{C_NS}}}txPr//{{{A_NS}}}rPr")
+            + root.findall(f".//{{{C_NS}}}valAx/{{{C_NS}}}txPr//{{{A_NS}}}defRPr")
+            + root.findall(f".//{{{C_NS}}}valAx/{{{C_NS}}}txPr//{{{A_NS}}}rPr")
+            + root.findall(f".//{{{C_NS}}}legend/{{{C_NS}}}txPr//{{{A_NS}}}defRPr")
+            + root.findall(f".//{{{C_NS}}}legend/{{{C_NS}}}txPr//{{{A_NS}}}rPr")
+        )
         for rpr_n in rpr_nodes:
             sf = rpr_n.find(f"{{{A_NS}}}solidFill")
             if sf is not None:
@@ -4632,19 +4767,44 @@ def _drop_retyped_chart_leftovers(
             if ln == "pic":
                 continue
             if ln == "sp":
-                g = lf.find(f"{{{P_NS}}}spPr/{{{A_NS}}}prstGeom")
-                if g is None or not _LEFTOVER_PRST_RE.search(g.get("prst") or ""):
+                sp_pr_lf = lf.find(f"{{{P_NS}}}spPr")
+                g = sp_pr_lf.find(f"{{{A_NS}}}prstGeom") if sp_pr_lf is not None else None
+                cg = sp_pr_lf.find(f"{{{A_NS}}}custGeom") if sp_pr_lf is not None else None
+                if g is not None and _LEFTOVER_PRST_RE.search(g.get("prst") or ""):
+                    pass
+                elif cg is not None and sp_pr_lf is not None:
+                    has_fill = any(
+                        sp_pr_lf.find(f"{{{A_NS}}}{ft}") is not None
+                        for ft in ("solidFill", "gradFill", "blipFill", "pattFill")
+                    )
+                    ln_stroke = sp_pr_lf.find(f"{{{A_NS}}}ln")
+                    has_stroke = ln_stroke is not None and ln_stroke.find(f"{{{A_NS}}}noFill") is None
+                    if has_fill or not has_stroke:
+                        return False
+                else:
                     return False
             drawn += 1
         return drawn > 0
 
+    def is_center_hole_icon(bx_c: tuple[float, float, float, float]) -> bool:
+        if cw <= 40.0 or ch <= 40.0:
+            return False
+        if bx_c[2] > 0.44 * cw or bx_c[3] > 0.50 * ch or (bx_c[2] * bx_c[3]) > 0.16 * (cw * ch):
+            return False
+        bcx = bx_c[0] + bx_c[2] * 0.5
+        bcy = bx_c[1] + bx_c[3] * 0.5
+        return abs(bcx - (cx + cw * 0.5)) <= 0.24 * cw and abs(bcy - (cy + ch * 0.54)) <= 0.25 * ch
+
     kinds = ("sp", "cxnSp", "grpSp", "pic")
     removed = 0
+    cx, cy, cw, ch = box
     parent = frame.getparent()
     if parent is not None and parent.tag == f"{{{P_NS}}}grpSp":
-        sibs = [c for c in parent if isinstance(c.tag, str) and c.tag.split("}")[-1] in kinds]
-        if sibs and all(textless(c) and line_or_arrow(c) for c in sibs):
-            for c in sibs:
+        p_layers = _collect_visual_layers_world(parent)
+        sibs = [c for c in parent if c is not frame and isinstance(c.tag, str) and c.tag.split("}")[-1] in kinds]
+        for c in sibs:
+            c_bx = next((b for _k, e, b in p_layers if e is c), None)
+            if textless(c) and (line_or_arrow(c) or (c_bx is not None and is_center_hole_icon(c_bx))):
                 parent.remove(c)
                 removed += 1
     tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
@@ -4656,15 +4816,12 @@ def _drop_retyped_chart_leftovers(
     if top.getparent() is not tree:
         return removed
     layers = _collect_visual_layers_world(tree)  # kept alive: lxml proxies are re-made, ids alone get reused
-    cx, cy, cw, ch = box
-    after = False
     for el in list(tree):
         if el is top:
-            after = True
             continue
-        if not after or not isinstance(el.tag, str) or el.tag.split("}")[-1] not in kinds:
+        if not isinstance(el.tag, str) or el.tag.split("}")[-1] not in kinds:
             continue
-        if el.find(f".//{{{P_NS}}}ph") is not None or not textless(el) or not line_or_arrow(el):
+        if el.find(f".//{{{P_NS}}}ph") is not None or not textless(el):
             continue
         bx = next((b for _k, e, b in layers if e is el), None)
         if bx is None:
@@ -4675,13 +4832,16 @@ def _drop_retyped_chart_leftovers(
                 continue
             bx = (int(off.get("x", "0")) / EMU_PER_PT, int(off.get("y", "0")) / EMU_PER_PT,
                   int(ext.get("cx", "0")) / EMU_PER_PT, int(ext.get("cy", "0")) / EMU_PER_PT)
+        if not (line_or_arrow(el) or is_center_hole_icon(bx)):
+            continue
         area = max(bx[2], 1.0) * max(bx[3], 1.0)
         ix = min(bx[0] + bx[2], cx + cw) - max(bx[0], cx)
         iy = min(bx[1] + bx[3], cy + ch) - max(bx[1], cy)
-        if ix <= 0 or iy < -0.5:  # a flat line (height 0) inside the frame still counts
+        if ix < -0.5 or iy < -0.5:  # flat vertical or horizontal lines inside the frame still count
             continue
         inside = max(ix, 1.0) * max(iy, 1.0)
-        if inside >= 0.4 * area and area <= cw * ch:
+        min_cov = 0.18 if el.tag.split("}")[-1] == "cxnSp" else 0.30
+        if inside >= min_cov * area and area <= 1.25 * cw * ch:
             tree.remove(el)
             removed += 1
     return removed
@@ -4736,9 +4896,28 @@ def _collect_visual_layers_world(
                 bx = (round(cx_r - bx[3] / 2.0, 1), round(cy_r - bx[2] / 2.0, 1), bx[3], bx[2])
 
         if ln == "grpSp":
-            if bx[2] > 0.5 and bx[3] > 0.5:
-                out.append(("grpSp", ch, bx))
-            ch_tx, ch_ty, ch_sx, ch_sy = bx[0], bx[1], sx, sy
+            unrot_bx = bx
+            rot_rad_g = 0.0
+            flip_h_g = False
+            flip_v_g = False
+            if xf is not None:
+                try:
+                    rot_rad_g = (int(xf.get("rot", "0") or 0) / 60000.0) * (math.pi / 180.0)
+                except ValueError:
+                    rot_rad_g = 0.0
+                flip_h_g = xf.get("flipH") in ("1", "true")
+                flip_v_g = xf.get("flipV") in ("1", "true")
+            gcx_g = unrot_bx[0] + unrot_bx[2] * 0.5
+            gcy_g = unrot_bx[1] + unrot_bx[3] * 0.5
+            if abs(rot_rad_g) > 1e-4 or flip_h_g or flip_v_g:
+                from .slot_contract import _transform_group_child_box
+
+                grp_world_bx = _transform_group_child_box(unrot_bx, gcx_g, gcy_g, rot_rad_g, flip_h_g, flip_v_g)
+            else:
+                grp_world_bx = unrot_bx
+            if grp_world_bx[2] > 0.5 and grp_world_bx[3] > 0.5:
+                out.append(("grpSp", ch, grp_world_bx))
+            ch_tx, ch_ty, ch_sx, ch_sy = unrot_bx[0], unrot_bx[1], sx, sy
             if xf is not None:
                 cext = xf.find(f"{{{A_NS}}}chExt")
                 coff = xf.find(f"{{{A_NS}}}chOff")
@@ -4751,18 +4930,23 @@ def _collect_visual_layers_world(
                     if ch_h > 0:
                         ch_sy = sy * (eh / float(ch_h))
                 if coff is not None:
-                    ch_tx = bx[0] - (int(coff.get("x", "0") or 0) / EMU_PER_PT) * ch_sx
-                    ch_ty = bx[1] - (int(coff.get("y", "0") or 0) / EMU_PER_PT) * ch_sy
-            out.extend(
-                _collect_visual_layers_world(
-                    ch,
-                    skip_placeholders=skip_placeholders,
-                    tx=ch_tx,
-                    ty=ch_ty,
-                    sx=ch_sx,
-                    sy=ch_sy,
-                )
+                    ch_tx = unrot_bx[0] - (int(coff.get("x", "0") or 0) / EMU_PER_PT) * ch_sx
+                    ch_ty = unrot_bx[1] - (int(coff.get("y", "0") or 0) / EMU_PER_PT) * ch_sy
+            sub_layers = _collect_visual_layers_world(
+                ch,
+                skip_placeholders=skip_placeholders,
+                tx=ch_tx,
+                ty=ch_ty,
+                sx=ch_sx,
+                sy=ch_sy,
             )
+            if abs(rot_rad_g) > 1e-4 or flip_h_g or flip_v_g:
+                from .slot_contract import _transform_group_child_box
+
+                for s_k, s_el, s_bx in sub_layers:
+                    out.append((s_k, s_el, _transform_group_child_box(s_bx, gcx_g, gcy_g, rot_rad_g, flip_h_g, flip_v_g)))
+            else:
+                out.extend(sub_layers)
         elif ln in ("sp", "pic"):
             out.append((ln, ch, bx))
         elif ln == "graphicFrame" and ch.find(f".//{{{A_NS}}}tbl") is not None:
@@ -4893,6 +5077,8 @@ def _heal_slide_local_text_contrast(
     sl_rels: ET._Element,
     slide_size_pt: tuple[float, float],
     pal_for_slide: Any,
+    *,
+    protected_shape_ids: Optional[set[str]] = None,
 ) -> int:
     """Evaluate true WCAG 2.1 contrast across the full `[0.0, 1.0]` background luminance range on `<p:sp>` and `<a:tbl>` cells and self-heal unreadable runs."""
     sp_tree = sl_root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
@@ -4932,6 +5118,43 @@ def _heal_slide_local_text_contrast(
             })
         mark_fade_ghost_slots(live_gh)
         ghost_els = {id(g["_el"]) for g in live_gh if g.get("fade_ghost")}
+        # Giant (>=72pt) background chapter watermark numerals (e.g. D166 224pt '壹/贰/叁' behind '街区现状与活化策略')
+        # must NEVER be healed to solid opaque dark ink over the foreground chapter title, and if opaque should soften!
+        for gi_a, g_a in enumerate(live_gh):
+            pt_a = float(g_a.get("max_pt") or 0.0)
+            txt_a = str(g_a.get("text") or "").strip()
+            if pt_a < 72.0 or _parse_pure_chapter_ordinal(txt_a) is None:
+                continue
+            bx_a = tuple(float(v) for v in g_a["box_pt"])
+            area_a = max(1.0, bx_a[2] * bx_a[3])
+            overlapped_by_fg_title = False
+            for g_b in live_gh:
+                if g_b is g_a:
+                    continue
+                pt_b = float(g_b.get("max_pt") or 0.0)
+                txt_b = str(g_b.get("text") or "").strip()
+                if len(txt_b) < 3 or pt_b < 16.0 or pt_b >= pt_a * 0.78:
+                    continue
+                bx_b = tuple(float(v) for v in g_b["box_pt"])
+                area_b = max(1.0, bx_b[2] * bx_b[3])
+                inter_ab = _box_inter_area(bx_a, bx_b)
+                if inter_ab >= 0.22 * min(area_a, area_b):
+                    overlapped_by_fg_title = True
+                    break
+            if overlapped_by_fg_title:
+                ghost_els.add(id(g_a["_el"]))
+                for rpr_tag in ("rPr", "defRPr", "endParaRPr"):
+                    for rpr_w in g_a["_el"].findall(f".//{{{P_NS}}}txBody//{{{A_NS}}}{rpr_tag}"):
+                        sf_w = rpr_w.find(f"{{{A_NS}}}solidFill")
+                        if sf_w is not None and len(sf_w):
+                            clr_w = sf_w[0]
+                            al_w = clr_w.find(f"{{{A_NS}}}alpha")
+                            if al_w is None:
+                                ET.SubElement(clr_w, f"{{{A_NS}}}alpha", val="18000")
+                                healed_runs += 1
+                            elif (al_w.get("val") or "").isdigit() and int(al_w.get("val") or "100000") > 24000:
+                                al_w.set("val", "18000")
+                                healed_runs += 1
     except Exception:  # advisory: an unreadable shape only means nothing is treated as a ghost
         ghost_els = set()
 
@@ -5018,6 +5241,10 @@ def _heal_slide_local_text_contrast(
 
     for idx_layer, (ln_kind, target_el, raw_box) in enumerate(slide_layers):
         if ln_kind == "sp":
+            if protected_shape_ids:
+                nv_sp = target_el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+                if nv_sp is not None and (nv_sp.get("id") or "") in protected_shape_ids:
+                    continue
             tx_body = target_el.find(f"{{{P_NS}}}txBody")
             if tx_body is None:
                 continue
@@ -5950,13 +6177,17 @@ def normalize_rewrite_spec(raw_spec: dict[str, Any]) -> tuple[dict[str, Any], li
 _ZH_NUMERALS_1_TO_12: tuple[str, ...] = (
     "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"
 )
+_ZH_CAP_NUMERALS_1_TO_12: tuple[str, ...] = (
+    "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾", "拾壹", "拾贰"
+)
 _ZH_NUM_TO_INT: dict[str, int] = {tok: i + 1 for i, tok in enumerate(_ZH_NUMERALS_1_TO_12)}
+_ZH_CAP_TO_INT: dict[str, int] = {tok: i + 1 for i, tok in enumerate(_ZH_CAP_NUMERALS_1_TO_12)}
 _PURE_ASCII_ORDINAL_RE = re.compile(
     r"^(?P<pre>(?:PART|CHAPTER|CH|SEC|SECTION|NO\.?|STEP)?[\s./_-]*)(?P<num>0?[1-9]|1[0-9]|20)(?P<suf>[.\s/_-]*)$",
     re.IGNORECASE,
 )
 _PURE_ZH_CHAPTER_RE = re.compile(
-    r"^第\s*(?P<num>0?[1-9]|1[0-2]|[一二三四五六七八九十]{1,2})\s*(?P<unit>[章节部分篇])$"
+    r"^第\s*(?P<num>0?[1-9]|1[0-2]|[一二三四五六七八九十]{1,2}|[壹贰叁肆伍陆柒捌玖拾]{1,2})\s*(?P<unit>[章节部分篇])$"
 )
 _LEADING_CHAPTER_PREFIX_STRIP_RE = re.compile(
     r"^(?:"
@@ -5979,10 +6210,14 @@ def _parse_pure_chapter_ordinal(text: str) -> Optional[int]:
         return None
     if cleaned in _ZH_NUM_TO_INT:
         return _ZH_NUM_TO_INT[cleaned]
+    if cleaned in _ZH_CAP_TO_INT:
+        return _ZH_CAP_TO_INT[cleaned]
     m_zh = _PURE_ZH_CHAPTER_RE.fullmatch(cleaned)
     if m_zh:
         n_tok = m_zh.group("num")
-        return int(n_tok) if n_tok.isdigit() else _ZH_NUM_TO_INT.get(n_tok)
+        if n_tok.isdigit():
+            return int(n_tok)
+        return _ZH_NUM_TO_INT.get(n_tok) or _ZH_CAP_TO_INT.get(n_tok)
     m_as = _PURE_ASCII_ORDINAL_RE.fullmatch(cleaned)
     if m_as:
         pre_clean = re.sub(r"[\s./_-]+", "", m_as.group("pre") or "").upper()
@@ -5995,6 +6230,8 @@ def _format_pure_chapter_ordinal(seed_text: str, seq_idx: int) -> str:
     cleaned = re.sub(r"\s+", " ", str(seed_text or "")).strip()
     if cleaned in _ZH_NUM_TO_INT and 1 <= seq_idx <= len(_ZH_NUMERALS_1_TO_12):
         return _ZH_NUMERALS_1_TO_12[seq_idx - 1]
+    if cleaned in _ZH_CAP_TO_INT and 1 <= seq_idx <= len(_ZH_CAP_NUMERALS_1_TO_12):
+        return _ZH_CAP_NUMERALS_1_TO_12[seq_idx - 1]
     m_zh = _PURE_ZH_CHAPTER_RE.fullmatch(cleaned)
     if m_zh:
         n_tok = m_zh.group("num")
@@ -6002,6 +6239,8 @@ def _format_pure_chapter_ordinal(seed_text: str, seq_idx: int) -> str:
         if n_tok.isdigit():
             zp = len(n_tok) >= 2 and n_tok.startswith("0")
             num_out = f"{seq_idx:0{len(n_tok)}d}" if zp else str(seq_idx)
+        elif n_tok in _ZH_CAP_TO_INT:
+            num_out = _ZH_CAP_NUMERALS_1_TO_12[seq_idx - 1] if 1 <= seq_idx <= len(_ZH_CAP_NUMERALS_1_TO_12) else str(seq_idx)
         else:
             num_out = _ZH_NUMERALS_1_TO_12[seq_idx - 1] if 1 <= seq_idx <= len(_ZH_NUMERALS_1_TO_12) else str(seq_idx)
         return f"第{num_out}{unit}"
@@ -7169,6 +7408,7 @@ def rewrite_deck_in_place(
     fp_coerced = _coerce_font_profile(font_profile)
     callout_font = str(fp_coerced.get("body_bold_ea") or fp_coerced.get("body_ea") or "HarmonyOS Sans SC Medium")
     deck_chart_kinds: list[Any] = []  # this run's data-chart kinds (column / bar alternation), never shared across runs
+    user_colored_shape_ids_by_slide: dict[int, set[str]] = {}
 
     for s_idx, sp_part in enumerate(slide_parts, start=1):
         sl_spec = per_slide_specs.get(s_idx)
@@ -7524,6 +7764,16 @@ def rewrite_deck_in_place(
                                 _shift_shape_world_pt(sp_map_cov[o_sid_m], dy=dy_push)
                                 sp_boxes[o_sid_m] = (ox0, oy0 + dy_push, ow0, oh0)
 
+        # Move nav highlight BEFORE hiding unused trailing nav tabs (e.g. S067 P23 where active pill/arrow starts on hidden tab #4!)
+        pre_nav_rec: Optional[dict[str, Any]] = None
+        try:
+            all_pre_slots = [(sid_p, el_p, sp_boxes[sid_p]) for sid_p, el_p in sp_items if sid_p in sp_boxes]
+            pre_nav_rec = _move_nav_highlight_on_slide(
+                s_idx, sl_spec, spec, c_data, sp_tree, all_pre_slots, ph_boxes_s,
+            )
+        except Exception:  # advisory: never break the rewrite
+            pre_nav_rec = None
+
         for idx, (sid, sp_el) in enumerate(sp_items):
             if sid in auto_merged_remove_ids:
                 stats["slots_hidden"] += 1
@@ -7567,6 +7817,20 @@ def rewrite_deck_in_place(
                 if apply_slot_spec(sp_el, sp_val, font_profile, box_pt=sp_boxes[sid]):
                     stats["slots_updated"] += 1
                     rewritten_slot_ids.add(sid)
+                    has_explicit_col = (
+                        isinstance(sp_val, dict)
+                        and (
+                            bool(sp_val.get("col") or sp_val.get("color"))
+                            or (
+                                isinstance(sp_val.get("t"), list)
+                                and any(isinstance(x, dict) and bool(x.get("col") or x.get("color")) for x in sp_val["t"])
+                            )
+                        )
+                    )
+                    if has_explicit_col:
+                        nv_col = sp_el.find(f"{{{P_NS}}}nvSpPr/{{{P_NS}}}cNvPr")
+                        if nv_col is not None and nv_col.get("id"):
+                            user_colored_shape_ids_by_slide.setdefault(s_idx, set()).add(str(nv_col.get("id")))
 
         # Fix white top-header text on light-stage donor slides that cover/lack a dark top navigation bar
         if not slide_is_dark:
@@ -9052,9 +9316,15 @@ def rewrite_deck_in_place(
                     chart_bd = _chart_fit.frame_backdrop(zmap, sp_part, sl_root, chart_frames[ci])
             except Exception:  # noqa: BLE001  (advisory: no backdrop, no contrast fix)
                 chart_bd = None
+            orig_was_radial_chart = False
             try:  # how many categories the template chart drew (a one-bar chart leaves room beside its bar)
+                orig_ch_rt = ET.fromstring(zmap[c_part])
+                orig_was_radial_chart = any(
+                    orig_ch_rt.find(f".//{{{C_NS}}}{ptag}") is not None
+                    for ptag in ("pieChart", "pie3DChart", "doughnutChart", "ofPieChart")
+                )
                 n_cat_tpl = max(
-                    (len(i.get("old_vals") or []) for i in _chart_fit.series_infos(ET.fromstring(zmap[c_part]))),
+                    (len(i.get("old_vals") or []) for i in _chart_fit.series_infos(orig_ch_rt)),
                     default=0,
                 )
             except Exception:  # noqa: BLE001
@@ -9081,9 +9351,14 @@ def rewrite_deck_in_place(
                 stats.setdefault("chart_text_unplaced", []).append({"slide": s_idx, "chart_idx": ci, "note": c_note})
             if chart_ok:
                 stats["charts_updated"] += 1
+                req_ct_l = str((c_spec_i or {}).get("chart_type") or "").strip().lower() if isinstance(c_spec_i, dict) else ""
+                explicit_non_radial = (
+                    orig_was_radial_chart
+                    and req_ct_l not in ("", "auto", "pie", "pie_2d", "pie_3d", "doughnut", "donut", "doughnut_2d", "doughnut_kpi")
+                )
                 if (
                     ci < len(chart_frames) and c_box_i is not None
-                    and any(str(n).startswith("chart_type auto：") for n in chart_notes)
+                    and (any(str(n).startswith("chart_type auto：") for n in chart_notes) or explicit_non_radial)
                 ):
                     n_left = _drop_retyped_chart_leftovers(sl_root, chart_frames[ci], c_box_i)
                     if n_left:
@@ -9275,11 +9550,13 @@ def rewrite_deck_in_place(
         except Exception:  # advisory: never break the rewrite
             pass
 
-        # Nav bar: the template's highlighted tab (pill / arrow / white bold text) moves to this page's chapter.
+        # Nav bar: record pre-hide highlight move, or retry on kept_slot_items if pre-hide did not move.
         try:
-            nav_rec = _move_nav_highlight_on_slide(
-                s_idx, sl_spec, spec, c_data, sp_tree, kept_slot_items, ph_boxes_s,
-            )
+            nav_rec = pre_nav_rec
+            if nav_rec is None or (not nav_rec.get("moved") and nav_rec.get("how") != "already_active"):
+                nav_rec = _move_nav_highlight_on_slide(
+                    s_idx, sl_spec, spec, c_data, sp_tree, kept_slot_items, ph_boxes_s,
+                )
             if nav_rec is not None:
                 stats.setdefault("nav_highlight", []).append(nav_rec)
         except Exception:  # advisory: never break the rewrite
@@ -9387,6 +9664,7 @@ def rewrite_deck_in_place(
             sl_rels_g,
             slide_size_pt,
             pal_for_slide_g,
+            protected_shape_ids=user_colored_shape_ids_by_slide.get(_s_idx_g),
         )
         stats["charts_collision_nudged"] = stats.get("charts_collision_nudged", 0) + nudged_g
         stats["typography_shapes_autofitted"] = stats.get("typography_shapes_autofitted", 0) + autofit_cnt_g

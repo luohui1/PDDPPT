@@ -694,11 +694,18 @@ def _topic_match(entry: Mapping[str, Any], needs: Mapping[str, Any]) -> tuple[in
     domain_main = not sci and verdict["state"] in ("hold", "soft")
     if not sci:
         points += 2.0 if "通用" in deck_topics else 0.0
+        deck_nm = str(entry.get("name") or "")
+        user_hay = f"{topic} {extra}"
+        if any(ip_tok in deck_nm and ip_tok not in user_hay for ip_tok in ("敦煌", "郭煌", "三星堆", "故宫", "冬奥", "亚运")):
+            domain_main = True
+            points -= 12.0
         if domain_main:
             points -= DOMAIN_PENALTY
     if (hits_s or (hits_w and not strong)) and not domain_main:
         tier = 2
-    elif hits_s or hits_w or words or (sci and "毕业答辩" in deck_topics):
+    elif hits_s or hits_w or words or (
+        sci and any(k in deck_topics for k in ("毕业答辩", "基金申报", "组会/文献", "开题", "中期", "结题/奖项"))
+    ):
         tier = 1
     else:
         tier = 0
@@ -734,21 +741,21 @@ def _fit(entry: Mapping[str, Any], needs: Mapping[str, Any]) -> tuple[float, lis
     have_c, have_t = fit.get("charts"), fit.get("tables")
     if want_c and isinstance(have_c, int):
         if have_c >= want_c:
-            pts += 4.0
+            pts += 10.0 if needs.get("known") else 5.0
             notes.append(f"图表页 {have_c} 张，放得下大纲的 {want_c} 页数据")
         elif have_c > 0:
-            pts += 1.0
-            notes.append(f"图表页只有 {have_c} 张（大纲 {want_c} 页数据），会复用同一版式")
+            pts -= 3.0 if needs.get("known") else 0.0
+            notes.append(f"图表页只有 {have_c} 张（大纲 {want_c} 页数据）")
         else:
-            pts -= 6.0
-            notes.append("没有原生图表页，数据要写成要点或靠引擎插图表")
+            pts -= 20.0 if needs.get("known") else 10.0
+            notes.append("没有原生图表页（大纲有数据页，建议换带图表页的候选或加 --max-donors 1 借同色系图表页）")
     if want_t and isinstance(have_t, int):
         if have_t > 0:
-            pts += 3.0
+            pts += 8.0 if needs.get("known") else 4.0
             notes.append(f"有原生对比表页 {have_t} 张")
         else:
-            pts -= 5.0
-            notes.append("没有原生对比表页，表格会落到卡片对比页")
+            pts -= 14.0 if needs.get("known") else 7.0
+            notes.append("没有原生对比表页（对比页将用母版原生并列对比卡片页承载）")
     unknown = [n for n, w, h in (("图表页", want_c, have_c), ("对比表页", want_t, have_t)) if w and not isinstance(h, int)]
     if unknown:
         # never measured (a scientific deck not yet scanned): rank it behind a measured deck that has them
@@ -815,6 +822,8 @@ def _measured_fit(entry: Mapping[str, Any], bank: Mapping[str, Any] | None) -> M
                 if isinstance(s, Mapping) and is_true_section_divider_meta(dict(s), mode=md)
                 and not is_divider_continuation(dict(s), dict(deck or {}))
             )
+            if n_div == 0 and entry.get("cls") == "A" and int(sc_counts.get("section_divider") or 0) >= 2:
+                n_div = int(sc_counts.get("section_divider") or 0)
         except Exception:  # noqa: BLE001 - fall back to the label count
             n_div = int(sc_counts.get("section_divider") or 0)
         fit = {**fit, "dividers": n_div}
@@ -910,7 +919,8 @@ def rank_anchors(
         if {_norm_key(r.get("rel")), _norm_key(r.get("code"))} & excl:
             continue
         tier, t_pts, matched = _topic_match(r, needs)
-        f_pts, f_notes = _fit(_measured_fit(r, bank), needs)
+        r = dict(_measured_fit(r, bank))
+        f_pts, f_notes = _fit(r, needs)
         rec = pool_recency_penalty(str(r.get("name") or ""), usage)
         jitter = (topic_hash_int(seed, f"pool:{r['code']}") % 31) / 10.0
         tint = _scientific_tint(r) if mode == "scientific" else 0.0
@@ -935,8 +945,14 @@ def rank_anchors(
             # A look the topic / audience rules out (tech-flashy for leaders) is no topic match whatever a later
             # catalog label says (D016's 教育/公益 label on a training deck).
             tier = min(tier, 1)
-        score = (TIER_WEIGHT * tier + CLASS_BONUS.get(str(r.get("cls")), 0.0) + t_pts + f_pts + tone_pts - rec - tint
-                 + jitter)
+        hl_val = r.get("health")
+        health_pts = (
+            5.0
+            if (isinstance(hl_val, (int, float)) and float(hl_val) >= 96.0)
+            else (-7.0 if (mode == "scientific" and hl_val is None) else 0.0)
+        )
+        score = (TIER_WEIGHT * tier + CLASS_BONUS.get(str(r.get("cls")), 0.0) + t_pts + f_pts + tone_pts + health_pts
+                 - rec - tint + jitter)
         if party_behind:
             score -= PUBLIC_PARTY_PENALTY
             if tier == 0:  # a public-service topic: the red government look fits, behind the neutral decks
@@ -1010,7 +1026,11 @@ def _order_notes(ranked: list[dict[str, Any]]) -> None:
 def _scientific_tint(entry: Mapping[str, Any]) -> float:
     from .scientific_bank import scientific_tint_penalty  # noqa: PLC0415
 
-    return scientific_tint_penalty(dict(entry))
+    pen = float(scientific_tint_penalty(dict(entry)))
+    nm = f"{entry.get('name') or ''} {entry.get('rel') or ''}"
+    if re.search(r"蕾丝|蝴蝶|花圈|卡通|可爱|萌宠|粉花", nm):
+        pen += 28.0
+    return pen
 
 
 def _bank_deck(entry: Mapping[str, Any], bank: Mapping[str, Any] | None) -> dict[str, Any] | None:

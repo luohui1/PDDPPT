@@ -1765,7 +1765,7 @@ def apply_eva_system_to_theme_xml(theme_root: ET._Element, eva_sys: EvaPptxColor
 
 
 def extract_pptx_dominant_brand_hex(pptx_path: str | Path, fallback: str = "0F3D7A") -> str:
-    """Extract the dominant chromatic brand hex from a PPTX package's active theme & slide vector fills."""
+    """Extract the dominant chromatic brand hex from a PPTX package's active theme & area-weighted slide/layout vector fills."""
     p = Path(pptx_path)
     if not p.is_file():
         return clamp_hex(fallback)
@@ -1773,26 +1773,81 @@ def extract_pptx_dominant_brand_hex(pptx_path: str | Path, fallback: str = "0F3D
     try:
         with zipfile.ZipFile(p, "r") as zf:
             names = set(zf.namelist())
+            scheme_map: dict[str, str] = {}
             for t_part in sorted(n for n in names if n.startswith("ppt/theme/theme") and n.endswith(".xml"))[:2]:
                 t_root = ET.fromstring(zf.read(t_part))
-                for slot, bonus in (("accent1", 6.0), ("dk2", 4.5), ("accent2", 3.0)):
-                    srgb = t_root.find(f".//a:clrScheme/a:{slot}/a:srgbClr", NS)
-                    if srgb is not None and srgb.get("val"):
-                        hx = clamp_hex(srgb.get("val", ""))
+                cs_el = t_root.find(".//a:clrScheme", NS)
+                if cs_el is not None:
+                    for ch_c in cs_el:
+                        slot_nm = ch_c.tag.split("}")[-1]
+                        srgb = ch_c.find("a:srgbClr", NS)
+                        sys_c = ch_c.find("a:sysClr", NS)
+                        raw_v = (
+                            srgb.get("val", "")
+                            if srgb is not None and srgb.get("val")
+                            else (sys_c.get("lastClr", "") if sys_c is not None else "")
+                        )
+                        if re.fullmatch(r"[0-9A-Fa-f]{6}", raw_v or ""):
+                            scheme_map.setdefault(slot_nm, raw_v.upper())
+                for slot, bonus in (("accent1", 3.5), ("dk2", 2.8), ("accent2", 2.0)):
+                    hx = scheme_map.get(slot, "")
+                    if hx:
                         lv, cv, _hv = hex_to_oklch(hx)
                         if cv >= 0.045 and 0.16 <= lv <= 0.86:
                             weights[hx] = weights.get(hx, 0.0) + bonus
-            slide_parts = sorted(n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml"))[:8]
-            for s_part in slide_parts:
+            if "bg1" not in scheme_map and "lt1" in scheme_map:
+                scheme_map["bg1"] = scheme_map["lt1"]
+            if "tx1" not in scheme_map and "dk1" in scheme_map:
+                scheme_map["tx1"] = scheme_map["dk1"]
+            if "bg2" not in scheme_map and "lt2" in scheme_map:
+                scheme_map["bg2"] = scheme_map["lt2"]
+            if "tx2" not in scheme_map and "dk2" in scheme_map:
+                scheme_map["tx2"] = scheme_map["dk2"]
+
+            scan_parts = (
+                sorted(n for n in names if n.startswith("ppt/slideMasters/slideMaster") and n.endswith(".xml"))[:2]
+                + sorted(n for n in names if n.startswith("ppt/slideLayouts/slideLayout") and n.endswith(".xml"))[:6]
+                + sorted(n for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml"))[:12]
+            )
+            p_ns = NS["p"]
+            a_ns = NS["a"]
+            for s_part in scan_parts:
                 s_root = ET.fromstring(zf.read(s_part))
-                for srgb in s_root.findall(".//a:solidFill/a:srgbClr", NS):
-                    raw = srgb.get("val", "")
-                    if not re.fullmatch(r"[0-9A-Fa-f]{6}", raw):
+                part_mult = 1.0 if s_part.startswith("ppt/slides/") else 1.5
+                for sp in s_root.findall(f".//{{{p_ns}}}sp"):
+                    sp_pr = sp.find(f"{{{p_ns}}}spPr")
+                    if sp_pr is None:
                         continue
-                    hx = raw.upper()
-                    lv, cv, _hv = hex_to_oklch(hx)
-                    if cv >= 0.055 and 0.18 <= lv <= 0.85:
-                        weights[hx] = weights.get(hx, 0.0) + (1.0 + cv * 4.0)
+                    ext = sp_pr.find(f"{{{a_ns}}}xfrm/{{{a_ns}}}ext")
+                    if ext is not None and (ext.get("cx") or "").isdigit() and (ext.get("cy") or "").isdigit():
+                        w_pt = int(ext.get("cx", "0")) / 12700.0
+                        h_pt = int(ext.get("cy", "0")) / 12700.0
+                        area_pt2 = max(36.0, w_pt * h_pt)
+                    else:
+                        area_pt2 = 1600.0
+                    # Area weight prevents 20 tiny 8x8pt crest sub-paths (#FF0000) from outvoting massive 190x540pt brand banners!
+                    area_w = max(0.25, min(26.0, math.sqrt(area_pt2) / 15.0)) * part_mult
+                    fill_hexes: list[str] = []
+                    for holder_tag in ("solidFill", "gradFill"):
+                        for holder in sp_pr.findall(f"{{{a_ns}}}{holder_tag}"):
+                            for sr in holder.findall(f".//{{{a_ns}}}srgbClr"):
+                                rv = sr.get("val", "")
+                                if re.fullmatch(r"[0-9A-Fa-f]{6}", rv):
+                                    fill_hexes.append(rv.upper())
+                            for sc in holder.findall(f".//{{{a_ns}}}schemeClr"):
+                                mapped = scheme_map.get(sc.get("val", ""), "")
+                                if mapped:
+                                    fill_hexes.append(mapped)
+                    if not fill_hexes:
+                        f_ref = sp.find(f"{{{p_ns}}}style/{{{a_ns}}}fillRef/{{{a_ns}}}schemeClr")
+                        if f_ref is not None:
+                            mapped = scheme_map.get(f_ref.get("val", ""), "")
+                            if mapped:
+                                fill_hexes.append(mapped)
+                    for hx in fill_hexes[:2]:
+                        lv, cv, _hv = hex_to_oklch(hx)
+                        if cv >= 0.048 and 0.16 <= lv <= 0.85:
+                            weights[hx] = weights.get(hx, 0.0) + area_w * (0.85 + cv * 2.5)
     except Exception:
         return clamp_hex(fallback)
     if not weights:

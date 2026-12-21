@@ -152,14 +152,21 @@ def picture_frame_shapes(
     # 2. Text-free shapes around / on / behind the picture anywhere on the slide (whole groups before their leaves).
     ordered = sorted(wb.items(), key=lambda kv: 0 if _local(kv[0]) == "grpSp" else 1)
     for el, b in ordered:
-        if id(el) in removed_ids or _local(el) not in ("sp", "grpSp"):
+        if id(el) in removed_ids or _local(el) not in ("sp", "grpSp", "pic"):
             continue
         if any(id(a) in removed_ids for a in el.iterancestors()):
             continue
         if _area(b) <= 0.0 or _area(b) >= 0.45 * slide_area:
             continue
-        if _has_live_text(el, removed_ids) or _blip_shapes(el):
+        if _has_live_text(el, removed_ids):
             continue
+        blips = [bp for bp in _blip_shapes(el) if id(bp) not in removed_ids]
+        if blips:
+            # Allow a decorative foil/ring <p:pic> or <a:blipFill> <p:sp> tightly framing the hidden photo (e.g. D018 gold rings)
+            if not (len(blips) == 1 and blips[0] is el and _wraps(b, pic_box, max_area_ratio=2.4)):
+                continue
+            if any(abs(b[k] - kb[k]) <= 2.0 for kb in keep_boxes for k in range(4) if all(abs(b[m] - kb[m]) <= 2.0 for m in range(4))):
+                continue
         if el.find(f".//{{{C_NS}}}chart") is not None or el.find(f".//{{{A_NS}}}tbl") is not None:
             continue
         if not (_wraps(b, pic_box, max_area_ratio=2.4) or _overlay(b, pic_box) or _shadow_twin(b, pic_box)):

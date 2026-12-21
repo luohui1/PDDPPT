@@ -1794,6 +1794,21 @@ def convert_to_bar(root: ET._Element, *, horizontal: bool = False) -> bool:
     ET.SubElement(new, f"{_C}grouping", val="clustered")
     ET.SubElement(new, f"{_C}varyColors", val="0")
     palette = chart_palette(root)
+    fallback_distinct = ("0284C7", "D97706", "0D9488", "7C3AED", "E11D48", "2563EB")
+    used_rgbs: list[tuple[int, int, int]] = []
+
+    def _hex_rgb3(hx: str) -> Optional[tuple[int, int, int]]:
+        s_h = (hx or "").strip().lstrip("#")
+        if len(s_h) == 6 and all(c in "0123456789ABCDEFabcdef" for c in s_h):
+            return (int(s_h[0:2], 16), int(s_h[2:4], 16), int(s_h[4:6], 16))
+        return None
+
+    def _rgb_too_close(rgb: tuple[int, int, int]) -> bool:
+        return any(
+            ((rgb[0] - u[0]) ** 2 + (rgb[1] - u[1]) ** 2 + (rgb[2] - u[2]) ** 2) ** 0.5 < 44.0
+            for u in used_rgbs
+        )
+
     for k, info in enumerate(data):
         s = info["ser"]
         ns = ET.SubElement(new, f"{_C}ser")
@@ -1808,6 +1823,21 @@ def convert_to_bar(root: ET._Element, *, horizontal: bool = False) -> bool:
             ET.SubElement(sf, f"{_A}srgbClr", val=(palette[k % len(palette)] if palette else "4472C4"))
         for a in sf.iter(f"{_A}alpha"):
             a.set("val", str(max(int(a.get("val") or 100000), 85000)))
+        sr_el = sf.find(f".//{_A}srgbClr")
+        cur_rgb = _hex_rgb3(sr_el.get("val", "")) if sr_el is not None else None
+        if k >= 1 and cur_rgb is not None and _rgb_too_close(cur_rgb):
+            picked_hx: Optional[str] = None
+            for cand_hx in list(palette or []) + list(fallback_distinct):
+                c_rgb = _hex_rgb3(cand_hx)
+                if c_rgb is not None and not _rgb_too_close(c_rgb):
+                    picked_hx = cand_hx.strip().lstrip("#").upper()
+                    cur_rgb = c_rgb
+                    break
+            if picked_hx:
+                sf = ET.Element(f"{_A}solidFill")
+                ET.SubElement(sf, f"{_A}srgbClr", val=picked_hx)
+        if cur_rgb is not None:
+            used_rgbs.append(cur_rgb)
         sp.append(sf)
         ln = ET.SubElement(sp, f"{_A}ln")
         ET.SubElement(ln, f"{_A}noFill")
@@ -1863,6 +1893,9 @@ def convert_to_bar(root: ET._Element, *, horizontal: bool = False) -> bool:
         d = ax.find(f"{_C}delete")
         if d is not None:
             d.set("val", flag)
+        tlp = ax.find(f"{_C}tickLblPos")
+        if tlp is not None and tlp.get("val") == "none":
+            tlp.set("val", "nextTo")
     _orient_bar_axes(cat_ax, val_ax, horizontal)
     if circular:
         ml = pa.find(f"{_C}layout")

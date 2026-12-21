@@ -43,7 +43,7 @@ def is_placeholder_art(blob: bytes | None) -> bool:
     keys = q[:, 0] * 4096 + q[:, 1] * 64 + q[:, 2]
     _u, cnt = np.unique(keys, return_counts=True)
     share = np.sort(cnt)[::-1] / float(cnt.sum())
-    if share[:3].sum() < 0.95:
+    if share[:3].sum() < 0.92 and share[:4].sum() < 0.955:
         return False  # photo / gradient texture
     cut_out = vis.mean() <= 0.85
     two_tone = int((share >= 0.04).sum()) >= 2

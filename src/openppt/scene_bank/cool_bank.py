@@ -22,6 +22,7 @@ from .diversity import (
 from .donor_style import structure_donor_verdict
 from .flagship_catalog import catalog_fields, catalog_topic_delta, is_catalog_rejected
 from .scene_validator import (
+    AFFINITY_SCENE_MAP,
     analyze_slide_tables_meta,
     apply_chapter_geometry,
     assembly_policy_summary,
@@ -44,6 +45,7 @@ from .scene_validator import (
     prefer_structure_complete,
     reuse_anchor_layout_candidates,
     slide_meta_satisfies_scene,
+    widget_fit_delta,
 )
 
 # Decks with visual defects the health measure cannot see (review of d8deccf): ranked down unless asked for by name.
@@ -970,6 +972,7 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         return 0.0
     if not slide_meta_satisfies_scene(slide, target_scene, mode="flagship_3d"):
         return 0.0
+    target_scene = AFFINITY_SCENE_MAP.get(target_scene, target_scene)
     if target_scene not in ("team_org", "patents_awards") and not catalog_says and _is_portrait_or_cert_wall(slide):
         return 0.0
     sc = effective_slide_scene(slide)
@@ -1053,7 +1056,9 @@ def _slide_matches_scene(slide: dict[str, Any], target_scene: str) -> float:
         if n_ch:
             return base + 22.0 + min(8.0, n_ch * 4.0) - spark_pen
         if sc in ("case_impact", "patents_awards", "market_charts"):
-            return min(18.0, base * 0.2)  # no chart container: last resort only
+            return base * 0.80
+        if sc in ("general_layout", "tech_architecture", "process_workflow", "pain_points", "market_overview") and slide.get("n_t", 0) >= 6:
+            return base * 0.78
         return 0.0
     if sc == target_scene:
         return base + 24.0
@@ -1208,6 +1213,8 @@ def plan_flagship_deck(
     scenes: Sequence[str] | None = None,
     scene_counts: Sequence[int | None] | None = None,
     scene_photos: Sequence[int | None] | None = None,
+    scene_charts: Sequence[int | None] | None = None,
+    scene_tables: Sequence[int | None] | None = None,
     mode: str = "hybrid",
     anchor_query: str | None = None,
     variant: int | None = None,
@@ -1273,6 +1280,16 @@ def plan_flagship_deck(
     want_items = [_hint_at(scene_counts, src) for src in req_src]
     # Images per requested page (2 figures -> prefer a page with 2 photo slots, 0 -> a page without); None = no preference.
     want_photos = [_hint_at(scene_photos, src) for src in req_src]
+    want_charts = [_hint_at(scene_charts, src) for src in req_src]
+    want_tables = [_hint_at(scene_tables, src) for src in req_src]
+    n_tbl_req_f = sum(
+        1 for idx_r, (_o_r, sc_r) in enumerate(req_pairs)
+        if (want_tables[idx_r] or 0) >= 1 or sc_r == "comparison_table"
+    )
+    n_ch_req_f = sum(
+        1 for idx_r, (_o_r, sc_r) in enumerate(req_pairs)
+        if (want_charts[idx_r] or 0) >= 1 or sc_r == "market_charts"
+    )
     compat_fams = COMPATIBLE_FAMILIES.get(resolved_style, [resolved_style])
     usage = load_recent_usage(cache_dir)
 
@@ -1384,11 +1401,19 @@ def plan_flagship_deck(
             scene_ready_delta += 22.0 if any(_slide_matches_scene(s, "toc") > 0 for s in usable_slides_d) else -20.0
         if "section_divider" in req_canon_set:
             scene_ready_delta += 24.0 if any(_is_real_divider_page(s, mode="flagship_3d") for s in usable_slides_d) else -12.0
-        if "comparison_table" in req_canon_set:
+        if n_tbl_req_f >= 1:
             if any(analyze_slide_tables_meta(s.get("tables"), s)[1] for s in usable_slides_d if int(s.get("p", 0) or 0) > 1):
-                scene_ready_delta += 12.0
-        if "market_charts" in req_canon_set:
-            scene_ready_delta += 12.0 if any(_count_slide_items(s.get("charts")) >= 1 for s in usable_slides_d if int(s.get("p", 0) or 0) > 1) else -12.0
+                scene_ready_delta += 14.0
+            else:
+                scene_ready_delta -= 10.0
+        if n_ch_req_f >= 1:
+            deck_ch_f = sum(1 for s in usable_slides_d if int(s.get("p", 0) or 0) > 1 and chart_count(s) >= 1)
+            if deck_ch_f >= n_ch_req_f:
+                scene_ready_delta += 16.0
+            elif deck_ch_f >= 1:
+                scene_ready_delta += 6.0
+            else:
+                scene_ready_delta -= 16.0
 
         m_info = deck_slim_lookup.get(d.get("rel")) or {}
         slim_mb = float(m_info.get("slim_mb", d.get("mb", 60.0)))
@@ -1443,7 +1468,8 @@ def plan_flagship_deck(
     if not candidates and held_unhealthy:
         # Every fitting template measured unhealthy: use them rather than fail (the plan shows the health).
         return plan_flagship_deck(
-            topic, style=style, scenes=scenes, scene_counts=scene_counts, scene_photos=scene_photos, mode=mode,
+            topic, style=style, scenes=scenes, scene_counts=scene_counts, scene_photos=scene_photos,
+            scene_charts=scene_charts, scene_tables=scene_tables, mode=mode,
             anchor_query=anchor_query, variant=variant, prefer_dark=prefer_dark,
             prefer_editable_cover=prefer_editable_cover, max_donors=max_donors, bank=bank, manifest=manifest,
             cache_dir=cache_dir, record_usage=record_usage, include_unhealthy=True,
@@ -1662,43 +1688,114 @@ def plan_flagship_deck(
                 req_src = [req_src[i] for i in keep_i]
                 want_items = [want_items[i] for i in keep_i]
                 want_photos = [want_photos[i] for i in keep_i]
+                want_charts = [want_charts[i] for i in keep_i]
+                want_tables = [want_tables[i] for i in keep_i]
                 n_dividers_req = 0
                 if "omitted_unsupported_section_divider" not in sequence_repairs:
                     sequence_repairs.append("omitted_unsupported_section_divider")
 
-    def _rhythm_delta(cand_slide: dict[str, Any]) -> float:
-        if prev_topology != "dense_card_grid":
-            return 0.0
-        topo = _infer_slide_topology(cand_slide)
-        if topo == "dense_card_grid":
-            return -15.0
-        if topo in ("visual_showcase", "compact_focus", "single_chart"):
-            return 7.0
-        return 0.0
-
     toc_chapters_target = n_dividers_req if n_dividers_req >= 2 else 4
-    divider_seen_cnt = 0
+    div_ord_by_i: dict[int, int] = {}
+    _div_seen_f = 0
+    for _i_df, (_o_df, _c_df) in enumerate(req_pairs):
+        if _c_df == "section_divider":
+            _div_seen_f += 1
+            div_ord_by_i[_i_df] = _div_seen_f
 
-    for _raw_idx, (orig_sc, sc) in enumerate(req_pairs, start=1):
-        out_idx = len(plan_slides) + 1
+    placed_by_i: dict[int, dict[str, Any]] = {}
+    anchor_by_p_f: dict[int, dict[str, Any]] = {int(s["p"]): s for s in anchor.get("slides", []) if "p" in s}
+
+    def _flag_eff_widgets(idx0: int, sc_c: str) -> tuple[int | None, int | None, int | None, int | None]:
+        if sc_c in ("cover", "toc", "section_divider", "closing"):
+            return None, None, None, None
+        aff_sc = AFFINITY_SCENE_MAP.get(sc_c, sc_c)
+        wc = (
+            want_charts[idx0]
+            if want_charts[idx0] is not None
+            else (1 if aff_sc == "market_charts" else (None if aff_sc in ("experimental_results", "finance_equity", "china_or_world_map") else 0))
+        )
+        wt = (
+            want_tables[idx0]
+            if want_tables[idx0] is not None
+            else (1 if aff_sc == "comparison_table" else (None if aff_sc in ("experimental_results", "finance_equity") else 0))
+        )
+        return wc, wt, want_photos[idx0], want_items[idx0]
+
+    def _flag_assign_priority(idx0: int) -> tuple[int, int]:
+        _o_c, sc_c = req_pairs[idx0]
+        aff_sc = AFFINITY_SCENE_MAP.get(sc_c, sc_c)
+        wc, wt, wp, wi = _flag_eff_widgets(idx0, sc_c)
+        if sc_c in ("cover", "toc", "section_divider", "closing"):
+            tier = 0
+        elif (wt or 0) >= 1 or aff_sc == "comparison_table":
+            tier = 1
+        elif aff_sc == "china_or_world_map":
+            tier = 2
+        elif (wc or 0) >= 1 or aff_sc == "market_charts":
+            tier = 3
+        elif (wp or 0) >= 1:
+            tier = 4
+        elif wc is None and aff_sc in ("experimental_results", "finance_equity"):
+            tier = 5
+        elif (wi or 0) >= 2:
+            tier = 6
+        else:
+            tier = 7
+        return (tier, idx0)
+
+    def _rhythm_delta_at(cand_slide: dict[str, Any], idx0: int) -> float:
+        topo = _infer_slide_topology(cand_slide)
+        c_it = cand_slide.get("idx_items")
+        c_nt = _count_slide_items(cand_slide.get("n_t"))
+        c_ch = chart_count(cand_slide)
+        c_tb = _count_slide_items(cand_slide.get("tables"))
+        delta_r = 0.0
+        neighbor_dense = False
+        for j_idx, ps_j in placed_by_i.items():
+            if ps_j.get("target_scene") in ("cover", "toc", "section_divider", "closing"):
+                continue
+            is_adj = abs(j_idx - idx0) <= 2
+            if is_adj and ps_j.get("topology") == "dense_card_grid":
+                neighbor_dense = True
+            if c_ch == 0 and c_tb == 0 and ps_j.get("rel") == anchor.get("rel"):
+                other_s = anchor_by_p_f.get(int(ps_j.get("orig_p") or 0))
+                if other_s and chart_count(other_s) == 0 and _count_slide_items(other_s.get("tables")) == 0:
+                    o_it = other_s.get("idx_items")
+                    o_nt = _count_slide_items(other_s.get("n_t"))
+                    same_cards = (c_it is not None and o_it is not None and int(c_it) >= 2 and int(c_it) == int(o_it))
+                    close_nt = abs(c_nt - o_nt) <= 1
+                    if same_cards and close_nt:
+                        delta_r = min(delta_r, -12.0 if is_adj else -5.0)
+                    elif is_adj and close_nt and str(cand_slide.get("scene") or "") == str(other_s.get("scene") or ""):
+                        delta_r = min(delta_r, -7.0)
+        if neighbor_dense:
+            if topo == "dense_card_grid":
+                delta_r -= 15.0
+            elif topo in ("visual_showcase", "compact_focus", "single_chart"):
+                delta_r += 7.0
+        return delta_r
+
+    for _idx0 in sorted(range(len(req_pairs)), key=_flag_assign_priority):
+        _raw_idx = _idx0 + 1
+        orig_sc, sc = req_pairs[_idx0]
+        out_idx = _raw_idx
         # 1-based index of the caller's requested page this slide stands for (scene_gaps / outline page map).
-        req_idx = (req_src[_raw_idx - 1] + 1) if req_src[_raw_idx - 1] is not None else _raw_idx
+        req_idx = (req_src[_idx0] + 1) if req_src[_idx0] is not None else _raw_idx
         if sc == "section_divider":
-            divider_seen_cnt += 1
+            div_ord = div_ord_by_i.get(_idx0, 1)
             if canon_divider_slide is not None:
                 div_aff = _slide_matches_scene(canon_divider_slide, "section_divider") or float(canon_divider_slide.get("cool_score", 68.0))
                 chosen_topo = _infer_slide_topology(canon_divider_slide)
-                prev_topology = chosen_topo
                 div_warns = _slide_warnings(canon_divider_slide)
                 if n_dividers_req >= 2:
                     div_warns = list(div_warns) + [f"章节过渡页同版克隆复用 (P{canon_divider_slide['p']})"]
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                     "topology": chosen_topo,
                     "source_role": "anchor",
-                    "divider_ordinal": divider_seen_cnt,
+                    "divider_ordinal": div_ord,
                     "deck_name": anchor["name"],
                     "rel": anchor["rel"],
                     "color_family": anchor["color_family"],
@@ -1713,21 +1810,20 @@ def plan_flagship_deck(
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                     "degraded_minimal_divider": False,
                     "warnings": div_warns,
-                })
+                }
                 continue
             if canon_donor_divider is not None:
                 da_div, dd_div, ds_div = canon_donor_divider
                 donor_decks_used[dd_div["rel"]] = donor_decks_used.get(dd_div["rel"], 0) + 1
                 cap_div = cap_lookup.get((dd_div["rel"], int(ds_div["p"])))
                 chosen_topo = _infer_slide_topology(ds_div)
-                prev_topology = chosen_topo
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
                     "topology": chosen_topo,
                     "source_role": "donor",
-                    "divider_ordinal": divider_seen_cnt,
+                    "divider_ordinal": div_ord,
                     "deck_name": dd_div["name"],
                     "rel": dd_div["rel"],
                     "color_family": dd_div["color_family"],
@@ -1742,11 +1838,12 @@ def plan_flagship_deck(
                     "deck_vault_path": (deck_slim_lookup.get(dd_div["rel"]) or {}).get("vault_path"),
                     "degraded_minimal_divider": False,
                     "warnings": list(_slide_warnings(ds_div)) + [f"主母版无过渡页，已借用同色系模板 {dd_div['name']} P{ds_div['p']}"],
-                })
+                }
                 continue
             scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_true_divider"})
             continue
 
+        eff_wc, eff_wt, eff_wp, eff_wi = _flag_eff_widgets(_idx0, sc)
         best_a = 0.0
         best_adj_a = -1e9
         best_s = None
@@ -1757,16 +1854,27 @@ def plan_flagship_deck(
             if a <= 0.0:
                 continue
             adj_a = (
-                a + _rhythm_delta(s) + count_fit_delta(s, want_items[_raw_idx - 1])
-                + photo_fit_delta(s, want_photos[_raw_idx - 1])
+                a
+                + _rhythm_delta_at(s, _idx0)
+                + count_fit_delta(s, eff_wi)
+                + photo_fit_delta(s, eff_wp)
+                + widget_fit_delta(
+                    s,
+                    want_chart=eff_wc,
+                    want_table=eff_wt,
+                    want_photo=eff_wp,
+                    want_items=eff_wi,
+                )
             )
             if adj_a > best_adj_a:
                 best_adj_a = adj_a
                 best_a = a
                 best_s = s
 
-        missing_charts = sc in ("market_charts", "experimental_results") and (best_s is None or not chart_count(best_s))
-        missing_tables = sc == "comparison_table" and (best_s is None or not analyze_slide_tables_meta(best_s.get("tables"), best_s)[1])
+        want_native_chart_f = (eff_wc or 0) >= 1 or sc == "market_charts" or (eff_wc is None and sc == "experimental_results")
+        want_native_table_f = (eff_wt or 0) >= 1 or sc == "comparison_table"
+        missing_charts = want_native_chart_f and (best_s is None or not chart_count(best_s))
+        missing_tables = want_native_table_f and (best_s is None or not analyze_slide_tables_meta(best_s.get("tables"), best_s)[1])
         missing_map = sc == "china_or_world_map" and (best_s is None or "china_or_world_map" not in best_s.get("tags", []))
         anchor_lacks_struct_widget = missing_charts or missing_tables or missing_map
 
@@ -1819,19 +1927,25 @@ def plan_flagship_deck(
                     if not ok_s_pol:
                         continue
                     if widget_only_rescue:
-                        if missing_charts and not ds.get("charts"):
+                        if missing_charts and not chart_count(ds):
                             continue
-                        if missing_tables and not ds.get("tables"):
+                        if missing_tables and not analyze_slide_tables_meta(ds.get("tables"), ds)[1]:
                             continue
                         if missing_map and "china_or_world_map" not in ds.get("tags", []):
                             continue
                     da = _slide_matches_scene(ds, sc)
                     if da <= 0.0:
                         continue
-                    da_adj = da + _rhythm_delta(ds)
+                    da_adj = (
+                        da
+                        + _rhythm_delta_at(ds, _idx0)
+                        + count_fit_delta(ds, eff_wi)
+                        + photo_fit_delta(ds, eff_wp)
+                        + widget_fit_delta(ds, want_chart=eff_wc, want_table=eff_wt, want_photo=eff_wp, want_items=eff_wi)
+                    )
                     min_thresh = 60.0 if (best_s is None or best_a < 60.0 or widget_only_rescue) else max(80.0, best_adj_a + 10.0)
                     if da >= 60.0 and da_adj >= min_thresh:
-                        if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in plan_slides):
+                        if any(ps["rel"] == dd["rel"] and ps["orig_p"] == ds["p"] for ps in placed_by_i.values()):
                             continue
                         has_cap_bonus = 5.0 if (dd["rel"], int(ds["p"])) in cap_lookup else 0.0
                         pen = max(0, ds.get("svg_blip", 0) - 2) * 4.0
@@ -1858,8 +1972,7 @@ def plan_flagship_deck(
             donor_decks_used[dd_win["rel"]] = donor_decks_used.get(dd_win["rel"], 0) + 1
             cap_hit = cap_lookup.get((dd_win["rel"], int(ds_win["p"])))
             chosen_topo = _infer_slide_topology(ds_win)
-            prev_topology = chosen_topo
-            plan_slides.append({
+            placed_by_i[_idx0] = {
                 "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
@@ -1878,13 +1991,12 @@ def plan_flagship_deck(
                 "capsule_path": cap_hit.get("vault_path") if cap_hit else None,
                 "deck_vault_path": (deck_slim_lookup.get(dd_win["rel"]) or {}).get("vault_path"),
                 "warnings": _slide_warnings(ds_win),
-            })
+            }
         elif best_s is not None:
             used_anchor_p.add(int(best_s["p"]))
             anchor_reuse_counts[int(best_s["p"])] = anchor_reuse_counts.get(int(best_s["p"]), 0) + 1
             chosen_topo = _infer_slide_topology(best_s)
-            prev_topology = chosen_topo
-            plan_slides.append({
+            placed_by_i[_idx0] = {
                 "out_slide": out_idx,
                 "target_scene": sc,
                 "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
@@ -1903,7 +2015,7 @@ def plan_flagship_deck(
                 "capsule_path": None,
                 "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                 "warnings": _slide_warnings(best_s),
-            })
+            }
         elif sc in ("toc", "closing"):
             if sc == "toc" and has_navbar_lock and deck_max_donors <= 0 and len(req_pairs) > 2:
                 if "omitted_unsupported_toc" not in sequence_repairs:
@@ -1916,8 +2028,7 @@ def plan_flagship_deck(
                 donor_decks_used[dd_sk["rel"]] = donor_decks_used.get(dd_sk["rel"], 0) + 1
                 cap_sk = cap_lookup.get((dd_sk["rel"], int(ds_sk["p"])))
                 chosen_topo = _infer_slide_topology(ds_sk)
-                prev_topology = chosen_topo
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
@@ -1936,12 +2047,11 @@ def plan_flagship_deck(
                     "capsule_path": cap_sk.get("vault_path") if cap_sk else None,
                     "deck_vault_path": (deck_slim_lookup.get(dd_sk["rel"]) or {}).get("vault_path"),
                     "warnings": list(_slide_warnings(ds_sk)) + [f"主母版无独立{SCENE_LABELS_ZH.get(sc, sc)}，已借用同色系模板 {dd_sk['name']} P{ds_sk['p']}"],
-                })
+                }
                 continue
             synth_base = _pick_anchor_synth_base_slide(anchor, used_anchor_p)
-            prev_topology = "compact_focus"
             if sc == "toc":
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": "toc",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["toc"]),
@@ -1962,9 +2072,9 @@ def plan_flagship_deck(
                     "capsule_path": None,
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                     "warnings": [f"离线单模板无目录页，已基于P{synth_base['p']}兜底合成目录页"],
-                })
+                }
             else:
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": "closing",
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH["closing"]),
@@ -1984,16 +2094,17 @@ def plan_flagship_deck(
                     "capsule_path": None,
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                     "warnings": [f"离线单模板无致谢页，已基于P{synth_base['p']}兜底合成封底页"],
-                })
+                }
         else:
             is_card_comp_fb = False
-            want_i_fb = want_items[_raw_idx - 1]
-            want_p_fb = want_photos[_raw_idx - 1]
 
             def _fb_score(z: dict[str, Any]) -> float:
                 return (
-                    float(z.get("cool_score", 0.0)) + _rhythm_delta(z)
-                    + count_fit_delta(z, want_i_fb) + photo_fit_delta(z, want_p_fb)
+                    float(z.get("cool_score", 0.0))
+                    + _rhythm_delta_at(z, _idx0)
+                    + count_fit_delta(z, eff_wi)
+                    + photo_fit_delta(z, eff_wp)
+                    + widget_fit_delta(z, want_chart=eff_wc, want_table=eff_wt, want_photo=eff_wp, want_items=eff_wi)
                 )
 
             if sc == "comparison_table":
@@ -2006,7 +2117,7 @@ def plan_flagship_deck(
                 ]
                 card_scored = [(sc_v, s) for sc_v, s in card_scored if sc_v > -1e8]
                 if card_scored:
-                    card_scored.sort(key=lambda item: -(item[0] + _rhythm_delta(item[1])))
+                    card_scored.sort(key=lambda item: -(item[0] + _rhythm_delta_at(item[1], _idx0)))
                     rem = [s for _, s in card_scored]
                     is_card_comp_fb = True
                 else:
@@ -2040,7 +2151,7 @@ def plan_flagship_deck(
                 # none left unused, the re-use step below brings back one of its chart layouts instead of a bare
                 # text page (the chart data would have nowhere to go). On an anchor without any chart page the
                 # v0.6.1 fallback order applies (table pages, then pages with <= 2 photos).
-                reuse_widget_first = sc in ("market_charts", "experimental_results") and any(
+                reuse_widget_first = want_native_chart_f and any(
                     chart_count(z) for z in anchor.get("slides", [])
                     if int(z.get("p", 0) or 0) != 1 and not _is_instruction_or_help_slide(z)
                 )
@@ -2059,7 +2170,7 @@ def plan_flagship_deck(
                         and not (sc not in ("team_org", "patents_awards") and _is_portrait_or_cert_wall(s))
                         and not any(is_resume_or_portrait_slide_meta(s))
                     ]
-                    if sc == "market_charts":
+                    if want_native_chart_f:
                         # Avoid 4+ photo story walls when falling back on a 0-chart anchor
                         rem.sort(
                             key=lambda z: (
@@ -2113,11 +2224,10 @@ def plan_flagship_deck(
                 if int(fb["p"]) != 1 or sc == "cover":
                     used_anchor_p.add(int(fb["p"]))
                 chosen_topo = _infer_slide_topology(fb)
-                prev_topology = chosen_topo
                 fb_warns = list(_slide_warnings(fb))
                 if is_card_comp_fb and not fb.get("tables"):
                     fb_warns.append("主母版无2-10列原生表格，已选用双栏/并列对比卡片页（无<a:tbl>）")
-                plan_slides.append({
+                placed_by_i[_idx0] = {
                     "out_slide": out_idx,
                     "target_scene": sc,
                     "scene_zh": SCENE_LABELS_ZH.get(orig_sc, SCENE_LABELS_ZH.get(sc, orig_sc)),
@@ -2137,11 +2247,12 @@ def plan_flagship_deck(
                     "deck_vault_path": (deck_slim_lookup.get(anchor["rel"]) or {}).get("vault_path"),
                     "card_comparison_fallback": bool(is_card_comp_fb and not fb.get("tables")),
                     "warnings": fb_warns,
-                })
+                }
             else:
                 scene_gaps.append({"requested_index": req_idx, "scene": sc, "reason": "anchor_has_no_fitting_page"})
 
-    # Slides skipped for lack of a real TOC/divider page close their gap: keep out_slide contiguous.
+    scene_gaps.sort(key=lambda g: int(g.get("requested_index") or 0))
+    plan_slides = [placed_by_i[i] for i in range(len(req_pairs)) if i in placed_by_i]
     for pos, ps in enumerate(plan_slides, start=1):
         ps["out_slide"] = pos
 

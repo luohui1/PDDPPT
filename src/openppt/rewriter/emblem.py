@@ -275,8 +275,6 @@ def strip_layout_marks(
     user's emblem there instead (``emblem_part``). Only logo-shaped pictures (wordmark / crest lockup) go."""
     import posixpath  # noqa: PLC0415
 
-    if not digests:
-        return 0
     sw, sh = slide_size_pt
     r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -288,10 +286,31 @@ def strip_layout_marks(
             rels_root = ET.fromstring(zmap[rels_p]) if rels_p in zmap else None
         except Exception:  # noqa: BLE001
             continue
-        if rels_root is None:
-            continue
-        rels = {r.get("Id"): r.get("Target") or "" for r in rels_root}
+        rels = {r.get("Id"): r.get("Target") or "" for r in rels_root} if rels_root is not None else {}
         changed = False
+        rels_changed = False
+
+        # 1) Strip top-corner vector-outlined institution/brand wordmarks (<p:sp>/<p:grpSp> with >=15 <a:moveTo> subpaths,
+        # e.g. D027 slideLayout7 '非遗保护科学院' vector text) together with any adjacent small crest <p:pic>.
+        sp_tree = root.find(f"{{{P_NS}}}cSld/{{{P_NS}}}spTree")
+        vec_wordmark_boxes: list[Box] = []
+        if sp_tree is not None:
+            for ln_v, el_v, bx_v in top_level_boxes(sp_tree):
+                if ln_v not in ("sp", "grpSp") or el_v.find(f".//{{{P_NS}}}ph") is not None or _text(el_v):
+                    continue
+                xv, yv, wv, hv = bx_v
+                if not (24.0 <= wv <= 240.0 and 8.0 <= hv <= 64.0 and wv >= 1.8 * hv and yv <= 0.12 * sh):
+                    continue
+                if not (xv <= 0.25 * sw or xv + wv >= 0.72 * sw):
+                    continue
+                if len(el_v.findall(f".//{{{A_NS}}}moveTo")) >= 15:
+                    vec_wordmark_boxes.append(bx_v)
+                    sp_tree.remove(el_v)
+                    changed = True
+                    n += 1
+
+        # 2) Strip running bitmap corner marks and small crest pictures paired with a vector wordmark
+        stamped_vec_emblem = False
         for pic in list(root.iter(f"{{{P_NS}}}pic")):
             if pic.find(f".//{{{P_NS}}}ph") is not None:
                 continue
@@ -299,6 +318,7 @@ def strip_layout_marks(
             blip = pic.find(f".//{{{A_NS}}}blip")
             if off is None or ext is None or blip is None:
                 continue
+            x = int(off.get("x", "0") or 0) / _EMU_PER_PT
             y = int(off.get("y", "0") or 0) / _EMU_PER_PT
             w, h = int(ext.get("cx", "0") or 0) / _EMU_PER_PT, int(ext.get("cy", "0") or 0) / _EMU_PER_PT
             if not (w * h <= 0.04 * sw * sh and y <= 0.12 * sh):
@@ -306,9 +326,18 @@ def strip_layout_marks(
             tgt = rels.get(blip.get(f"{{{r_ns}}}embed") or "")
             media = posixpath.normpath(posixpath.join(posixpath.dirname(part), tgt)) if tgt else ""
             m_blob = zmap.get(media)
-            if blob_digest(m_blob) not in digests or not (wordmark_like(m_blob) or crest_lockup_like(m_blob)):
+            adj_to_vec = any(
+                w <= 76.0
+                and h <= 72.0
+                and not glow_like(m_blob)
+                and abs((y + h * 0.5) - (vy + vh * 0.5)) <= 24.0
+                and min(abs((x + w) - vx), abs(x - (vx + vw)), abs((x + w * 0.5) - (vx + vw * 0.5))) <= 36.0
+                for vx, vy, vw, vh in vec_wordmark_boxes
+            )
+            is_running_logo = bool(digests) and blob_digest(m_blob) in digests and (wordmark_like(m_blob) or crest_lockup_like(m_blob))
+            if not (is_running_logo or adj_to_vec):
                 continue
-            if emblem_part:
+            if emblem_part and rels_root is not None and (is_running_logo or not stamped_vec_emblem):
                 used = {r.get("Id") for r in rels_root}
                 k = 1
                 while f"rIdEmb{k}" in used:
@@ -333,13 +362,16 @@ def strip_layout_marks(
                 src = pic.find(f".//{{{A_NS}}}srcRect")
                 if src is not None:
                     src.getparent().remove(src)
+                stamped_vec_emblem = True
+                rels_changed = True
             else:
                 pic.getparent().remove(pic)
             changed = True
             n += 1
         if changed:
             zmap[part] = ET.tostring(root, xml_declaration=True, encoding="UTF-8", standalone="yes")
-            zmap[rels_p] = ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
+            if rels_changed and rels_root is not None:
+                zmap[rels_p] = ET.tostring(rels_root, xml_declaration=True, encoding="UTF-8", standalone="yes")
     return n
 
 

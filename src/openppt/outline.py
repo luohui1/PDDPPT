@@ -38,6 +38,7 @@ __all__ = [
     "text_units",
     "check_outline",
     "outline_plan_args",
+    "outline_widget_hints",
     "map_pages_to_slides",
     "check_scaffold",
     "annotate_spec_template",
@@ -145,14 +146,14 @@ _GENRE_ALIASES: dict[str, str] = {
 _MODES = ("flagship_3d", "scientific")
 
 _GUIDE: list[str] = [
-    "每页 title 写一句话结论（建议≤20字），不要只写主题词",
-    "items 写 2–6 条要点：字符串或 {\"head\": 小标题(≤14字), \"body\": 说明(≤60字)}",
-    "图表页 data：categories ≥2 个，series 的 values 全是数字且个数与 categories 一致，写 unit 和 source",
-    "对比表 table：columns ≥2 列、rows ≥2 行，每行格数与 columns 一致，写 source",
+    "每页 title 写带因果或量化锚点的一句话硬结论（建议14–22字），严禁只写空泛主题词",
+    "items 写 2–5 条高密度要点：{\"head\": 核心抓手(≤15字), \"body\": 三层硬核论据(建议35–60字，写清具体机理/措施+量化指标/基线对照+落点)}；关键页可加 \"takeaway\": \"一句话底层推论\"",
+    "图表页 data：至少 2 页异构数据（如多系列趋势 vs 多维对照/构成占比），categories ≥3 个，series 数值个数一致，写 unit 和 source",
+    "对比表 table：建议 ≥5 列 × ≥4 行（含传统基线、代表竞品/文献与本方案实测对比），写 source",
     "所有数字都要写 source（来源）；示意数据请在该页标 \"illustrative\": true",
-    "images 写图片文件路径（相对大纲文件或绝对路径，长边≥800像素），不要写图片描述",
-    "流程/方法页至少 3 步；时间线每条都写时间（如 2025年、Q3、第一阶段）",
-    "chapter 写章节序号（从 1 开始，对应 chapters）；过渡页 section_divider 按 1、2、3… 排列",
+    "10页以上文稿至少 1 页核心机理/系统架构/空间动线页配自绘高清示意图 figures：[{\"src\": \"work/fig_arch.png\", \"from\": \"架构/机理说明\"}]（先画出长边≥1400px初图过检，assemble后再按 figure-style 同色系精绘覆盖）",
+    "流程/方法页至少 3–4 步；时间线每条都写明确时间节点与阶段交付指标（如 2025Q3、第一阶段）",
+    "12–13页稿建议设 3 章（保证实质内容页≥7页，相邻内容页交错不同 scene）；chapter 从 1 开始",
     "不需要的页直接删除；所有 <…> 占位都必须换成真实内容，填完运行 openppt outline check",
 ]
 
@@ -470,10 +471,17 @@ def normalize_items(page: dict) -> list[dict]:
         if isinstance(it, dict):
             head = _str(it.get("head")) or _str(it.get("title"))
             body = _str(it.get("body")) or _str(it.get("text")) or _str(it.get("desc"))
+            metric = _str(it.get("metric"))
+            tag = _str(it.get("tag"))
         else:
-            head, body = _str(it), ""
+            head, body, metric, tag = _str(it), "", "", ""
         if head or body:
-            out.append({"head": head, "body": body})
+            entry: dict[str, Any] = {"head": head, "body": body}
+            if metric:
+                entry["metric"] = metric
+            if tag:
+                entry["tag"] = tag
+            out.append(entry)
     return out
 
 
@@ -592,7 +600,7 @@ def load_outline(path: str | Path) -> dict:
 
 def _placeholder_hits(page: dict, items: list[dict]) -> list[str]:
     hits: list[str] = []
-    for key in ("title", "subtitle"):
+    for key in ("title", "subtitle", "takeaway"):
         if _PLACEHOLDER_RE.search(_str(page.get(key))):
             hits.append(key)
     for ii, it in enumerate(items, start=1):
@@ -781,17 +789,17 @@ def check_outline(outline: dict, *, base_dir: str | Path | None = None) -> list[
             issues.append(_issue("warn", "items_too_few", f"{lab}只有 1 条要点", "补到 2–6 条，或配图片 / 数据", page=i))
         if n_items > 6:
             issues.append(_issue("warn", "items_too_many", f"{lab}有 {n_items} 条要点，一页放不下", "拆成两页（每页 2–6 条）", page=i))
-        long_heads = [str(k) for k, it in enumerate(items, start=1) if text_units(it["head"]) > 14]
+        long_heads = [str(k) for k, it in enumerate(items, start=1) if text_units(it["head"]) > 15]
         if long_heads:
             issues.append(_issue(
-                "warn", "item_head_long", f"{lab}第{'、'.join(long_heads)}条小标题超过 14 字",
-                "小标题写短语（≤14字），细节放进 body", page=i,
+                "warn", "item_head_long", f"{lab}第{'、'.join(long_heads)}条小标题超过 15 字",
+                "小标题写核心短语（≤15字），机理与量化细节放进 body", page=i,
             ))
-        long_bodies = [str(k) for k, it in enumerate(items, start=1) if text_units(it["body"]) > 60]
+        long_bodies = [str(k) for k, it in enumerate(items, start=1) if text_units(it["body"]) > 64]
         if long_bodies:
             issues.append(_issue(
-                "warn", "item_body_long", f"{lab}第{'、'.join(long_bodies)}条说明超过 60 字",
-                "精简到 60 字以内，或拆成两条", page=i,
+                "warn", "item_body_long", f"{lab}第{'、'.join(long_bodies)}条说明超过 64 字",
+                "精简到 64 字（约80–90字符）以内，或拆成两条", page=i,
             ))
 
         # Data / table validity wherever present (each block when the page lists several, one per chart).
@@ -882,7 +890,8 @@ def check_outline(outline: dict, *, base_dir: str | Path | None = None) -> list[
             if not path.is_file():
                 issues.append(_issue(
                     "error", "image_missing", f"{lab}的图片不存在：{img}",
-                    "检查路径（相对大纲文件所在目录），或删掉这项", page=i,
+                    "检查路径（相对大纲文件所在目录）；若是自绘图 figures，请先用 matplotlib 画出该高清 PNG（长边≥1200px，组装后再按 figure-style 同色系重绘覆盖）",
+                    page=i,
                 ))
                 continue
             if path.suffix.lower() in _IMG_NO_PIXELS:
@@ -973,6 +982,28 @@ def outline_plan_args(outline: dict) -> dict:
         "photos": photos,
         "chapters": chapters or None,
     }
+
+
+def outline_widget_hints(outline: dict) -> dict[str, list[int | None]]:
+    """Per-page structural widget requirements aligned 1-to-1 with `outline["pages"]` for exact native template slide matching."""
+    pages = _pages(outline)
+    charts: list[int | None] = []
+    tables: list[int | None] = []
+    item_counts: list[int | None] = []
+    for page in pages:
+        scene = _page_scene(page)
+        if not _is_content(scene):
+            charts.append(None)
+            tables.append(None)
+            item_counts.append(None)
+            continue
+        canon = _canon(scene)
+        n_ch = len(_page_data_blocks(page))
+        charts.append(n_ch if n_ch > 0 else (1 if canon in _DATA_SCENES else 0))
+        tables.append(1 if (_page_table(page) is not None or canon in _TABLE_SCENES) else 0)
+        n_it = len(normalize_items(page))
+        item_counts.append(n_it if n_it >= 2 else None)
+    return {"charts": charts, "tables": tables, "item_counts": item_counts}
 
 
 def map_pages_to_slides(n_pages: int, scene_gaps: list[dict] | None) -> dict[int, int | None]:
@@ -1363,6 +1394,9 @@ def annotate_spec_template(
         }
         if _str(page.get("subtitle")):
             note["subtitle"] = _str(page.get("subtitle"))
+        if _str(page.get("takeaway")):
+            note["takeaway"] = _str(page.get("takeaway"))
+            note["fill_rule"] = note["fill_rule"] + "；底部结论条槽位（如有）填 takeaway"
         blocks = _page_data_blocks(page)
         if len(blocks) > 1:
             # Several charts on one slide: block k goes to the k-th chart (by chart_idx) of the spec's `charts`.
@@ -2004,7 +2038,13 @@ def check_deck_against_outline(
 
         def _stale(cp: str) -> bool:
             sers = series[cp]
-            return any(sers) and all(_sig(v) in tpl_sigs for v in sers if v)
+            if not any(sers):
+                return False
+            if "chart_graft_" in str(cp) and want:
+                flat_v = [v for ser in sers for v in ser]
+                if flat_v and _share_found(flat_v, want, pct) >= 0.8:
+                    return False
+            return all(_sig(v) in tpl_sigs for v in sers if v)
 
         page_nums = _page_numbers(page)
         data_blocks = _page_data_blocks(page)
@@ -2043,7 +2083,9 @@ def check_deck_against_outline(
         elif want:
             pool = [f for s in shapes for p in s["raw"] for f in (_num(x) for x in _NUM_RE.findall(p.replace(",", ""))) if f is not None]
             hit = sum(1 for v in want if _value_found(v, pool, pct))
-            if hit < 0.6 * len(want):
+            has_data_figure = bool(page.get("figures")) and len(pics) > 0
+            min_hit = 1 if has_data_figure else math.ceil(0.6 * len(want))
+            if hit < min_hit:
                 issues.append(_issue(
                     "error", "chart_data_mismatch",
                     f"{where}：页面没有图表，大纲 data 的数字也没写在页面上（{hit}/{len(want)} 个找到）",

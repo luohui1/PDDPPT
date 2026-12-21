@@ -212,8 +212,14 @@ _GENERIC_SYNC_PLACEHOLDERS: set[str] = {
     "添加内容", "在此输入", "请输入文本", "请输入标题", "标题文本", "正文内容",
     "输入您的内容", "请输入您的内容", "您的内容", "请在此输入", "请在此处输入",
     "点击输入文本", "添加您的文本", "标题内容", "文本内容", "转曲副标题",
-    "title", "text", "content", "subtitle",
+    "单击此处添加标题", "点击此处添加标题", "单击添加标题", "点击添加标题", "在此处添加标题",
+    "单击此处添加文本", "点击此处添加文本", "单击此处添加副标题", "单击此处编辑母版标题样式",
+    "title", "text", "content", "subtitle", "click to add title", "click to add text",
 }
+_GENERIC_SYNC_PLACEHOLDER_RE = re.compile(
+    r"^(?:单击|点击|请|在此)(?:此处|这里)?(?:添加|输入|编辑)(?:您的|母版)?(?:标题|副标题|文本|内容|文字|样式).*$",
+    re.IGNORECASE,
+)
 
 _VERTICAL_TEXT_ATTRS: set[str] = {
     "vert",
@@ -600,6 +606,7 @@ def _is_sync_eligible_slot(
     if (
         not nk
         or nk in _GENERIC_SYNC_PLACEHOLDERS
+        or bool(_GENERIC_SYNC_PLACEHOLDER_RE.match(nk))
         or nk in _NEVER_DONOR_BRAND_NORMS
         or nk.isdigit()
     ):
@@ -833,6 +840,33 @@ def inherited_ph_box(
     return None
 
 
+def _transform_group_child_box(
+    box: tuple[float, float, float, float],
+    gcx: float,
+    gcy: float,
+    rot_rad: float,
+    flip_h: bool,
+    flip_v: bool,
+) -> tuple[float, float, float, float]:
+    """Transform a child bounding box around a `<p:grpSp>` center `(gcx, gcy)` under group flip & clockwise rotation."""
+    x, y, w, h = box
+    corners = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+    cos_t = math.cos(rot_rad)
+    sin_t = math.sin(rot_rad)
+    tx_pts: list[float] = []
+    ty_pts: list[float] = []
+    for px, py in corners:
+        dx = (gcx - px) if flip_h else (px - gcx)
+        dy = (gcy - py) if flip_v else (py - gcy)
+        rx = gcx + dx * cos_t - dy * sin_t
+        ry = gcy + dx * sin_t + dy * cos_t
+        tx_pts.append(rx)
+        ty_pts.append(ry)
+    x0, x1 = min(tx_pts), max(tx_pts)
+    y0, y1 = min(ty_pts), max(ty_pts)
+    return (round(x0, 1), round(y0, 1), round(x1 - x0, 1), round(y1 - y0, 1))
+
+
 def _iter_tree_world(
     parent_el: ET._Element,
     tx: float = 0.0,
@@ -857,7 +891,16 @@ def _iter_tree_world(
         if ln == "grpSp":
             xf = ch.find(f"{{{P_NS}}}grpSpPr/{{{A_NS}}}xfrm")
             ch_tx, ch_ty, ch_sx, ch_sy = box[0], box[1], sx, sy
+            rot_rad = 0.0
+            flip_h = False
+            flip_v = False
             if xf is not None:
+                try:
+                    rot_rad = (int(xf.get("rot", "0") or 0) / 60000.0) * (math.pi / 180.0)
+                except ValueError:
+                    rot_rad = 0.0
+                flip_h = xf.get("flipH") in ("1", "true")
+                flip_v = xf.get("flipV") in ("1", "true")
                 ch_off = xf.find(f"{{{A_NS}}}chOff")
                 ch_ext = xf.find(f"{{{A_NS}}}chExt")
                 ext = xf.find(f"{{{A_NS}}}ext")
@@ -875,7 +918,13 @@ def _iter_tree_world(
                     cy0 = int(ch_off.get("y", "0")) / EMU_PER_PT
                     ch_tx = box[0] - cx0 * ch_sx
                     ch_ty = box[1] - cy0 * ch_sy
-            yield from _iter_tree_world(ch, tx=ch_tx, ty=ch_ty, sx=ch_sx, sy=ch_sy)
+            if abs(rot_rad) > 1e-4 or flip_h or flip_v:
+                gcx = box[0] + box[2] * 0.5
+                gcy = box[1] + box[3] * 0.5
+                for sub_ln, sub_el, sub_bx in _iter_tree_world(ch, tx=ch_tx, ty=ch_ty, sx=ch_sx, sy=ch_sy):
+                    yield (sub_ln, sub_el, _transform_group_child_box(sub_bx, gcx, gcy, rot_rad, flip_h, flip_v))
+            else:
+                yield from _iter_tree_world(ch, tx=ch_tx, ty=ch_ty, sx=ch_sx, sy=ch_sy)
         else:
             yield (ln, ch, box)
 
@@ -1002,7 +1051,7 @@ def _infer_role_hint(
         or (bool(re.fullmatch(r"\d{1,2}", stripped)) and orig_u <= 1.2)
     )
     if is_single_char:
-        return ("section_num" if stripped.isdigit() else "single_char", True)
+        return ("section_num" if (stripped.isdigit() or stripped in "壹贰叁肆伍陆柒捌玖拾") else "single_char", True)
 
     pt = max_pt or 12.0
     if y >= slide_h - 48 and pt <= 12.5:
@@ -1029,7 +1078,15 @@ def _infer_role_hint(
         return ("closing_subtitle", False)
     if y >= slide_h - 36 and pt <= 15.0:
         return ("footer", False)
-    if y <= 105 and pt >= 17.5:
+    if y <= 105 and (
+        pt >= 17.5
+        or (
+            ("标题" in stripped or "title" in stripped.lower())
+            and "副标题" not in stripped
+            and "subtitle" not in stripped.lower()
+            and (norm_key(stripped) in _GENERIC_SYNC_PLACEHOLDERS or bool(_GENERIC_SYNC_PLACEHOLDER_RE.match(norm_key(stripped))))
+        )
+    ):
         return ("slide_title", False)
     if y <= 34 and pt <= 15.0 and orig_u <= 24.0:
         return ("slide_kicker", False)
@@ -1595,7 +1652,7 @@ def materialize_picture_placeholders_in_pptx(pptx_path: str | Path) -> int:
                 tcy = t_box[1] + t_box[3] * 0.5
                 if (fx + 2.0 <= tcx <= fx + fw - 2.0) and (fy + 2.0 <= tcy <= fy + fh - 2.0):
                     enclosed_icons.append((t_el, is_rx))
-            if len(enclosed_icons) == 1:
+            if len(enclosed_icons) == 1 and enclosed_icons[0][1]:
                 icon_el, _is_rx = enclosed_icons[0]
                 ph_rid = _ensure_ph_rel(rels_root)
                 if _inject_sp_blipfill(frame_el, ph_rid):
@@ -2421,6 +2478,7 @@ def extract_slot_contract(
         for dom_idx, (ln, el, box) in enumerate(world_nodes):
             nv_pr = el.find(f".//{{{P_NS}}}cNvPr")
             shape_name = nv_pr.get("name", "") if nv_pr is not None else ""
+            shape_descr = (nv_pr.get("descr", "") or "") if nv_pr is not None else ""
             is_sp_blip_fill = False
             if ln == "sp":
                 tx_body = el.find(f"{{{P_NS}}}txBody")
@@ -2601,10 +2659,21 @@ def extract_slot_contract(
                     and aspect_max >= 3.6
                     and box[0] >= sw * 0.58
                 )
+                is_mirrored_half_backdrop = (
+                    not has_svg
+                    and not is_tiled
+                    and dom_idx <= 3
+                    and media_use_count >= 2
+                    and h >= 0.90 * sh
+                    and 0.44 * sw <= w <= 0.56 * sw
+                    and alpha_frac < 0.15
+                    and (box[0] <= 4.0 or (box[0] + w) >= sw - 4.0)
+                )
                 is_primary_base_backdrop = (
                     is_named_backdrop
                     or is_full_slide_backdrop_layer
                     or is_full_width_stage_banner
+                    or is_mirrored_half_backdrop
                     or (not has_base_backdrop and canvas_area >= 0.84 * slide_area and alpha_frac < 0.10)
                 )
                 is_stacked_donor_scene_overlay = (
@@ -2688,9 +2757,10 @@ def extract_slot_contract(
                     or any(tok in media_part.lower() for tok in ("openppt_", "user_emblem_", "pedestal", "hud_flare", "chflr_", "chhdr_", "chped_", "charr_"))
                 )
                 # a grey person silhouette / "photo here" glyph stands where a picture belongs: a photo slot to fill
+                is_ph_descr = bool(re.search(r"(照片占位|图片占位|头像占位|请换成用户自己的)", shape_descr))
                 is_ph_art = (
                     not has_svg and not is_engine_owned_asset and 0.015 * slide_area <= canvas_area < 0.65 * slide_area
-                    and _ph_art(media_part)
+                    and (is_ph_descr or _ph_art(media_part))
                 )
                 if is_primary_base_backdrop:
                     p_role = "backdrop_photo"
@@ -4169,7 +4239,9 @@ def build_spec_template(
         est_lines = max(2, min(6, int(round(cross_span_pt / max(12.0, max_pt * 1.32)))))
         raw_multi = int(round(b_hi + 0.6))
         if is_vert and phys_1line * est_lines >= 6:
-            raw_multi = max(raw_multi, min(phys_1line * est_lines, 8))
+            raw_multi = max(raw_multi, min(phys_1line * est_lines, 10))
+        elif eff_role == "card_body" and not is_vert and w_pt >= 135.0 and h_pt >= 46.0:
+            raw_multi = max(raw_multi, min(84, int(phys_1line * est_lines * 0.80)))
         cap_multi = max(4, min(raw_multi, phys_1line * est_lines))
         return f"[{role_pt_tag} | {est_lines}行<={cap_multi}字] {orig_txt[:32]}".strip()
 
@@ -4488,6 +4560,37 @@ def build_spec_template(
         title_prefix_by_slide = {int(s): p for s, p in (num_plan.get("title_prefixes") or {}).items()}
         tp_policy = str(num_plan.get("title_prefix") or "none")
         tp_style = num_plan.get("title_style")
+        # Never allow a generic placeholder primary `slide_title` slot to remain trapped inside cross-slide sync_groups
+        content_title_sids = {
+            t_sid
+            for s_k_ct, t_sid in title_slot_by_slide.items()
+            if (slot_lookup.get((s_k_ct, t_sid)) or {}).get("role_hint") == "slide_title"
+        }
+        if content_title_sids & synced_slot_ids:
+            pruned_sync: list[dict[str, Any]] = []
+            removed_title_sids: set[str] = set()
+            for grp_ct in sanitized_sync_groups:
+                if grp_ct.get("kind") in ("nav", "footer"):
+                    pruned_sync.append(grp_ct)
+                    continue
+                kept_occs_ct = [o for o in (grp_ct.get("occurrences") or []) if str(o.get("slot_id")) not in content_title_sids]
+                removed_title_sids |= {
+                    str(o.get("slot_id")) for o in (grp_ct.get("occurrences") or []) if str(o.get("slot_id")) in content_title_sids
+                }
+                if len({int(o["slide"]) for o in kept_occs_ct}) >= 2:
+                    g_cp = dict(grp_ct)
+                    g_cp["occurrences"] = kept_occs_ct
+                    g_cp["count"] = len(kept_occs_ct)
+                    g_cp["slide_span"] = sorted({int(o["slide"]) for o in kept_occs_ct})
+                    pruned_sync.append(g_cp)
+                else:
+                    sync_out.pop(grp_ct["group_id"], None)
+                    if grp_ct["group_id"] in must_fill_sync:
+                        must_fill_sync.remove(grp_ct["group_id"])
+            synced_slot_ids -= removed_title_sids
+            sanitized_sync_groups = pruned_sync
+            if "sync_groups" in contract:
+                contract["sync_groups"] = sanitized_sync_groups
 
     def _chapter_title_value(orig: str, k: int, chapter: str) -> str:
         m_k = _CHAPTER_TITLE_KICKER_RE.match(orig.strip())

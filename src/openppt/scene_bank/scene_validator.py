@@ -224,6 +224,17 @@ _CONTENT_SCENES = frozenset({
     "team_honors",
 })
 
+AFFINITY_SCENE_MAP: dict[str, str] = {
+    "method_pipeline": "process_workflow",
+    "ablation_study": "experimental_results",
+    "experiment_validation": "experimental_results",
+    "paper_overview": "pain_points",
+    "roadmap_timeline": "timeline_roadmap",
+    "product_overview": "tech_architecture",
+    "case_study": "case_impact",
+    "team_honors": "patents_awards",
+}
+
 
 def _count_meta(val: Any) -> int:
     if isinstance(val, (list, tuple, set)):
@@ -631,6 +642,91 @@ def photo_fit_delta(slide_meta: dict[str, Any], want: int | None) -> float:
     if have > want:
         return max(-12.0, -5.0 * (have - want))
     return max(-12.0, -4.0 * (want - have))
+
+
+def widget_fit_delta(
+    slide_meta: dict[str, Any],
+    *,
+    want_chart: int | None = None,
+    want_table: int | None = None,
+    want_photo: int | None = None,
+    want_items: int | None = None,
+) -> float:
+    """Strong structural widget & photo/item matching delta for authentic designer slide selection.
+
+    Reserves scarce native `<c:chart>`, `<a:tbl>`, and fillable photo frames for outline pages that
+    carry `data`, `table`, or `figures`/`images`, preventing pure card/workflow pages from stealing them.
+    """
+    delta = 0.0
+    have_ch = chart_count(slide_meta)
+    have_cmp_tb = comparison_table_count(slide_meta)
+    have_any_tb = (
+        len(slide_meta["table_dims"])
+        if isinstance(slide_meta.get("table_dims"), list)
+        else _count_meta(slide_meta.get("tables"))
+    )
+
+    if want_chart is not None:
+        if want_chart >= 1:
+            if have_ch == want_chart:
+                delta += 50.0
+            elif have_ch > want_chart:
+                delta += max(12.0, 42.0 - 12.0 * (have_ch - want_chart))
+            elif have_ch >= 1:
+                delta += 28.0
+            else:
+                delta -= 42.0
+        else:
+            if have_ch >= 1:
+                delta -= 48.0 + 8.0 * (have_ch - 1)
+
+    if want_table is not None:
+        if want_table >= 1:
+            if have_cmp_tb >= 1:
+                delta += 54.0
+            elif have_any_tb >= 1:
+                delta += 12.0
+            else:
+                delta -= 38.0
+        else:
+            if have_any_tb >= 1:
+                delta -= 46.0
+
+    if want_photo is not None and want_photo >= 0:
+        if slide_meta.get("idx_photos") is not None:
+            eff_ph: int | None = max(0, int(slide_meta["idx_photos"]))
+            already_ph = photo_fit_delta(slide_meta, want_photo)
+        elif slide_meta.get("content_pics") is not None:
+            eff_ph = max(0, int(slide_meta["content_pics"]))
+            already_ph = 0.0
+        else:
+            eff_ph = None
+            already_ph = 0.0
+        if eff_ph is not None:
+            if want_photo == 0:
+                target_ph = -18.0 * min(3, eff_ph)
+            elif eff_ph == want_photo:
+                target_ph = 36.0
+            elif eff_ph > want_photo:
+                target_ph = max(-16.0, 18.0 - 12.0 * (eff_ph - want_photo))
+            elif eff_ph > 0:
+                target_ph = max(-24.0, -10.0 * (want_photo - eff_ph))
+            else:
+                target_ph = -28.0
+            delta += target_ph - already_ph
+
+    if want_items is not None and want_items >= 2:
+        have_it = slide_meta.get("idx_items")
+        if have_it is not None:
+            have_it_i = int(have_it)
+            if have_it_i >= 2 and have_it_i == want_items:
+                delta += 12.0
+        else:
+            n_t = _count_meta(slide_meta.get("n_t"))
+            if 0 < n_t < want_items * 2:
+                delta -= min(24.0, 6.0 * (want_items * 2 - n_t))
+
+    return delta
 
 
 def _write_json_atomic(path: Path, data: Any) -> None:
@@ -3166,6 +3262,10 @@ def _find_verified_replacement_slide(
     expected_polarity: str | None = None,
     anchor_only: bool = False,
     allow_synth: bool = True,
+    want_items: int | None = None,
+    want_photo: int | None = None,
+    want_chart: int | None = None,
+    want_table: int | None = None,
 ) -> dict[str, Any]:
     """Locate the highest-affinity structurally-verified replacement slide in the same color family & stage polarity.
 
@@ -3254,6 +3354,18 @@ def _find_verified_replacement_slide(
                     aff -= 35.0
                 if canon_sc in ("market_charts", "experimental_results") and not s.get("charts"):
                     aff -= 28.0
+                if canon_sc not in ("cover", "toc", "section_divider", "closing"):
+                    aff += (
+                        count_fit_delta(s, want_items)
+                        + photo_fit_delta(s, want_photo)
+                        + widget_fit_delta(
+                            s,
+                            want_chart=want_chart,
+                            want_table=want_table,
+                            want_photo=want_photo,
+                            want_items=want_items,
+                        )
+                    )
                 cap_b = 6.0 if (has_cap_deck, pno) in cap_lookup else 0.0
                 scored.append((aff + same_anchor_b + exact_fam_b + cap_b, d, s))
 
@@ -3361,6 +3473,18 @@ def _find_verified_replacement_slide(
                 aff -= 35.0
             if canon_sc in ("market_charts", "experimental_results") and chart_count(s) < 1:
                 aff -= 25.0
+            if canon_sc not in ("cover", "toc", "section_divider", "closing"):
+                aff += (
+                    count_fit_delta(s, want_items)
+                    + photo_fit_delta(s, want_photo)
+                    + widget_fit_delta(
+                        s,
+                        want_chart=want_chart,
+                        want_table=want_table,
+                        want_photo=want_photo,
+                        want_items=want_items,
+                    )
+                )
             scored_s.append((aff + same_a_b, d_enriched, s))
 
     if not scored_s:
@@ -3642,6 +3766,16 @@ def swap_single_slide_in_assembled(
                 p.write_bytes(data)
 
     before = _slide_validate_codes(before_bytes, slide_num)
+    is_custom_tpl_0 = bool(contract0.get("custom_user_template"))
+    before_struct = (
+        set()
+        if is_custom_tpl_0
+        else {
+            f"scene_structure:{x.get('reason')}"
+            for x in verify_contract_scene_structures(contract0)
+            if int(x.get("slide", 0)) == slide_num and x.get("basis") != "text"
+        }
+    )
     base_excl = set(extra_excluded or set())
     rejected = _rejected_on_other_slides(contract0, slide_num) - base_excl
     prefer_fresh = bool(rejected)
@@ -3671,6 +3805,14 @@ def swap_single_slide_in_assembled(
             new_c = json.loads(c_p.read_text(encoding="utf-8"))
             sc = next(x for x in new_c.get("slide_scenes") or [] if int(x.get("slide", 0)) == slide_num)
             new_pair: tuple[str, int] | None = (str(sc.get("deck_name") or ""), int(sc.get("orig_p") or 0))
+            if not is_custom_tpl_0:
+                after_struct = {
+                    f"scene_structure:{x.get('reason')}"
+                    for x in verify_contract_scene_structures(new_c)
+                    if int(x.get("slide", 0)) == slide_num and x.get("basis") != "text"
+                }
+                for s_err in (after_struct - before_struct):
+                    new_codes[s_err] += 1
         except (OSError, ValueError, StopIteration):
             new_pair = None
         if not new_codes:
@@ -3760,6 +3902,29 @@ def _swap_single_slide_once(
     else:
         policy = old_contract.get("assembly_policy") or {}
         anchor_only = bool(policy.get("anchor_only")) and not donor_query and not allow_sibling
+        sw_want_items: int | None = None
+        sw_want_photo: int | None = None
+        sw_want_chart: int | None = None
+        sw_want_table: int | None = None
+        ol_blk = old_contract.get("outline")
+        if isinstance(ol_blk, dict) and isinstance(ol_blk.get("pages"), list):
+            try:
+                from ..outline import outline_plan_args, outline_widget_hints
+
+                pm_sw = ol_blk.get("page_map") or {}
+                ol_pno = next(
+                    (int(k) for k, v in pm_sw.items() if str(k).isdigit() and v == slide_num),
+                    slide_num if not pm_sw and 1 <= slide_num <= len(ol_blk["pages"]) else None,
+                )
+                if ol_pno is not None and 1 <= ol_pno <= len(ol_blk["pages"]):
+                    pa_sw = outline_plan_args(ol_blk)
+                    wh_sw = outline_widget_hints(ol_blk)
+                    sw_want_items = wh_sw["item_counts"][ol_pno - 1]
+                    sw_want_photo = pa_sw["photos"][ol_pno - 1]
+                    sw_want_chart = wh_sw["charts"][ol_pno - 1]
+                    sw_want_table = wh_sw["tables"][ol_pno - 1]
+            except Exception:
+                pass
         find_kwargs: dict[str, Any] = {
             "mode": mode,
             "target_scene": eff_scene,
@@ -3771,6 +3936,10 @@ def _swap_single_slide_once(
             "cache_dir": cache_dir,
             "expected_polarity": "dark" if want_dark_stage else ("light" if mode == "flagship_3d" else None),
             "anchor_only": anchor_only,
+            "want_items": sw_want_items,
+            "want_photo": sw_want_photo,
+            "want_chart": sw_want_chart,
+            "want_table": sw_want_table,
         }
         try:
             # Single-template decks first try re-using a real anchor layout (below) before an anchor base page.

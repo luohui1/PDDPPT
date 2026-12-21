@@ -413,6 +413,7 @@ def _detect_unreplaced_template_brand_bitmaps(
     pkg: Package,
     *,
     contract: dict[str, Any] | None = None,
+    spec_obj: dict[str, Any] | None = None,
     is_custom_user_template: bool = False,
     omitted_pic_slides: set[int] | None = None,
 ) -> list[dict[str, Any]]:
@@ -534,10 +535,17 @@ def _detect_unreplaced_template_brand_bitmaps(
                     matched_cpic = cp
                     break
             if matched_cpic is not None:
+                c_role = str(matched_cpic.get("role") or "")
+                if c_role and c_role not in ("content_photo", "brand_or_badge"):
+                    continue
+                sl_sp_keep = ((spec_obj or {}).get("slides") or {}).get(str(s_no)) if isinstance(spec_obj, dict) else None
+                keep_set = {str(x) for x in ((sl_sp_keep or {}).get("keep_pics") or [])} if isinstance(sl_sp_keep, dict) else set()
+                if str(matched_cpic.get("pic_idx")) in keep_set:
+                    continue
                 orig_mp = str(matched_cpic.get("media_part") or "")
                 if orig_mp and orig_mp != mp:
                     continue
-            elif not is_bookend:
+            elif not is_bookend or sc == "toc":
                 continue
 
             blob = pkg.parts.get(mp)
@@ -1027,8 +1035,9 @@ def _detect_persistent_corner_logo_bleed(
                         continue
 
                 # Cover/closing giant faded circular seal watermark (e.g. Case 14 S08 Tsinghua seal 558x521, alpha_mean ~ 0.036)
+                # Require crisp seal ring/glyph edges (grad_vis >= 2.6) so smooth spotlight beams (D018 S12) are not misflagged.
                 if is_bookend and w >= 160.0 and h >= 160.0 and w < 0.82 * sw_pt and 0.75 <= (w / max(1.0, h)) <= 1.32:
-                    if 0.005 <= eff_a_mean <= 0.38 and (corner_a * amf_mul) <= 0.03 and a_frac >= 0.50:
+                    if 0.005 <= eff_a_mean <= 0.38 and (corner_a * amf_mul) <= 0.03 and a_frac >= 0.50 and grad_vis >= 2.6:
                         single_emblem_hits.append({
                             "source": "faded_seal_watermark",
                             "slide": slide_idx,
@@ -1179,9 +1188,11 @@ def _detect_ooxml_navbar_and_master_inconsistency(
 
     non_toc_inner = [r for r in inner_records if not r["is_toc"]]
     check_pool = non_toc_inner if len(non_toc_inner) >= 2 else inner_records
+    content_only = [r for r in check_pool if not r["is_divider"]]
+    nav_pool = content_only if len(content_only) >= 2 else check_pool
 
-    left_with = [r["slide"] for r in check_pool if r["has_left_nav"]]
-    left_without = [r["slide"] for r in check_pool if not r["has_left_nav"]]
+    left_with = [r["slide"] for r in nav_pool if r["has_left_nav"]]
+    left_without = [r["slide"] for r in nav_pool if not r["has_left_nav"]]
     if left_with and left_without:
         return {
             "navbar_inconsistent": True,
@@ -1191,10 +1202,8 @@ def _detect_ooxml_navbar_and_master_inconsistency(
             "referenced_inner_masters": inner_masters,
         }
 
-    content_only = [r for r in check_pool if not r["is_divider"]]
-    top_pool = content_only if len(content_only) >= 2 else check_pool
-    top_with = [r["slide"] for r in top_pool if r["has_top_nav"]]
-    top_without = [r["slide"] for r in top_pool if not r["has_top_nav"]]
+    top_with = [r["slide"] for r in nav_pool if r["has_top_nav"]]
+    top_without = [r["slide"] for r in nav_pool if not r["has_top_nav"]]
     if top_with and top_without:
         return {
             "navbar_inconsistent": True,
@@ -2913,6 +2922,7 @@ def score_presentation(
         brand_bmp_hits = _detect_unreplaced_template_brand_bitmaps(
             pkg,
             contract=contract,
+            spec_obj=spec_obj,
             is_custom_user_template=is_custom_tpl,
             omitted_pic_slides=omitted_pic_slides,
         )

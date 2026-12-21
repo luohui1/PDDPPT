@@ -349,23 +349,50 @@ def analyze_rendered_slides(
             )
 
         white_box_frac = 0.0
-        if med_lum <= 0.32:
-            yb0, yb1 = int(270 * 0.18), int(270 * 0.96)
-            row_white_frac = (lum >= 0.88).mean(axis=1)
-            flat_white_mask = np.zeros_like(lum, dtype=bool)
-            for wy in range(yb0, yb1 - 24 + 1, 3):
-                if float(row_white_frac[wy : wy + 24].max()) >= 0.82:
-                    continue
-                for wx in range(6, 480 - 28 - 6 + 1, 3):
-                    pl = lum[wy : wy + 24, wx : wx + 28]
-                    pg = grad[wy : wy + 23, wx : wx + 27]
-                    if (
-                        float((pl >= 0.90).mean()) >= 0.94
-                        and float(pg.mean()) < 0.8
-                        and float((pg > 4.0).mean()) <= 0.01
-                    ):
-                        flat_white_mask[wy : wy + 24, wx : wx + 28] = True
-            white_box_frac = float(flat_white_mask.mean())
+        if med_lum <= 0.32 and sc != "section_divider":
+            yb0, yb1 = int(270 * 0.16), int(270 * 0.96)
+            # Connected-component check on 4x4 grid so valid white content cards (containing text/icons inside)
+            # are never misclassified as orphan empty white frames from their inter-line padding.
+            gh, gw = 268 // 4, 480 // 4
+            bright_grid = (lum[: gh * 4, : gw * 4] >= 0.88).reshape(gh, 4, gw, 4).mean(axis=(1, 3)) >= 0.75
+            gy0, gy1 = max(0, yb0 // 4), min(gh, (yb1 + 3) // 4)
+            visited = np.zeros((gh, gw), dtype=bool)
+            grad_full = np.zeros_like(lum)
+            grad_full[: grad.shape[0], : grad.shape[1]] = grad
+            empty_white_px = 0
+            for cy_i in range(gy0, gy1):
+                for cx_i in range(1, gw - 1):
+                    if not bright_grid[cy_i, cx_i] or visited[cy_i, cx_i]:
+                        continue
+                    stack = [(cy_i, cx_i)]
+                    visited[cy_i, cx_i] = True
+                    cells: list[tuple[int, int]] = []
+                    while stack:
+                        ry_c, rx_c = stack.pop()
+                        cells.append((ry_c, rx_c))
+                        for ny_c, nx_c in ((ry_c - 1, rx_c), (ry_c + 1, rx_c), (ry_c, rx_c - 1), (ry_c, rx_c + 1)):
+                            if gy0 <= ny_c < gy1 and 0 <= nx_c < gw and bright_grid[ny_c, nx_c] and not visited[ny_c, nx_c]:
+                                visited[ny_c, nx_c] = True
+                                stack.append((ny_c, nx_c))
+                    if len(cells) < 110:  # < ~1.35% of slide
+                        continue
+                    ys_c = [c[0] for c in cells]
+                    xs_c = [c[1] for c in cells]
+                    min_cy, max_cy = min(ys_c), max(ys_c)
+                    min_cx, max_cx = min(xs_c), max(xs_c)
+                    if (max_cx - min_cx + 1) >= int(gw * 0.82):
+                        continue
+                    py0, py1 = min_cy * 4 + 3, (max_cy + 1) * 4 - 3
+                    px0, px1 = min_cx * 4 + 3, (max_cx + 1) * 4 - 3
+                    box_h_px, box_w_px = py1 - py0, px1 - px0
+                    if box_h_px < 28 or box_w_px < 28 or not (0.32 <= (box_w_px / float(box_h_px)) <= 3.8):
+                        continue
+                    sub_l = lum[py0:py1, px0:px1]
+                    sub_g = grad_full[py0:py1, px0:px1]
+                    # A true orphan white frame/hole is uniformly white across its interior with <1.6% dark/edge ink.
+                    if float((sub_l >= 0.88).mean()) >= 0.84 and float(((sub_l < 0.72) | (sub_g > 4.5)).mean()) <= 0.016:
+                        empty_white_px += len(cells) * 16
+            white_box_frac = float(empty_white_px) / float(lum.size)
             if white_box_frac >= 0.018:
                 warnings.append({
                     "slide": idx,

@@ -44,11 +44,25 @@ def frame_insets(box: list[float], others: list[tuple[str, list[float], bool]]) 
     x, y, w, h = box
     ins = [0.0, 0.0, 0.0, 0.0]
     for tag, (fx, fy, fw, fh), has_text in others:
-        if tag not in ("sp", "cxnSp") or has_text:
+        if tag not in ("sp", "cxnSp"):
             continue
         ox = min(x + w, fx + fw) - max(x, fx)
         oy = min(y + h, fy + fh) - max(y, fy)
-        if ox <= 0 or oy <= 0 or ox * oy < 0.6 * w * h or sum(abs(a - b) for a, b in zip((fx, fy, fw, fh), box)) <= 2.0:
+        if ox <= 0 or oy <= 0:
+            continue
+        if has_text:
+            if (
+                tag == "sp"
+                and fw <= 0.62 * w
+                and 12.0 <= fh <= 0.26 * h
+                and ox >= 0.45 * fw
+                and oy >= 0.45 * fh
+                and fy <= y + 10.0
+                and (fy + fh) <= y + 0.28 * h
+            ):
+                ins[1] = max(ins[1], min(0.28 * h, max(0.0, (fy + fh) - y + 3.0)))
+            continue
+        if ox * oy < 0.6 * w * h or sum(abs(a - b) for a, b in zip((fx, fy, fw, fh), box)) <= 2.0:
             continue
         cut = [max(0.0, fx - x), max(0.0, fy - y), max(0.0, (x + w) - (fx + fw)), max(0.0, (y + h) - (fy + fh))]
         if cut[0] + cut[2] < 0.25 * w and cut[1] + cut[3] < 0.25 * h:

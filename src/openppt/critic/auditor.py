@@ -1022,6 +1022,36 @@ def _is_dimmed_entry(
     return strong > 0 and strong + faded >= 2
 
 
+_WATERMARK_ORD_RE = re.compile(
+    r"^\s*(?:0?[1-9]|1[0-2]|[一二三四五六七八九十]|[壹贰叁肆伍陆柒捌玖拾]|PART\s*0?[1-9])\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_giant_overlapping_watermark_ordinal(
+    box: Any, pt: Any, text: str, entries: list[_TextEntry]
+) -> bool:
+    """True when `text` is a giant (>=72pt) background chapter numeral watermark overlapped by a foreground title."""
+    try:
+        x, y, w, h = (float(v) for v in list(box)[:4])
+        pt_f = float(pt) if pt is not None else 0.0
+    except (TypeError, ValueError):
+        return False
+    if pt_f < 72.0 or not _WATERMARK_ORD_RE.match(str(text or "")):
+        return False
+    area_a = max(1.0, w * h)
+    for (ex, ey, ew, eh), e_pt, _e_fg in entries:
+        if abs(ex - x) <= 0.5 and abs(ey - y) <= 0.5 and abs(ew - w) <= 0.5 and abs(eh - h) <= 0.5:
+            continue
+        if e_pt is None or not (16.0 <= e_pt < pt_f * 0.78):
+            continue
+        ix = max(0.0, min(x + w, ex + ew) - max(x, ex))
+        iy = max(0.0, min(y + h, ey + eh) - max(y, ey))
+        if (ix * iy) >= 0.20 * min(area_a, max(1.0, ew * eh)):
+            return True
+    return False
+
+
 def _inspect_svg_flat_white(svg_bytes: bytes) -> float | None:
     """Return mean luminance >= 0.82 if an SVG asset is an empty bright flat box without text/images."""
     try:
@@ -3339,6 +3369,13 @@ def inspect_package_visual_risks(
                 for zp_c, cpbx in content_pic_boxes:
                     if zp_c != cand_z and _rect_inter_area(cand_box, cpbx) >= 0.25 * c_area:
                         return True
+                # Vector icon / badge shapes drawn inside or over the white card (e.g. S134 S11 white icon squares, S01 ribbon tab)
+                for z_oth, _oel, obx in empty_sp_shapes:
+                    if z_oth == cand_z:
+                        continue
+                    o_area = max(1.0, obx[2] * obx[3])
+                    if 36.0 <= o_area <= 0.75 * c_area and _rect_inter_area(cand_box, obx) >= 0.45 * o_area:
+                        return True
                 return False
 
             for z_pic, pel, pbx in pic_shapes:
@@ -3401,6 +3438,9 @@ def inspect_package_visual_risks(
             for z_sp, sel, sbx in empty_sp_shapes:
                 s_area = sbx[2] * sbx[3]
                 if not (4000.0 <= s_area < 0.35 * slide_area):
+                    continue
+                # Non-rectangular custom vector artwork (arches, ribbons flush with slide edge) are design motifs, not empty frames
+                if sel.find(f"{{{P_NS}}}spPr/{{{A_NS}}}custGeom") is not None or sbx[0] <= 2.0 or (sbx[0] + sbx[2]) >= sw_pt - 2.0:
                     continue
                 if _has_interior_content(sbx, z_sp):
                     continue
@@ -3542,7 +3582,9 @@ def inspect_package_visual_risks(
                 slide_entries = _text_entries(
                     [(e2, b2) for is2, l2, e2, b2, _r2 in all_layers if is2 and l2 == "sp"], scheme
                 )
-            is_dimmed_entry = _is_dimmed_entry(bx_r, pt, fg_hex, local_bg, slide_entries)
+            is_dimmed_entry = _is_dimmed_entry(bx_r, pt, fg_hex, local_bg, slide_entries) or _is_giant_overlapping_watermark_ordinal(
+                bx_r, pt, rt_txt, slide_entries
+            )
             low_extra: dict[str, Any] = {"pt": round(pt, 1), "bg_exact": exact_bg}
             if is_dimmed_entry:
                 low_extra["dimmed_entry"] = True
@@ -4638,10 +4680,10 @@ def audit_and_repair_package(
                 if own_fill is not None and bg_hex.upper() != palette.card_bg.upper():
                     br, bg_c, bb = int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16)
                     is_chroma_badge = (max(br, bg_c, bb) - min(br, bg_c, bb)) >= 60
-                if auto_repair:
+                if auto_repair and (backdrop.exact or not _group_rotated(sp_node)):
                     rep_cnt = enforce_text_contrast(
                         sp_node, bg_hex, palette, min_ratio=3.6 if is_chroma_badge else 4.5,
-                        scheme_hex=slide_accents.get(sp),
+                        scheme_hex=(bd_ctx.get("scheme") if bd_ctx else None) or slide_accents.get(sp),
                     )
                     if rep_cnt:
                         contrast_repairs += rep_cnt
@@ -4711,7 +4753,7 @@ def audit_and_repair_package(
                                 if _is_dimmed_entry(
                                     w_bx_ci, sz_pt if (rpr.get("sz") or "").isdigit() else None, fg_comp, eval_bg, c_entries,
                                     min_ratio=min_r,
-                                ):
+                                ) or _is_giant_overlapping_watermark_ordinal(w_bx_ci, sz_pt, txt, c_entries):
                                     c_issue["dimmed_entry"] = True
                                     if c_scenes.get(s_idx) == "toc":
                                         c_issue["on_toc_page"] = True

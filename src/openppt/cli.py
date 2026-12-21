@@ -45,6 +45,7 @@ from .outline import (
     map_pages_to_slides,
     outline_plan_args,
     outline_skeleton,
+    outline_widget_hints,
     summarize_issues,
 )
 from .palette_design import (
@@ -282,6 +283,17 @@ def _plan_with_measured_dividers(
             _drop_auto("模板包打不开")
             continue
         tries += 1
+        rel_cur = str((plan.get("anchor_deck") or {}).get("rel") or "")
+        anc_file = Path(str(recipe.get("anchor_pptx") or "")) if recipe.get("anchor_pptx") else None
+        had_geo_before = False
+        if rel_cur and anc_file is not None and anc_file.is_file():
+            try:
+                from .scene_bank.scene_validator import _GEOMETRY_RULE_VERSION, _load_geometry_store
+
+                st_entry = _load_geometry_store(cache_dir).get(rel_cur)
+                had_geo_before = isinstance(st_entry, dict) and st_entry.get("v") == _GEOMETRY_RULE_VERSION and isinstance(st_entry.get("pages"), dict)
+            except Exception:
+                had_geo_before = True
         dividers_bad = _planned_dividers_fail_layout(plan, recipe, cache_dir)  # also records the anchor's health
         if health_left > 0:
             anchor = plan.get("anchor_deck") or {}
@@ -297,6 +309,15 @@ def _plan_with_measured_dividers(
                 if not _drop_auto("健康分低"):
                     health_left -= 1
                 continue
+        if not dividers_bad and tries == 1 and rel_cur and anc_file is not None and anc_file.is_file() and not had_geo_before:
+            # Cold download just indexed exact page facts (`idx_items`, `idx_photos`, `idx_charts`, `table_dims`);
+            # re-plan once in memory on this exact anchor so page selection uses measured geometry instead of guesses.
+            try:
+                plan_re = planner(topic, **{**kwargs, "anchor_query": rel_cur, "record_usage": False})
+                recipe_re = materializer(plan_re, cache_dir=cache_dir)
+                plan, recipe = plan_re, recipe_re
+            except Exception:
+                pass
         if tries >= max(1, attempts) or not dividers_bad:
             break
     cat = (plan.get("anchor_deck") or {}).get("catalog") or {}
@@ -885,9 +906,19 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     if o_plan is not None:
         scene_counts = list(o_plan["counts"])
         scene_photos = list(o_plan["photos"])
+        w_hints = outline_widget_hints(outline_obj) if outline_obj is not None else {"charts": None, "tables": None, "item_counts": None}
+        scene_charts = w_hints["charts"]
+        scene_tables = w_hints["tables"]
+        if w_hints["item_counts"] is not None:
+            scene_counts = [
+                c if c is not None else ic
+                for c, ic in zip(scene_counts, w_hints["item_counts"])
+            ]
     else:
         scene_counts = _csv_ints(getattr(args, "counts", None))
         scene_photos = _csv_ints(getattr(args, "photos", None))
+        scene_charts = None
+        scene_tables = None
     # No template named: take the topic's best proven class-A anchor from the pool, rotated by the usage log, so
     # repeated runs do not keep landing on the same deck. A named scientific code (S049) becomes its rel.
     anchor_query = getattr(args, "anchor_query", None)
@@ -935,6 +966,10 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             flag_kwargs["include_unhealthy"] = True
         if scene_photos is not None and "scene_photos" in flag_params:
             flag_kwargs["scene_photos"] = scene_photos
+        if scene_charts is not None and "scene_charts" in flag_params:
+            flag_kwargs["scene_charts"] = scene_charts
+        if scene_tables is not None and "scene_tables" in flag_params:
+            flag_kwargs["scene_tables"] = scene_tables
         plan, recipe = _plan_with_measured_dividers(
             plan_flagship_deck, materialize_flagship_plan, topic, flag_kwargs, cache_dir,
             include_unhealthy=bool(getattr(args, "include_unhealthy", False)), auto_anchor=auto_pick is not None,
@@ -959,6 +994,10 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
             sci_kwargs["include_unhealthy"] = True
         if scene_photos is not None and "scene_photos" in sci_params:
             sci_kwargs["scene_photos"] = scene_photos
+        if scene_charts is not None and "scene_charts" in sci_params:
+            sci_kwargs["scene_charts"] = scene_charts
+        if scene_tables is not None and "scene_tables" in sci_params:
+            sci_kwargs["scene_tables"] = scene_tables
         plan, recipe = _plan_with_measured_dividers(
             plan_scientific_deck, materialize_scientific_plan, topic, sci_kwargs, cache_dir,
             include_unhealthy=bool(getattr(args, "include_unhealthy", False)), auto_anchor=auto_pick is not None,
@@ -2054,7 +2093,6 @@ def _cmd_swap_slide(args: argparse.Namespace) -> int:
             cache_dir=cache_dir,
         )
     except NoEligibleSlideError as exc:
-        # No page fits: the deck is left unchanged. Say what to do instead of printing a traceback.
         print(json.dumps({
             "ok": False,
             "slide": int(args.slide),
