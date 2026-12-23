@@ -1,0 +1,766 @@
+{
+ "名": "清新绿",
+ "说明": "环保、健康、食品、生活服务",
+ "源": "shui",
+ "底色": {
+  "rgb": [
+   194,
+   225,
+   192
+  ],
+  "亮": 212,
+  "乱": 19
+ },
+ "零件": {
+  "底0": {
+   "页": 14,
+   "框": [
+    0,
+    0,
+    1,
+    1
+   ]
+  },
+  "标题0": {
+   "页": 4,
+   "框": [
+    0.0671,
+    0.0284,
+    0.3962,
+    0.0761
+   ],
+   "字": 28.0,
+   "左": 0.06705807086614174,
+   "例": "技术优势 | 更高效绿色"
+  },
+  "卡0": {
+   "页": 5,
+   "框": [
+    0.4927,
+    0.2901,
+    0.4526,
+    0.6344
+   ],
+   "次": 3,
+   "样": "roundRect|204126/407F3C|",
+   "实": [
+    472,
+    155,
+    909,
+    499
+   ],
+   "rgb": [
+    51,
+    102,
+    51
+   ],
+   "亮": 81,
+   "乱": 8,
+   "显": 383,
+   "用": 1,
+   "边": 581,
+   "盖": 1.0,
+   "顶": 0
+  },
+  "卡4": {
+   "页": 17,
+   "框": [
+    0.0467,
+    0.2601,
+    0.2329,
+    0.2027
+   ],
+   "次": 4,
+   "样": "cust19|bg1/bg1|",
+   "实": [
+    44,
+    141,
+    270,
+    255
+   ],
+   "rgb": [
+    247,
+    247,
+    247
+   ],
+   "亮": 247,
+   "乱": 3,
+   "显": 81,
+   "用": 1,
+   "边": 129,
+   "盖": 0.94,
+   "顶": 0.06
+  },
+  "卡6": {
+   "页": 14,
+   "框": [
+    0.7833,
+    0.1747,
+    0.1896,
+    0.3226
+   ],
+   "次": 2,
+   "样": "roundRect||8EC139",
+   "实": [
+    750,
+    93,
+    936,
+    270
+   ],
+   "rgb": [
+    216,
+    236,
+    215
+   ],
+   "亮": 228,
+   "乱": 6,
+   "显": 0,
+   "用": 1,
+   "边": 242,
+   "透": 1,
+   "盖": 0.02
+  },
+  "卡7": {
+   "页": 15,
+   "框": [
+    0.6919,
+    0.4604,
+    0.2859,
+    0.5166
+   ],
+   "次": 1,
+   "样": "roundRect||70AD47",
+   "实": [
+    663,
+    247,
+    944,
+    533
+   ],
+   "rgb": [
+    174,
+    215,
+    171
+   ],
+   "亮": 198,
+   "乱": 7,
+   "显": 0,
+   "用": 1,
+   "边": 158,
+   "透": 1,
+   "盖": 0.03
+  },
+  "卡8": {
+   "页": 10,
+   "框": [
+    0.4614,
+    0.1772,
+    0.4613,
+    0.6979
+   ],
+   "次": 2,
+   "样": "roundRect|bg1|",
+   "实": [
+    435,
+    88,
+    894,
+    479
+   ],
+   "rgb": [
+    255,
+    255,
+    255
+   ],
+   "亮": 255,
+   "乱": 0,
+   "显": 156,
+   "用": 1,
+   "边": 232,
+   "盖": 1.0,
+   "顶": 0
+  },
+  "签0": {
+   "页": 18,
+   "框": [
+    0.3531,
+    0.1866,
+    0.2617,
+    0.0706
+   ],
+   "次": 3,
+   "样": "parallelogram|accent1/accent1|EEF4FF/accent1/accent1",
+   "字色": "<a:solidFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:prstClr val=\"black\"><a:lumMod val=\"85000\"/><a:lumOff val=\"15000\"/></a:prstClr></a:solidFill>",
+   "实": [
+    338,
+    100,
+    590,
+    140
+   ],
+   "rgb": [
+    216,
+    236,
+    215
+   ],
+   "亮": 228,
+   "乱": 3,
+   "显": 34,
+   "用": 1,
+   "边": 73,
+   "透": 1
+  },
+  "签1": {
+   "页": 6,
+   "框": [
+    0.5925,
+    0.4778,
+    0.171,
+    0.0525
+   ],
+   "次": 4,
+   "样": "cust5|70AD47/B5D326/70AD47/70AD47|",
+   "字色": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"A5A5A5\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:srgbClr></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"E6C457\"/></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill>",
+   "实": [
+    570,
+    256,
+    737,
+    288
+   ],
+   "rgb": [
+    177,
+    213,
+    153
+   ],
+   "亮": 196,
+   "乱": 20,
+   "显": 78,
+   "用": 1,
+   "边": 237
+  },
+  "签2": {
+   "页": 3,
+   "框": [
+    0.319,
+    0.1449,
+    0.3145,
+    0.0869
+   ],
+   "次": 3,
+   "样": "round2DiagRect|204126/407F3C|",
+   "字色": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FFC000\"><a:lumMod val=\"20000\"/><a:lumOff val=\"80000\"/></a:srgbClr></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"E6C457\"/></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill>",
+   "实": [
+    305,
+    77,
+    609,
+    126
+   ],
+   "rgb": [
+    50,
+    100,
+    50
+   ],
+   "亮": 79,
+   "乱": 8,
+   "显": 511,
+   "用": 1,
+   "边": 577
+  },
+  "签3": {
+   "页": 9,
+   "框": [
+    0.363,
+    0.4289,
+    0.1888,
+    0.0632
+   ],
+   "次": 3,
+   "样": "homePlate|89BE3B/B5D326/B5D326/A1CE2F|",
+   "字色": "<a:solidFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:prstClr val=\"white\"/></a:solidFill>",
+   "实": [
+    348,
+    231,
+    532,
+    270
+   ],
+   "rgb": [
+    167,
+    204,
+    49
+   ],
+   "亮": 175,
+   "乱": 4,
+   "显": 214,
+   "用": 1,
+   "边": 257
+  },
+  "签4": {
+   "页": 11,
+   "框": [
+    0.3497,
+    0.2262,
+    0.2866,
+    0.079
+   ],
+   "次": 3,
+   "样": "cust23|E6E6E6/F2F2F2/FFFFFF/FFFFFF/F2F2F2/E6E6E6|",
+   "字色": "<a:solidFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:srgbClr val=\"C00000\"/></a:solidFill>",
+   "实": [
+    336,
+    122,
+    610,
+    165
+   ],
+   "rgb": [
+    254,
+    254,
+    254
+   ],
+   "亮": 254,
+   "乱": 3,
+   "显": 72,
+   "用": 1,
+   "边": 85
+  },
+  "签5": {
+   "页": 14,
+   "框": [
+    0.1745,
+    0.1255,
+    0.1217,
+    0.0855
+   ],
+   "次": 3,
+   "样": "roundRect|89BE3B/B5D326/A1CE2F|",
+   "字色": "<a:solidFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:prstClr val=\"white\"/></a:solidFill>",
+   "实": [
+    167,
+    68,
+    289,
+    118
+   ],
+   "rgb": [
+    162,
+    205,
+    47
+   ],
+   "亮": 174,
+   "乱": 6,
+   "显": 303,
+   "用": 1,
+   "边": 343
+  },
+  "签7": {
+   "页": 2,
+   "框": [
+    0.6239,
+    0.2686,
+    0.1983,
+    0.0581
+   ],
+   "次": 2,
+   "样": "roundRect|9EE256/7EB545/52762D|",
+   "字色": "<a:solidFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:prstClr val=\"white\"/></a:solidFill>",
+   "实": [
+    599,
+    145,
+    791,
+    178
+   ],
+   "rgb": [
+    107,
+    154,
+    59
+   ],
+   "亮": 129,
+   "乱": 7,
+   "显": 361,
+   "用": 1,
+   "边": 438
+  },
+  "铺0": {
+   "页": 2,
+   "框": [
+    0.0,
+    0.5744,
+    1.0,
+    0.4256
+   ],
+   "次": 1,
+   "样": "cust4|204126/407F3C|",
+   "实": [
+    0,
+    309,
+    960,
+    540
+   ],
+   "rgb": [
+    51,
+    101,
+    50
+   ],
+   "亮": 80,
+   "乱": 5,
+   "显": 341,
+   "用": 1,
+   "边": 483,
+   "平": 1
+  },
+  "铺1": {
+   "页": 3,
+   "框": [
+    0.032,
+    0.6102,
+    0.942,
+    0.3566
+   ],
+   "次": 1,
+   "样": "trapezoid|204126/407F3C|",
+   "实": [
+    15,
+    373,
+    952,
+    540
+   ],
+   "rgb": [
+    159,
+    210,
+    157
+   ],
+   "亮": 189,
+   "乱": 16,
+   "显": 17,
+   "用": 1,
+   "边": 281,
+   "平": 0
+  },
+  "铺2": {
+   "页": 11,
+   "框": [
+    -0.0111,
+    0.6189,
+    1.0222,
+    0.3551
+   ],
+   "次": 1,
+   "样": "trapezoid|277F25/accent1|",
+   "实": [
+    0,
+    334,
+    960,
+    526
+   ],
+   "rgb": [
+    46,
+    124,
+    44
+   ],
+   "亮": 91,
+   "乱": 2,
+   "显": 329,
+   "用": 1,
+   "边": 398,
+   "平": 1
+  },
+  "铺3": {
+   "页": 13,
+   "框": [
+    -0.2059,
+    0.5894,
+    1.3133,
+    0.5321
+   ],
+   "次": 1,
+   "样": "pic:4fec1aa2",
+   "实": [
+    0,
+    368,
+    960,
+    540
+   ],
+   "rgb": [
+    39,
+    127,
+    37
+   ],
+   "亮": 90,
+   "乱": 1,
+   "显": 345,
+   "用": 1,
+   "边": 395,
+   "平": 1
+  },
+  "圆1": {
+   "页": 10,
+   "框": [
+    0.3847,
+    0.6252,
+    0.1117,
+    0.1976
+   ],
+   "层": 2,
+   "实": [
+    368,
+    337,
+    478,
+    446
+   ],
+   "rgb": [
+    39,
+    92,
+    37
+   ],
+   "亮": 70,
+   "乱": 5,
+   "显": 392,
+   "用": 1,
+   "边": 435
+  },
+  "饰0": {
+   "页": 8,
+   "框": [
+    0.0123,
+    0.6793,
+    0.2351,
+    0.1026
+   ],
+   "层": 1,
+   "实": [
+    11,
+    366,
+    239,
+    424
+   ],
+   "rgb": [
+    51,
+    101,
+    50
+   ],
+   "亮": 80,
+   "乱": 8,
+   "显": 354,
+   "用": 1,
+   "边": 443
+  }
+ },
+ "签位": "骑中",
+ "题": {
+  "框": [
+   44,
+   15.336,
+   380.352,
+   41.094
+  ],
+  "字": 28.0,
+  "体": "微软雅黑",
+  "亮": 246.408,
+  "航": 24,
+  "右": 40
+ },
+ "话": "题旁",
+ "话框": null,
+ "话号": 24,
+ "顶": 60,
+ "底": 508,
+ "导航": "点",
+ "底光": 0,
+ "目录": "环",
+ "偏好": {
+  "铺底": 0.6,
+  "山脊": 0.57,
+  "居中": 0.54,
+  "半环": 0.51,
+  "波路": 0.48
+ },
+ "封面": {
+  "框": [
+   0.042,
+   0.14,
+   0.653,
+   0.727
+  ],
+  "槽": [
+   {
+    "框": [
+     0.076,
+     0.653,
+     0.528,
+     0.085
+    ],
+    "号": 32.0,
+    "底": null,
+    "齐": "l",
+    "亮": 44
+   },
+   {
+    "框": [
+     0.171,
+     0.808,
+     0.103,
+     0.058
+    ],
+    "号": 20.0,
+    "底": [
+     0.0,
+     0.842,
+     0.69,
+     0.158
+    ],
+    "齐": "l",
+    "亮": 49
+   },
+   {
+    "框": [
+     0.417,
+     0.802,
+     0.247,
+     0.058
+    ],
+    "号": 20.0,
+    "底": null,
+    "齐": "l",
+    "亮": 89
+   },
+   {
+    "框": [
+     0.054,
+     0.811,
+     0.103,
+     0.053
+    ],
+    "号": 18.0,
+    "底": [
+     0.0,
+     0.842,
+     0.69,
+     0.158
+    ],
+    "齐": "ctr",
+    "亮": 52
+   }
+  ],
+  "字": [
+   {
+    "字": "氯",
+    "号": 257.0,
+    "填": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" flip=\"none\" rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:prstClr val=\"white\"/></a:gs><a:gs pos=\"86000\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"75000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"2700000\" scaled=\"1\"/><a:tileRect/></a:gradFill>",
+    "效": "<a:effectLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:outerShdw blurRad=\"54864\" dist=\"41148\" dir=\"5400000\" algn=\"t\" rotWithShape=\"0\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"10000\"/><a:alpha val=\"65000\"/></a:srgbClr></a:outerShdw></a:effectLst>",
+    "体": "华文行楷"
+   },
+   {
+    "字": "水",
+    "号": 178.0,
+    "填": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" flip=\"none\" rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:prstClr val=\"white\"/></a:gs><a:gs pos=\"86000\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"75000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"2700000\" scaled=\"1\"/><a:tileRect/></a:gradFill>",
+    "效": "<a:effectLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:outerShdw blurRad=\"54864\" dist=\"41148\" dir=\"5400000\" algn=\"t\" rotWithShape=\"0\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"10000\"/><a:alpha val=\"65000\"/></a:srgbClr></a:outerShdw></a:effectLst>",
+    "体": "华文行楷"
+   },
+   {
+    "字": "氢",
+    "号": 178.0,
+    "填": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" flip=\"none\" rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:prstClr val=\"white\"/></a:gs><a:gs pos=\"86000\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"75000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"2700000\" scaled=\"1\"/><a:tileRect/></a:gradFill>",
+    "效": "<a:effectLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:outerShdw blurRad=\"54864\" dist=\"41148\" dir=\"5400000\" algn=\"t\" rotWithShape=\"0\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"10000\"/><a:alpha val=\"65000\"/></a:srgbClr></a:outerShdw></a:effectLst>",
+    "体": "华文行楷"
+   },
+   {
+    "字": "山",
+    "号": 178.0,
+    "填": "<a:gradFill xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" flip=\"none\" rotWithShape=\"1\"><a:gsLst><a:gs pos=\"0\"><a:prstClr val=\"white\"/></a:gs><a:gs pos=\"86000\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"75000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"2700000\" scaled=\"1\"/><a:tileRect/></a:gradFill>",
+    "效": "<a:effectLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:outerShdw blurRad=\"54864\" dist=\"41148\" dir=\"5400000\" algn=\"t\" rotWithShape=\"0\"><a:srgbClr val=\"F0DEC3\"><a:lumMod val=\"10000\"/><a:alpha val=\"65000\"/></a:srgbClr></a:outerShdw></a:effectLst>",
+    "体": "华文行楷"
+   }
+  ],
+  "体": "华文行楷",
+  "宽": 545
+ },
+ "色": {
+  "调": [
+   "3F8F3C",
+   "1F5A2C"
+  ],
+  "金": [
+   "FFE9A8",
+   "E6B23E"
+  ],
+  "冷": [
+   "E3F1DC",
+   "C2DFBB"
+  ],
+  "调字": "FFFFFF",
+  "金字": "1A4C25",
+  "冷字": "1F5A2C",
+  "白板": [
+   "FFFFFF",
+   "E9F1F4"
+  ],
+  "台": "82B680",
+  "影色": "15260D",
+  "底": "C2E1C0",
+  "题体": "微软雅黑",
+  "数体": "微软雅黑",
+  "字体": "微软雅黑",
+  "表色": [
+   "3F8F3C",
+   "E3F1DC",
+   "C2DFBB"
+  ]
+ },
+ "墨": {
+  "深": {
+   "字": "FFFFFF",
+   "反": "FFFFFF",
+   "强": "FFE9A8",
+   "文强": "FFE9A8",
+   "题": "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FFEFC0\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"FFE9A8\"/></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"1\"/></a:gradFill>",
+   "强填": "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FFF3CF\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"F3DBA5\"/></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"1\"/></a:gradFill>",
+   "浅": false,
+   "线": "F3DBA5",
+   "淡": "BCC8B6",
+   "主": "48A545",
+   "亮": "F3DBA5",
+   "亮2": "FFE9A8",
+   "旧": "99AC91",
+   "轴": "869C7C",
+   "系": [
+    "48A545",
+    "F3DBA5",
+    "B4C2AE"
+   ],
+   "环": [
+    "F3DBA5",
+    "48A545",
+    "ADD6AB",
+    "99AC91",
+    "657A5C"
+   ],
+   "环缝": "1F5A2C",
+   "影": false
+  },
+  "浅": {
+   "字": "1E2A2A",
+   "反": "FFFFFF",
+   "强": "2C642A",
+   "文强": "2C642A",
+   "题": "<a:solidFill><a:srgbClr val=\"2C642A\"/></a:solidFill>",
+   "强填": "<a:gradFill><a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"2C642A\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"1D552A\"/></a:gs></a:gsLst><a:lin ang=\"5400000\" scaled=\"1\"/></a:gradFill>",
+   "浅": true,
+   "线": "C7911A",
+   "淡": "BCC8B6",
+   "主": "398237",
+   "亮": "C7911A",
+   "亮2": "FFE9A8",
+   "旧": "A9B9A2",
+   "轴": "99AC91",
+   "系": [
+    "398237",
+    "C7911A",
+    "869C7C"
+   ],
+   "环": [
+    "398237",
+    "C7911A",
+    "92BA91",
+    "93A78B",
+    "C4CFBF"
+   ],
+   "环缝": "FFFFFF",
+   "影": false
+  }
+ }
+}
